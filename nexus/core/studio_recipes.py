@@ -343,7 +343,7 @@ class StudioRecipes:
                     "description": description,
                     "configured": False,
                     "live_verified": False,
-                    "catalog_commit": "[pinned revision]",
+                    "catalog_commit": "",
                     **next(
                         (
                             {
