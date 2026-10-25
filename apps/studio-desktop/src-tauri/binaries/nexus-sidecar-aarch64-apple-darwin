@@ -1,0 +1,3 @@
+#!/bin/sh
+# Nexus Studio Desktop sidecar launcher
+exec "<repo>/.venv/bin/python3" -m nexus.cli studio "$@"
