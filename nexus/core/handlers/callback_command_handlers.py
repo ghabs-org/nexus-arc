@@ -17,6 +17,7 @@ from nexus.core.callbacks.callback_inline_service import (
 from nexus.core.callbacks.callback_menu_service import (
     handle_menu_callback as service_menu_callback_handler,
 )
+from nexus.core.telegram.telegram_router_feedback_service import restore_feedback_prompt
 
 
 @dataclass
@@ -296,9 +297,14 @@ async def route_feedback_handler(ctx: InteractiveContext, deps: CallbackHandlerD
     if verdict == "back":
         target = parts[3] if len(parts) >= 4 else "initial"
         if target == "initial":
+            text, buttons = restore_feedback_prompt(
+                user_id=str(ctx.user_id), decision_ref=decision_id
+            )
             await ctx.edit_message_text(
                 message_id=query.message_id,
-                text="⚠️ Cannot go back from initial feedback card.",
+                text=text,
+                buttons=buttons,
+                parse_mode=None,
             )
         elif target == "wrong_task":
             # Show the wrong task selection again

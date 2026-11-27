@@ -151,7 +151,18 @@ def extract_feedback_meta(
     }
 
 
-def build_feedback_prompt(meta: dict[str, Any]) -> tuple[str, list[list[Button]]]:
+def _build_feedback_buttons(decision_ref: str) -> list[list[Button]]:
+    return [
+        [
+            Button("✅ Correct", callback_data=f"{CALLBACK_PREFIX}ok:{decision_ref}"),
+            Button("❌ Wrong", callback_data=f"{CALLBACK_PREFIX}wrong:{decision_ref}"),
+        ],
+    ]
+
+
+def build_feedback_prompt(
+    meta: dict[str, Any], *, decision_ref: str | None = None
+) -> tuple[str, list[list[Button]]]:
     confidence = meta.get("confidence")
     classifier_source = str(meta.get("classifier_source") or "").strip().lower()
     confidence_text = "?"
@@ -204,14 +215,8 @@ def build_feedback_prompt(meta: dict[str, Any]) -> tuple[str, list[list[Button]]
             preview = f"{preview[:177]}..."
         details.append(f'💬 "{preview}"')
     text = "\n".join([header, *details, "Feedback?"])
-    token = decision_token(str(meta.get("decision_id") or ""))
-    buttons = [
-        [
-            Button("✅ Correct", callback_data=f"{CALLBACK_PREFIX}ok:{token}"),
-            Button("❌ Wrong", callback_data=f"{CALLBACK_PREFIX}wrong:{token}"),
-        ],
-    ]
-    return text, buttons
+    ref = decision_ref or decision_token(str(meta.get("decision_id") or ""))
+    return text, _build_feedback_buttons(ref)
 
 
 def build_wrong_task_prompt(meta: dict[str, Any]) -> tuple[str, list[list[Button]]]:
@@ -625,6 +630,18 @@ def load_feedback_meta_for_ref(
     except Exception:
         LOGGER.debug("Failed to refresh token map TTL", exc_info=True)
     return dict(meta)
+
+
+def restore_feedback_prompt(
+    *, user_id: str, decision_ref: str
+) -> tuple[str, list[list[Button]]]:
+    """Rebuild the card for this callback, not the user's latest routing decision."""
+    meta = load_feedback_meta_for_ref(user_id=user_id, decision_ref=decision_ref)
+    if meta is None:
+        # Token-only entries can still be valid. Keep the original callbacks
+        # and let the submission path handle invalid or expired decisions.
+        return "🧭 Routing feedback\nFeedback?", _build_feedback_buttons(decision_ref)
+    return build_feedback_prompt(meta, decision_ref=decision_ref)
 
 
 def send_feedback_prompt_to_telegram_user(

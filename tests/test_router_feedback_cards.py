@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -141,6 +143,69 @@ async def test_route_feedback_handler_delegates_ok_verdict():
         "corrected_task": None,
         "model_verdict": None,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ref_kind", ["token", "legacy_uuid", "token_without_meta"])
+async def test_back_from_wrong_restores_initial_feedback_card(tmp_path, monkeypatch, ref_kind):
+    user_id = "user-1"
+    decision_id = "11111111-1111-4111-8111-111111111111"
+    meta = {
+        "decision_id": decision_id,
+        "task_type": "reasoning",
+        "selected_model": "model/proposed",
+        "actual_model": "model/actual",
+        "shadow_mode": True,
+        "metadata": {"source_message_preview": "original_turn"},
+    }
+    store_path = str(tmp_path / "tokens.json")
+    feedback_service.register_feedback_token(
+        user_id=user_id,
+        decision_id=decision_id,
+        meta=None if ref_kind == "token_without_meta" else meta,
+        store_path=store_path,
+    )
+    monkeypatch.setattr(
+        feedback_service,
+        "load_feedback_meta_for_ref",
+        partial(feedback_service.load_feedback_meta_for_ref, store_path=store_path),
+    )
+    decision_ref = (
+        decision_id if ref_kind == "legacy_uuid" else feedback_service.decision_token(decision_id)
+    )
+    deps = _deps()
+    deps.route_feedback_action = AsyncMock()
+    ctx = _DummyCtx(
+        action_data=f"routefb:wrong:{decision_ref}",
+        user_id=user_id,
+        user_state={
+            feedback_service.PENDING_KEY: {
+                "decision_id": "22222222-2222-4222-8222-222222222222",
+                "task_type": "coding",
+            },
+        },
+    )
+
+    await route_feedback_handler(ctx, deps)
+    ctx.query.action_data = next(
+        b.callback_data for row in ctx.edits[-1]["buttons"] for b in row if b.label == "⬅️ Back"
+    )
+    assert ctx.query.action_data == f"routefb:back:{decision_ref}:initial"
+    await route_feedback_handler(ctx, deps)
+
+    restored = ctx.edits[-1]
+    original_text, _ = feedback_service.build_feedback_prompt(meta)
+    expected_text = (
+        "🧭 Routing feedback\nFeedback?" if ref_kind == "token_without_meta" else original_text
+    )
+    assert restored["text"] == expected_text
+    assert restored["message_id"] == "42"
+    assert restored["parse_mode"] is None
+    assert [(b.label, b.callback_data) for row in restored["buttons"] for b in row] == [
+        ("✅ Correct", f"routefb:ok:{decision_ref}"),
+        ("❌ Wrong", f"routefb:wrong:{decision_ref}"),
+    ]
+    assert deps.route_feedback_action.call_count == 0
 
 
 @pytest.mark.asyncio
