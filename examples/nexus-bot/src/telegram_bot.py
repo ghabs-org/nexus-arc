@@ -47,6 +47,7 @@ from nexus.core.config import (
     NEXUS_GITLAB_CLIENT_SECRET,
     NEXUS_PUBLIC_BASE_URL,
     NEXUS_CORE_STORAGE_DIR,
+    NEXUS_STATE_DIR,
     NEXUS_STORAGE_DSN,
     NEXUS_STORAGE_BACKEND,
     NEXUS_WORKFLOW_BACKEND,
@@ -684,7 +685,7 @@ def _authorize_update(*, update: Update, command: str | None = None, action: str
 feature_registry_service = FeatureRegistryService(
     enabled=NEXUS_FEATURE_REGISTRY_ENABLED,
     backend=NEXUS_STORAGE_BACKEND,
-    state_dir=os.path.join(BASE_DIR, get_nexus_dir_name(), "state"),
+    state_dir=NEXUS_STATE_DIR,
     postgres_dsn=NEXUS_STORAGE_DSN,
     max_items_per_project=NEXUS_FEATURE_REGISTRY_MAX_ITEMS_PER_PROJECT,
     dedup_similarity=NEXUS_FEATURE_REGISTRY_DEDUP_SIMILARITY,

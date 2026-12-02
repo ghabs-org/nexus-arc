@@ -46,6 +46,20 @@ def test_host_bot_prefers_mounted_example_src_over_image_site_packages():
     )
 
 
+def test_host_bot_feature_registry_uses_mounted_runtime_state():
+    # Inspect the wiring without importing the bot, which has live startup work.
+    tree = ast.parse((BOT_DIR / "src" / "telegram_bot.py").read_text())
+    init = next(
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "feature_registry_service" for t in node.targets)
+    )
+    assert isinstance(init, ast.Call)
+    state_dir = next(kw.value for kw in init.keywords if kw.arg == "state_dir")
+    assert isinstance(state_dir, ast.Name) and state_dir.id == "NEXUS_STATE_DIR"
+
+
 def test_bridge_token_resolves_from_persisted_shared_state(tmp_path):
     store = tmp_path / "shared-state" / "router_feedback_tokens.json"
     decision_id = "12345678-1234-4234-8234-123456789abc"
