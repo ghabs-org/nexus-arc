@@ -60,7 +60,7 @@ services:
     volumes:
       # Scoped mounts instead of whole /home/ubuntu (CISO 2026-11-27)
       - /home/ubuntu/git/ghabs/nexus-arc:/home/ubuntu/git/ghabs/nexus-arc:ro
-      - /home/ubuntu/.openclaw:/home/ubuntu/.openclaw:ro
+      # OpenClaw credentials and sessions stay on the host; feedback uses the state bind below.
       - /home/ubuntu/.local/bin:/home/ubuntu/.local/bin:ro
       - /home/ubuntu/.local/lib:/home/ubuntu/.local/lib:ro
       # The host bridge persists callback tokens here. Without this bind,

@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -419,13 +420,22 @@ def _load_pending_store(*, store_path: str = PENDING_STORE_PATH) -> dict[str, An
         return {}
 
 
-def _save_pending_store(payload: dict[str, Any], *, store_path: str = PENDING_STORE_PATH) -> None:
+def _save_private_store(payload: dict[str, Any], store_path: str) -> None:
     ensure_state_dir()
-    os.makedirs(os.path.dirname(store_path), exist_ok=True)
-    tmp_path = f"{store_path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, sort_keys=True)
-    os.replace(tmp_path, store_path)
+    directory = os.path.dirname(store_path) or "."
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix=".feedback-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, sort_keys=True)
+        os.replace(temporary, store_path)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
+def _save_pending_store(payload: dict[str, Any], *, store_path: str = PENDING_STORE_PATH) -> None:
+    _save_private_store(payload, store_path)
 
 
 def store_external_pending_feedback(
@@ -495,12 +505,7 @@ def _load_token_map_store(*, store_path: str = TOKEN_MAP_STORE_PATH) -> dict[str
 def _save_token_map_store(
     payload: dict[str, Any], *, store_path: str = TOKEN_MAP_STORE_PATH
 ) -> None:
-    ensure_state_dir()
-    os.makedirs(os.path.dirname(store_path), exist_ok=True)
-    tmp_path = f"{store_path}.tmp"
-    with open(tmp_path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, sort_keys=True)
-    os.replace(tmp_path, store_path)
+    _save_private_store(payload, store_path)
 
 
 def _prune_token_map(payload: dict[str, Any], now_ts: int) -> None:
