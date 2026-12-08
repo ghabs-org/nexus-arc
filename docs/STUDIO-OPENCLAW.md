@@ -73,8 +73,8 @@ data:
 
 The default target is required by the shared channel entrypoint contract.
 `operator_targets` separately grants access to the listed saved agents/workflows;
-add `workflows:<saved-workflow-id>` only for workflows this caller should use.
-No operator targets are granted by default.
+add `workflows:<saved-workflow-id>` only for workflows this caller should use, and
+`quick-build` to let it start draft-only Quick Builds. No operator targets are granted by default.
 
 For proactive notifications, first configure a saved, enabled OpenClaw connection
 with the same fixed channel. Set `notification_connector_id` to that connection's
@@ -120,7 +120,7 @@ Body Schema (Version 1):
 
 | Operation | Arguments | Description |
 |-----------|-----------|-------------|
-| `discover` | `{}` | Lists agents and workflows allowed by `operator_targets`, plus supported operation names. |
+| `discover` | `{}` | Lists agents and workflows allowed by `operator_targets` (and `quick-build` when listed), plus supported operation names. |
 | `runs` | `{}` | Returns up to 50 recent runs for this mapped sender and channel, across threads. |
 | `schedules` | `{}` | Lists caller-owned schedules for allowed targets, including their enabled flags; no scheduling writes. |
 | `status` | `{run_id: string}` | Queries execution status, outputs, and waiting gates for a run. |
@@ -128,6 +128,7 @@ Body Schema (Version 1):
 | `artifacts` | `{run_id: string}` | Lists artifacts produced by the specified run. |
 | `artifact` | `{run_id: string, artifact_id: string, revision: integer}` | Returns original bytes as base64 for an exact run-produced revision, up to one MiB. Larger files use the authenticated Studio download route returned by `artifacts`. |
 | `submit` | `{target: string, task: string}` | Launches a saved agent or workflow. Target syntax is `agents:<id>` or `workflows:<id>`. Idempotent by envelope `id`. |
+| `quick_build` | `{task: string, provider?: string, effort?: string}` | Starts a draft-only Quick Build; needs `quick-build` in `operator_targets`. The draft is reviewed and applied in Studio. Idempotent by envelope `id`. |
 | `cancel` | `{run_id: string}` | Cancels an active or waiting run. |
 | `reply` | `{token: string, decision: "approve"\|"reject"}` or `{token: string, values: object}` | Continues the existing checkpoint. Input values are keyed by the requested input IDs. |
 

@@ -139,7 +139,7 @@ def setup(app):
                 "token_env": "OPENCLAW_TEST_SECRET",
                 "identity_map": {"telegram:alice": "desktop", "telegram:bob": "desktop"},
                 "allowed_channels": ["telegram:room"],
-                "operator_targets": ["agents:reviewer", "workflows:approval", "workflows:input"],
+                "operator_targets": ["agents:reviewer", "workflows:approval", "workflows:input", "quick-build"],
             },
         },
     )
@@ -176,6 +176,7 @@ def test_discovery_and_scope_are_explicit(app):
         "agents:reviewer",
         "workflows:approval",
         "workflows:input",
+        "quick-build",
     }
     with pytest.raises(PermissionError):
         launch(app, "agents:hidden")
@@ -445,3 +446,61 @@ def test_team_http_scope_csrf_separation_and_live_revocation(tmp_path, monkeypat
         server.server_close()
         thread.join(timeout=5)
         app.close()
+
+
+def test_quick_build_draft_only_scope_and_receipt(app, monkeypatch):
+    proposal_json = json.dumps(
+        {
+            "name": "Morning digest",
+            "summary": "Summarize overnight notes.",
+            "assumptions": [],
+            "agents": [
+                {
+                    "id": "digest-writer",
+                    "name": "Digest Writer",
+                    "description": "Write morning digest",
+                    "instructions": "Summarize overnight notes clearly.",
+                    "provider": "codex",
+                }
+            ],
+            "workflow": None,
+        }
+    )
+
+    class BuildProvider:
+        async def check_availability(self):
+            return True
+
+        async def execute_agent(self, context):
+            return AgentResult(success=True, output=proposal_json)
+
+    monkeypatch.setattr(app.builder, "provider_factory", lambda *_: BuildProvider())
+
+    with pytest.raises(ValueError):
+        invoke(app, "quick_build", {"task": "Build digest", "effort": "invalid"}, id="qb-bad")
+
+    saved = app.catalog.get("entrypoints", "openclaw")
+    targets = saved["data"]["operator_targets"]
+    app.catalog.save("entrypoints", {**saved, "data": {**saved["data"], "operator_targets": targets[:-1]}})
+    with pytest.raises(PermissionError):  # Quick Build must be listed like any other target
+        invoke(app, "quick_build", {"task": "Build digest"}, id="qb-off")
+    saved = app.catalog.get("entrypoints", "openclaw")
+    app.catalog.save("entrypoints", {**saved, "data": {**saved["data"], "operator_targets": targets}})
+
+    res = invoke(app, "quick_build", {"task": "Build a morning digest workflow"}, id="qb-1")
+    run = res["run"]
+    assert run["kind"] == "build"
+    assert run["build_id"]
+    assert run["studio_path"] == "/#quick-build"
+
+    dup = invoke(app, "quick_build", {"task": "Build a morning digest workflow"}, id="qb-1")
+    assert dup["duplicate"] and dup["run"]["id"] == run["id"]
+
+    done = wait(app, run, "completed")
+    assert done["build_id"] == run["build_id"]
+    assert app.builder.get(run["build_id"])["status"] == "draft"
+    assert any(item["id"] == run["id"] for item in invoke(app, "runs")["items"])
+    viewed = status(app, run["id"])
+    assert viewed["id"] == run["id"] and viewed["studio_path"] == "/#quick-build"
+    with pytest.raises(ValueError):
+        invoke(app, "apply", {"build_id": run["build_id"]}, id="qb-apply")

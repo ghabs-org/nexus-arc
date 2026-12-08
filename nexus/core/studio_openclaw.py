@@ -12,14 +12,17 @@ import json
 import os
 import secrets
 import time
+import uuid
 
 from nexus.core.studio_catalog import _text
 
+QUICK_BUILD_TARGET = "quick-build"
 OPERATIONS = {
     "discover",
     "runs",
     "schedules",
     "submit",
+    "quick_build",
     "status",
     "artifacts",
     "artifact",
@@ -27,12 +30,13 @@ OPERATIONS = {
     "cancel",
     "receipt",
 }
-MUTATIONS = {"submit", "reply", "cancel"}
+MUTATIONS = {"submit", "quick_build", "reply", "cancel"}
 FIELDS = {
     "discover": set(),
     "runs": set(),
     "schedules": set(),
     "submit": {"target", "task"},
+    "quick_build": {"task", "provider", "effort"},
     "status": {"run_id"},
     "artifacts": {"run_id"},
     "artifact": {"run_id", "artifact_id", "revision"},
@@ -227,8 +231,10 @@ class StudioOpenClaw:
                 "cancel_requested",
             )
         }
+        if run.get("build_id"):
+            result["build_id"] = run["build_id"]
         result["output"] = str(run.get("output") or "")[:16000]
-        result["studio_path"] = "/#activity"
+        result["studio_path"] = "/#quick-build" if run.get("kind") == "build" else "/#activity"
         result["run_path"] = "/api/runs/" + run["id"]
         gates = [run.get("awaiting_approval", []), run.get("awaiting_input", [])]
         if run["status"] == "waiting" and any(gates):
@@ -278,6 +284,8 @@ class StudioOpenClaw:
                                 or item["id"],
                             }
                         )
+            if QUICK_BUILD_TARGET in data["operator_targets"]:
+                items.append({"target": QUICK_BUILD_TARGET, "name": "Quick Build"})
             return {"items": items, "operations": sorted(OPERATIONS)}
         if operation == "runs":
             runs = []
@@ -378,6 +386,7 @@ class StudioOpenClaw:
         session_key = digest([scope, body["session_id"]])
         session_path = self.studio._path("openclaw-sessions", session_key)
         context = {}
+        build_payload = None
         if operation == "submit":
             target = args.get("target")
             if not isinstance(target, str) or target not in data["operator_targets"]:
@@ -387,6 +396,24 @@ class StudioOpenClaw:
             _text(args.get("task"), "Task", 16000)
             if kind == "agents" and session_path.exists():
                 context["session_id"] = self.studio._read(session_path)["session_id"]
+        elif operation == "quick_build":
+            if QUICK_BUILD_TARGET not in data["operator_targets"]:
+                raise PermissionError("Quick Build is not enabled for this OpenClaw entrypoint")
+            task = _text(args.get("task"), "Build request", 16000)
+            build_payload = {
+                "kind": "build",
+                "build_id": uuid.uuid4().hex,
+                "task": task,
+                "provider": args.get("provider") or data.get("provider") or "codex",
+            }
+            if args.get("effort"):
+                build_payload["effort"] = args["effort"]
+            if actor:
+                build_payload["requester_nexus_id"] = actor["nexus_id"]
+                build_payload["_role"] = actor["role"]
+                if self.studio.team:
+                    self.studio.team.authorize(actor, "/api/builds", build_payload)
+            self.studio.builder.validate_request(build_payload)
         elif operation == "reply":
             token = _text(args.get("token"), "Reply token", 113)
             parts = token.split(".")
@@ -458,6 +485,25 @@ class StudioOpenClaw:
                     "run_id": run["id"],
                     "status": "running",
                     "task": args["task"],
+                    "callback": "",
+                    "created": time.time(),
+                    "openclaw_operator": True,
+                },
+            )
+        elif operation == "quick_build":
+            run = self.studio.start_run(build_payload)
+            self.studio._write(
+                self.studio._path("openclaw-runs", run["id"]),
+                {"id": run["id"], "scope": scope, "target": QUICK_BUILD_TARGET},
+            )
+            self.studio._write(
+                self.studio._path("channel-events", key),
+                {
+                    "id": key,
+                    **scope,
+                    "run_id": run["id"],
+                    "status": "running",
+                    "task": build_payload["task"],
                     "callback": "",
                     "created": time.time(),
                     "openclaw_operator": True,

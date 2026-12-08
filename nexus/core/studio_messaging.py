@@ -90,10 +90,12 @@ def validate_channel(data):
         if (
             kind != "openclaw" or not isinstance(targets, list) or len(targets) > 100
             or any(not isinstance(target, str) or not re.fullmatch(
-                r"(?:agents|workflows):[A-Za-z0-9][A-Za-z0-9_-]{0,95}", target
+                r"(?:agents|workflows):[A-Za-z0-9][A-Za-z0-9_-]{0,95}|quick-build", target
             ) for target in targets)
         ):
-            raise ValueError("OpenClaw operator_targets must list up to 100 agent/workflow references")
+            raise ValueError(
+                "OpenClaw operator_targets must list up to 100 agent/workflow references or quick-build"
+            )
         result["operator_targets"] = list(dict.fromkeys(targets))
     if data.get("provider"):
         from nexus.core.studio import _PROVIDERS
