@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 from nexus.core.studio_catalog import _text
+from nexus.core.studio_remote import public_egress
 
 OPERATION_KINDS = ("evaluations", "schedules", "connectors", "entrypoints")
 
@@ -534,7 +535,12 @@ class StudioOperations:
 
         request = urllib.request.Request(data["url"], headers=headers, method="GET")
         try:
-            with urllib.request.build_opener(NoRedirect).open(request, timeout=10) as response:
+            with (
+                public_egress(data["allow_private"]),
+                urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
+                    request, timeout=10
+                ) as response,
+            ):
                 content = response.read(262145)
                 if len(content) > 262144:
                     raise ValueError("Connector response exceeds 256 KiB")

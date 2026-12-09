@@ -1,11 +1,45 @@
 """Shared remote destination policy and identity-scoped credential headers."""
 
 import base64
+import contextvars
 import ipaddress
 import os
 import re
 import socket
+import sys
+from contextlib import contextmanager
 from urllib.parse import urlparse
+
+_PUBLIC_ONLY = contextvars.ContextVar("nexus_public_egress", default=False)
+
+
+def _public_connect_audit(event, args):
+    # Name checks happen before the client resolves again; this sees the address
+    # actually dialled, so a DNS answer that changes in between cannot reach private hosts.
+    if event != "socket.connect" or not _PUBLIC_ONLY.get():
+        return
+    sock, address = args
+    if sock.family not in (socket.AF_INET, socket.AF_INET6):
+        return
+    try:
+        public = ipaddress.ip_address(address[0]).is_global
+    except ValueError:
+        public = False
+    if not public:
+        raise ValueError("Private destination requires explicit owner allowance")
+
+
+sys.addaudithook(_public_connect_audit)
+
+
+@contextmanager
+def public_egress(allow_private=False):
+    """Set this call's connect policy (inherited by to_thread and child tasks)."""
+    token = _PUBLIC_ONLY.set(not allow_private)
+    try:
+        yield
+    finally:
+        _PUBLIC_ONLY.reset(token)
 
 
 def validate_remote(data):

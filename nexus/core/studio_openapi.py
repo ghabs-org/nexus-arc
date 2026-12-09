@@ -12,6 +12,7 @@ from nexus.core.studio_openapi_schema import (
     serialize,
 )
 from nexus.core.studio_remote import (
+    public_egress,
     remote_headers,
     remote_request_url,
     validate_destination,
@@ -213,16 +214,19 @@ def call_openapi(studio, data, identity, action, arguments):
         raise ValueError("Operation does not define a request body")
     validate_destination(data["url"], data.get("allow_private", False))
     try:
-        with requests.request(
-            operation["method"],
-            remote_request_url(studio, {**data, "url": data["url"] + path}, identity),
-            params=params,
-            headers=headers,
-            json=body,
-            timeout=(10, 30),
-            allow_redirects=False,
-            stream=True,
-        ) as response:
+        with (
+            public_egress(data.get("allow_private", False)),
+            requests.request(
+                operation["method"],
+                remote_request_url(studio, {**data, "url": data["url"] + path}, identity),
+                params=params,
+                headers=headers,
+                json=body,
+                timeout=(10, 30),
+                allow_redirects=False,
+                stream=True,
+            ) as response,
+        ):
             if not 200 <= response.status_code < 300:
                 raise ValueError("Remote operation returned an unsuccessful status")
             raw = bytearray()

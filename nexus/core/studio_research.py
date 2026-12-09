@@ -24,7 +24,7 @@ import requests
 
 from nexus.core.studio_connections import env_name
 from nexus.core.studio_data_tools import current_run_id
-from nexus.core.studio_remote import validate_destination, validate_remote
+from nexus.core.studio_remote import public_egress, validate_destination, validate_remote
 
 # Shared CLI workers whose own web search and fetch follow the "web" tool level.
 NATIVE_WEB_PROVIDERS = frozenset({"codex", "claude-code", "opencode"})
@@ -261,7 +261,7 @@ class StudioResearch:
         if self.request_client:
             return self.request_client(method, url, headers or {}, body, text)
         try:
-            with requests.Session() as session:
+            with public_egress(private), requests.Session() as session:
                 session.trust_env = False
                 with session.request(
                     method,

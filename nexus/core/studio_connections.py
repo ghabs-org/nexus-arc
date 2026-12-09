@@ -504,6 +504,7 @@ class StudioConnections:
                     raise PermissionError("This MCP tool is not enabled on this connection")
                 if data.get("transport", "stdio") != "stdio":
                     from nexus.core.studio_remote import (
+                        public_egress,
                         remote_headers,
                         remote_request_url,
                         validate_destination,
@@ -511,15 +512,16 @@ class StudioConnections:
                     from nexus.tools.mcp_remote import remote_mcp
 
                     validate_destination(data["url"], data.get("allow_private", False))
-                    return await remote_mcp(
-                        remote_request_url(self.studio, data, actor),
-                        data["transport"],
-                        headers=await asyncio.to_thread(
-                            remote_headers, self.studio, data, actor, connector_id=identity
-                        ),
-                        tool=None if action == "discover" else payload.get("tool"),
-                        arguments=arguments,
-                    )
+                    with public_egress(data.get("allow_private", False)):
+                        return await remote_mcp(
+                            remote_request_url(self.studio, data, actor),
+                            data["transport"],
+                            headers=await asyncio.to_thread(
+                                remote_headers, self.studio, data, actor, connector_id=identity
+                            ),
+                            tool=None if action == "discover" else payload.get("tool"),
+                            arguments=arguments,
+                        )
                 env = self.mcp_environment(data, actor)
                 if data.get("persistent"):
 

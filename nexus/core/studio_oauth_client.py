@@ -6,7 +6,7 @@ import json
 import time
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
-from nexus.core.studio_remote import validate_destination
+from nexus.core.studio_remote import public_egress, validate_destination
 
 
 def endpoint(value, private=False):
@@ -47,7 +47,10 @@ def request(url, *, private=False, form=None, headers=None, missing=False):
     validate_destination(url, private)
     deadline = time.monotonic() + 10
     try:
-        with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
+        with (
+            public_egress(private),
+            httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client,
+        ):
             with client.stream(
                 "POST" if form is not None else "GET",
                 url,

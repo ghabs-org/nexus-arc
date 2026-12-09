@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 from nexus.core.auth.delegated_credentials import scope_key, seal, unseal
 from nexus.core.studio_a2a_server import A2AError
-from nexus.core.studio_remote import validate_destination, validate_remote
+from nexus.core.studio_remote import public_egress, validate_destination, validate_remote
 
 
 def settings(value):
@@ -380,7 +380,10 @@ class StudioA2APush:
                     or self.studio._read(path).get("receipt") != receipt
                 ):
                     return
-            with httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client:
+            with (
+                public_egress(record["data"]["a2a_push"]["allow_private"]),
+                httpx.Client(timeout=10, follow_redirects=False, trust_env=False) as client,
+            ):
                 with client.stream(
                     "POST", config["url"], headers=headers, content=json.dumps(payload).encode()
                 ) as response:

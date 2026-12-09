@@ -20,6 +20,7 @@ from nexus.core.studio_catalog import _text
 from nexus.core.studio_connections import env_name
 from nexus.core.studio_external_content import RESPONSE_LIMIT, StudioExternalContent, binding
 from nexus.core.studio_graph import StudioPausedError
+from nexus.core.studio_remote import public_egress
 
 
 def validate_external(data):
@@ -172,9 +173,12 @@ class StudioExternalAgents:
                 if body is not None
                 else 1024 * 1024
             )
-            with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
-                request, timeout=30
-            ) as response:
+            with (
+                public_egress(data["allow_private"]),
+                urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
+                    request, timeout=30
+                ) as response,
+            ):
                 content = response.read(limit + 1)
                 if len(content) > limit:
                     raise ValueError("External-agent response exceeds configured limits")
@@ -291,9 +295,12 @@ class StudioExternalAgents:
         request = urllib.request.Request(
             card["endpoint"], data=json.dumps(body).encode(), headers=headers
         )
-        with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
-            request, timeout=30
-        ) as response:
+        with (
+            public_egress(data["allow_private"]),
+            urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect).open(
+                request, timeout=30
+            ) as response,
+        ):
             if response.headers.get_content_type() != "text/event-stream":
                 raise ValueError("Remote agent did not return an event stream")
             size, event = 0, []
