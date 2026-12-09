@@ -116,5 +116,7 @@ the local validation workflow.
 
 Authenticated **callback reception**, sending and delivery health are available;
 see [receiver setup and recovery](STUDIO-M6-A2A-RECEIVER.md).
+Agents without a public endpoint can connect to Studio instead; see
+[linked agents](STUDIO-AGENT-LINK.md).
 Independent vendor accounts, personal HTTPS VM/TLS deployment and physical-device
 checks remain pending. M06-05 and Milestone 6 remain open.

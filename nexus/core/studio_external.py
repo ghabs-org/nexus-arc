@@ -24,6 +24,10 @@ from nexus.core.studio_remote import public_egress
 
 
 def validate_external(data):
+    if data.get("transport") == "link":
+        from nexus.core.studio_agent_link import validate_link
+
+        return validate_link(data)
     url = _text(data.get("url"), "Agent service URL", 2000).rstrip("/")
     parsed = urlparse(url)
     local = data.get("allow_private", False)
@@ -78,6 +82,9 @@ class StudioExternalAgents:
 
         self.callbacks = StudioExternalCallbacks(self)
         self.callback_origin = callback_origin
+        from nexus.core.studio_agent_link import AgentLinkHub
+
+        self.link = AgentLinkHub(studio)
 
     @staticmethod
     def assert_binding(profile, record):
@@ -206,6 +213,8 @@ class StudioExternalAgents:
         if expected_data is not None and record["data"] != expected_data:
             raise ValueError("External-agent connection changed before its check")
         data = record["data"]
+        if data.get("transport") == "link":
+            return self.link.card(record)
         parsed = urlparse(data["url"])
         origin = f"{parsed.scheme}://{parsed.netloc}"
         card = self.request(
@@ -475,6 +484,8 @@ class StudioExternalAgents:
         profile = self.profile(payload["external_agent_id"])
         if payload.get("external_binding") and payload["external_binding"] != binding(profile):
             raise ValueError("External connection changed while queued; review before sending")
+        if profile["data"].get("transport") == "link":
+            return await self.link.execute(self, run_id, payload, profile)
         card = await asyncio.to_thread(self.discover, profile["id"], actor)
         version = profile["data"]["protocol_version"]
         record = {

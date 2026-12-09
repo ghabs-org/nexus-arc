@@ -313,6 +313,10 @@ def make_studio_handler(
                 except ValueError:
                     return self.send_payload(400, {"error": "Invalid desktop challenge"})
                 return self.send_payload(200, {"proof": proof})
+            if route == "/api/link/v1/connect":
+                from nexus.core.studio_agent_link import upgrade
+
+                return upgrade(self, service.external.link)
             self.actor = service.team.principal(self.headers) if service.team else None
             if route.startswith("/api/a2a/"):
                 if route.strip("/").split("/")[3:4] == ["rest"]:

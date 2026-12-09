@@ -115,6 +115,8 @@ def estimate_cost(table, provider, model, prompt_tokens, completion_tokens):
     if provider in SUBSCRIPTION_CLIS:
         return 0.0, "subscription"
     model_id = router_model_id(provider, model) if model and model != "default" else None
+    if provider == "agent-link" and model and "/" in model:
+        model_id = model  # Linked agents report a router-style pricing key.
     models = (table or {}).get("models") or {}
     if not model_id or not models:
         return None, None
