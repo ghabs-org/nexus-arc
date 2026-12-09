@@ -170,6 +170,8 @@ def create_command_bridge_app(
                         "source_sender_name": str(payload.get("source_sender_name") or "").strip(),
                         "metadata": {
                             "origin": "openclaw-router-plugin",
+                            "original_task": payload.get("original_task"),
+                            "original_confidence": payload.get("original_confidence"),
                             "bridge": "command-bridge",
                             "source_message_preview": source_message_preview,
                         },

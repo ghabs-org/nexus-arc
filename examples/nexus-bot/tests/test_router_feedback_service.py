@@ -65,9 +65,11 @@ def test_build_feedback_prompt_contains_buttons():
 def test_build_feedback_prompt_says_when_the_task_came_from_corrections():
     text, _ = build_feedback_prompt(
         {"decision_id": "dec-2", "task_type": "code_review", "selected_model": "gpt-5",
-         "confidence": 0.75, "classifier_source": "memory"}
+         "confidence": 0.75, "classifier_source": "memory",
+         "metadata": {"original_task": "reasoning", "original_confidence": 0.404}}
     )
-    assert text.splitlines()[0] == "🧭 code_review · gpt-5 · your corrections"
+    assert text.splitlines()[0] == "🧭 code_review · gpt-5 · based on your feedback"
+    assert text.splitlines()[1] == "Classifier originally suggested: reasoning (40.4%)"
 
 
 def test_shadow_card_for_a_pinned_session_says_how_to_let_the_router_choose():

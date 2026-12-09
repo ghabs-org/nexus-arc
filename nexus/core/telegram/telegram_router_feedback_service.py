@@ -174,7 +174,7 @@ def build_feedback_prompt(
         confidence_value = None
     if classifier_source == "memory":
         # nexus-router took the task from earlier feedback on similar messages.
-        confidence_text = "your corrections"
+        confidence_text = "based on your feedback"
     elif classifier_source in {"fallback", "heuristic"} or confidence_value in {0.60, 0.72}:
         confidence_text = "fallback"
     elif confidence_value is not None:
@@ -196,6 +196,11 @@ def build_feedback_prompt(
         else f"🧭 {task} · {model} · {confidence_text}"
     )
     details: list[str] = []
+    original = metadata.get("original_task")
+    if classifier_source == "memory" and isinstance(original, str) and original.strip():
+        score = metadata.get("original_confidence")
+        pct = f" ({score:.1%})" if type(score) in (float, int) and 0 <= score <= 1 else ""
+        details.append(f"Classifier originally suggested: {original}{pct}")
     if shadow_mode and actual_model:
         details.append(f"actual reply model: {actual_model}")
     if shadow_mode and pinned_model:
