@@ -179,6 +179,7 @@ class StudioWorkflowV2:
                 "input_schema",
                 "output_schema",
                 "agent_id",
+                "external_agent_id",
                 "tool_id",
                 "args",
                 "kwargs",
@@ -299,7 +300,15 @@ class StudioWorkflowV2:
                 raise ValueError(
                     "Automatic retries are limited to generation-only agents and delays"
                 )
-            if kind == "agent":
+            if kind == "agent" and node.get("external_agent_id") is not None:
+                if node.get("agent_id") is not None:
+                    raise ValueError("Choose a workspace agent or a linked agent, not both")
+                if retries:
+                    raise ValueError("Linked agent nodes do not retry automatically")
+                linked = self.studio.external.profile(node["external_agent_id"])
+                if linked["data"].get("transport") != "link":
+                    raise ValueError("Workflow nodes run linked agents, not A2A agents")
+            elif kind == "agent":
                 if agent_ids is not None and node.get("agent_id") in agent_ids:
                     agent = (
                         agent_ids[node["agent_id"]]
@@ -1230,6 +1239,14 @@ class StudioWorkflowV2:
                             )
                             if node.get("invocation_instruction"):
                                 task += "\n\n" + node["invocation_instruction"]
+                            if node.get("external_agent_id") is not None:
+                                return await self.studio.external.link.run_node(
+                                    run_id,
+                                    payload,
+                                    node["external_agent_id"],
+                                    task,
+                                    None if isinstance(node_input, str) else node_input,
+                                )
                             result = await self.studio._invoke(
                                 {
                                     **payload,
@@ -1559,6 +1576,10 @@ class StudioWorkflowV2:
 
         if not isinstance(values, dict):
             raise ValueError("Input values must be keyed by requested input ID")
+        link = self.studio.external.link
+        if self.studio.run(run_id).get("kind") == "external" or link.prompting(run_id):
+            # A linked agent's open prompts; its task (or workflow node) is still running.
+            return link.answer(run_id, values)
         with self.studio.lock:
             validate_continuation(self.studio, run_id, checkpoint)
             run = self.studio.run(run_id)

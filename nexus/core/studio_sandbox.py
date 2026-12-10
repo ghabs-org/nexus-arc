@@ -197,7 +197,7 @@ class StudioSandbox:
         context = profile.get("docker_context")
         return ["docker", "--context", context] if context else ["docker"]
 
-    def arguments(self, profile_id, name):
+    def arguments(self, profile_id, name, *, wrapper=WRAPPER, mount=None):
         profile = self.profiles.get(profile_id)
         if profile is None:
             raise ValueError(
@@ -246,6 +246,15 @@ class StudioSandbox:
                 "--mount",
                 f"type=bind,source={model},destination=/models/model.pt,readonly",
             ]
+        if mount:
+            # A reviewed host directory, read-only; bind mounts keep exec so extensions load.
+            source = Path(mount[0])
+            if not source.is_dir() or source.is_symlink() or "," in str(source.resolve()):
+                raise ValueError("Mounted package must be an installed ordinary directory")
+            command += [
+                "--mount",
+                f"type=bind,source={source.resolve()},destination={mount[1]},readonly",
+            ]
         return [
             *command,
             "--entrypoint",
@@ -253,10 +262,10 @@ class StudioSandbox:
             profile["image"],
             "-I",
             "-c",
-            WRAPPER,
+            wrapper,
         ]
 
-    def execute(self, code, files=None, profile="python"):
+    def execute(self, code, files=None, profile="python", *, wrapper=WRAPPER, mount=None):
         with self._lock:
             if self._closed:
                 raise RuntimeError("Analysis worker is shutting down")
@@ -272,7 +281,7 @@ class StudioSandbox:
         if shutil.which("docker") is None:
             raise ValueError("Docker is required for analysis tools; host execution is disabled")
         name = "nexus-analysis-" + uuid.uuid4().hex
-        command = self.arguments(profile, name)
+        command = self.arguments(profile, name, wrapper=wrapper, mount=mount)
         docker = command[:3] if command[1:2] == ["--context"] else command[:1]
         configured = self.profiles[profile]
         # Explicit default context must not inherit an ambient host/TLS override.

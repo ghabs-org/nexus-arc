@@ -167,6 +167,9 @@ class StudioService:
         from nexus.core.studio_external import StudioExternalAgents
 
         self.external = StudioExternalAgents(self, **(external_options or {}))
+        from nexus.core.studio_otel import StudioOtel
+
+        self.otel = StudioOtel(self)
         from nexus.core.studio_a2a_server import StudioA2AServer
 
         self.a2a = StudioA2AServer(self)

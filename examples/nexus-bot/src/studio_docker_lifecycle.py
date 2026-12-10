@@ -28,8 +28,8 @@ def owner(image, context, root):
     studio = StudioService(root / "workspace", data_tool_options={"profiles": {"python": profile}})
     original = studio.data_tools.sandbox.arguments
 
-    def arguments(profile_id, name):
-        command = original(profile_id, name)
+    def arguments(profile_id, name, **options):
+        command = original(profile_id, name, **options)
         (root / "container-name").write_text(name)
         return command
 

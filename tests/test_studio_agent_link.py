@@ -73,7 +73,7 @@ class Client:
 
     def ready(self):
         assert self.recv()["type"] == "welcome"
-        assert self.recv() == {"type": "peers", "peers": []}
+        assert self.recv()["type"] == "peers"
         self.send({"type": "describe", "agent": {"displayName": "Claims", "description": "Triage"}})
         self.send({"type": "consume"})
 
@@ -133,7 +133,7 @@ def test_linked_agent_runs_a_task_reporting_steps_usage_and_answer(link):
     task = agent.until("task")
     assert task["taskId"] == run["id"] and "redelivered" not in task
     assert task["task"]["text"] == "Triage claim 42"
-    assert task["task"]["canPromptUser"] is False
+    assert task["task"]["canPromptUser"] is True
     events = [
         {"kind": "model_started", "model": "claude-sonnet"},
         {
@@ -228,3 +228,399 @@ def test_task_fails_clearly_when_no_agent_is_connected(link, monkeypatch):
     monkeypatch.setattr(studio_agent_link, "CONNECT_WAIT_SECONDS", 0.2)
     run = start(studio, record)
     assert "not connected" in wait(studio, run["id"], "failed")["error"]
+
+
+def ask(agent, task_id, rid, **prompt):
+    agent.send({"type": "prompt", "taskId": task_id, "requestId": rid, **prompt})
+
+
+def answer(studio, run_id, values):
+    # The shared entry the run input form, messaging and A2A continuations use.
+    return studio.graph.structured.resume_input(run_id, values)
+
+
+def test_approval_prompt_waits_for_the_user_and_returns_the_decision(link):
+    studio, record, port = link
+    agent = Client(port)
+    agent.ready()
+    run = start(studio, record)
+    task = agent.until("task")
+    ask(agent, task["taskId"], "approve-1", approval={"tool": "pay_claim", "args": {"amount": 900}})
+    run = wait(studio, run["id"], "waiting")
+    [item] = run["awaiting_input"]
+    assert item["id"] == "approve-1" and item["schema"] == {"enum": ["approve", "deny"]}
+    assert item["link_prompt"]["approval"] == {
+        "tool": "pay_claim",
+        "args": {"amount": 900},
+        "message": "",
+    }
+    with pytest.raises(ValueError, match="approve or deny"):
+        answer(studio, run["id"], {"approve-1": "maybe"})
+    with pytest.raises(ValueError, match="no longer open"):
+        answer(studio, run["id"], {"other": "approve"})
+    run = answer(studio, run["id"], {"approve-1": "approve"})
+    assert run["status"] == "running" and run["awaiting_input"] == []
+    reply = agent.until("prompt_answer")
+    assert reply == {
+        "type": "prompt_answer",
+        "taskId": task["taskId"],
+        "requestId": "approve-1",
+        "status": "answered",
+        "approved": True,
+    }
+    agent.send({"type": "result", "taskId": task["taskId"], "state": "completed", "text": "Paid"})
+    agent.send({"type": "ack", "delivery": task["delivery"]})
+    assert wait(studio, run["id"], "completed")["output"] == "Paid"
+    timeline = studio.execution.snapshot(run["id"], None)["timeline"]
+    assert [e["status"] for e in timeline if e["kind"] == "input"] == ["waiting", "resolved"]
+    agent.close()
+
+
+def test_questions_take_one_answer_each(link):
+    studio, record, port = link
+    agent = Client(port)
+    agent.ready()
+    run = start(studio, record)
+    task = agent.until("task")
+    questions = [
+        {"question": "Which policy?", "header": "Policy", "options": [{"label": "Home"}]},
+        {"question": "Notes?", "multiSelect": True},
+    ]
+    ask(agent, task["taskId"], "q-1", questions=questions, message="Need details")
+    ask(agent, task["taskId"], "q-1", questions=questions)  # repeated: still one input
+    run = wait(studio, run["id"], "waiting")
+    [item] = run["awaiting_input"]
+    assert item["schema"]["type"] == "array" and item["link_prompt"]["message"] == "Need details"
+    assert item["link_prompt"]["questions"][1]["multiSelect"] is True
+    with pytest.raises(ValueError, match="Give 2 answers"):
+        answer(studio, run["id"], {"q-1": "Home"})
+    answer(studio, run["id"], {"q-1": ["Home", "Hail on the roof"]})
+    reply = agent.until("prompt_answer")
+    assert reply["answers"] == ["Home", "Hail on the roof"] and "truncated" not in reply
+    agent.send({"type": "result", "taskId": task["taskId"], "state": "completed", "text": "ok"})
+    wait(studio, run["id"], "completed")
+    agent.close()
+
+
+def test_an_answer_given_while_the_agent_is_away_follows_the_redelivered_task(link):
+    studio, record, port = link
+    first = Client(port)
+    first.ready()
+    run = start(studio, record)
+    task = first.until("task")
+    ask(first, task["taskId"], "approve-2", approval={"tool": "pay_claim"})
+    wait(studio, run["id"], "waiting")
+    first.close()
+    for _ in range(200):
+        if not studio.external.link.connections:
+            break
+        time.sleep(0.01)
+    answer(studio, run["id"], {"approve-2": "deny"})
+    second = Client(port)
+    second.ready()
+    again = second.until("task")
+    assert again["redelivered"] is True
+    assert second.recv()["approved"] is False
+    # Asking again after the reconnect gets the same answer.
+    ask(second, again["taskId"], "approve-2", approval={"tool": "pay_claim"})
+    assert second.until("prompt_answer")["approved"] is False
+    second.send({"type": "result", "taskId": again["taskId"], "state": "completed", "text": "no"})
+    wait(studio, run["id"], "completed")
+    second.close()
+
+
+def test_unanswered_prompt_times_out_and_bad_prompts_are_refused(link):
+    studio, record, port = link
+    agent = Client(port)
+    agent.ready()
+    run = start(studio, record)
+    task = agent.until("task")
+    ask(agent, task["taskId"], "bad id", approval={"tool": "x"})
+    refused = agent.until("error")
+    assert refused["code"] == "bad_message" and refused["requestId"] == "bad id"
+    ask(agent, task["taskId"], "both", approval={"tool": "x"}, questions=[{"question": "?"}])
+    assert "exactly one" in agent.until("error")["message"]
+    ask(agent, task["taskId"], "slow", approval={"tool": "x"}, timeoutSeconds=0.3)
+    wait(studio, run["id"], "waiting")
+    reply = agent.until("prompt_answer")
+    assert reply["status"] == "timed_out" and reply["requestId"] == "slow"
+    run = wait(studio, run["id"], "running")
+    assert run["awaiting_input"] == []
+    agent.send({"type": "result", "taskId": task["taskId"], "state": "completed", "text": "ok"})
+    wait(studio, run["id"], "completed")
+    agent.close()
+
+
+def test_stopping_a_waiting_run_cancels_the_task_and_clears_its_prompt(link):
+    studio, record, port = link
+    agent = Client(port)
+    agent.ready()
+    run = start(studio, record)
+    task = agent.until("task")
+    ask(agent, task["taskId"], "approve-3", approval={"tool": "pay_claim"})
+    wait(studio, run["id"], "waiting")
+    studio.cancel_run(run["id"])
+    assert agent.until("cancel")["taskId"] == task["taskId"]
+    for _ in range(200):
+        if not studio.run(run["id"]).get("awaiting_input"):
+            break
+        time.sleep(0.01)
+    run = studio.run(run["id"])
+    assert run["status"] == "cancelled" and run["awaiting_input"] == []
+    agent.close()
+
+
+def write_agent(studio, identity, name):
+    (studio.root / "agents").mkdir(exist_ok=True)
+    (studio.root / "agents" / f"{identity}.yaml").write_text(
+        f"metadata: {{name: {name}, description: Checks policy wording}}\n"
+        "spec: {provider: codex, instructions: Review}\n",
+        encoding="utf-8",
+    )
+
+
+def allow_peers(studio, record, peers):
+    studio.catalog.save(
+        "externalagents",
+        {
+            "id": record["id"],
+            "name": record["name"],
+            "revision": record["revision"],
+            "data": {**record["data"], "peers": peers},
+        },
+    )
+
+
+def test_peer_calls_run_allowed_workspace_agents_inside_the_linked_run(link, monkeypatch):
+    from nexus.core.models import AgentResult
+
+    studio, record, port = link
+    write_agent(studio, "reviewer", "Reviewer")
+    write_agent(studio, "payments", "Payments")
+    allow_peers(studio, record, ["reviewer", "missing"])
+    calls = []
+
+    async def fake_invoke(payload, task, run_id):
+        calls.append((payload, task, run_id))
+        if task == "boom":
+            raise RuntimeError("provider down")
+        return AgentResult(success=True, output=f"reviewed: {task}")
+
+    monkeypatch.setattr(studio, "_invoke", fake_invoke)
+    agent = Client(port)
+    assert agent.recv()["type"] == "welcome"
+    peers = agent.recv()["peers"]
+    assert peers == [
+        {
+            "name": "reviewer",
+            "displayName": "Reviewer",
+            "description": "Checks policy wording",
+            "skills": [],
+        }
+    ]
+    agent.send({"type": "describe", "agent": {"displayName": "Claims"}})
+    agent.send({"type": "consume"})
+    run = start(studio, record)
+    task = agent.until("task")
+    tid = task["taskId"]
+    agent.send(
+        {
+            "type": "peer_call",
+            "parentTaskId": tid,
+            "subtaskId": "s1",
+            "peer": "reviewer",
+            "text": "Is hail covered?",
+        }
+    )
+    result = agent.until("peer_result")
+    assert result == {
+        "type": "peer_result",
+        "subtaskId": "s1",
+        "state": "completed",
+        "text": "reviewed: Is hail covered?",
+    }
+    assert calls[0][0] == {"requester_nexus_id": None, "agent_id": "reviewer"}
+    assert calls[0][2] == run["id"]
+    agent.send(
+        {
+            "type": "peer_call",
+            "parentTaskId": tid,
+            "subtaskId": "s2",
+            "peer": "payments",
+            "text": "pay",
+        }
+    )
+    refused = agent.until("error")
+    assert refused["code"] == "forbidden" and refused["ref"] == "s2"
+    agent.send(
+        {
+            "type": "peer_call",
+            "parentTaskId": tid,
+            "subtaskId": "s3",
+            "peer": "reviewer",
+            "text": "boom",
+        }
+    )
+    failed = agent.until("peer_result")
+    assert failed["state"] == "failed" and "provider down" in failed["text"]
+    # Asking again with the same subtask gets the same answer, not a second call.
+    agent.send(
+        {
+            "type": "peer_call",
+            "parentTaskId": tid,
+            "subtaskId": "s1",
+            "peer": "reviewer",
+            "text": "Is hail covered?",
+        }
+    )
+    assert agent.until("peer_result")["subtaskId"] == "s1" and len(calls) == 2
+    agent.send({"type": "result", "taskId": tid, "state": "completed", "text": "done"})
+    wait(studio, run["id"], "completed")
+    timeline = studio.execution.snapshot(run["id"], None)["timeline"]
+    assert [(e["kind"], e.get("status")) for e in timeline if e["kind"] == "delegation"] == [
+        ("delegation", "running"),
+        ("delegation", "completed"),
+        ("delegation", "running"),
+        ("delegation", "failed"),
+    ]
+    agent.close()
+
+
+def test_cancelling_a_peer_call_stops_the_peer(link, monkeypatch):
+    import asyncio
+
+    studio, record, port = link
+    write_agent(studio, "reviewer", "Reviewer")
+    allow_peers(studio, record, ["reviewer"])
+    stopped = threading.Event()
+
+    async def slow_invoke(payload, task, run_id):
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+
+    monkeypatch.setattr(studio, "_invoke", slow_invoke)
+    agent = Client(port)
+    agent.ready()
+    run = start(studio, record)
+    tid = agent.until("task")["taskId"]
+    agent.send(
+        {
+            "type": "peer_call",
+            "parentTaskId": tid,
+            "subtaskId": "s1",
+            "peer": "reviewer",
+            "text": "slow",
+        }
+    )
+    time.sleep(0.2)
+    agent.send({"type": "peer_cancel", "subtaskId": "s1"})
+    assert stopped.wait(5)
+    assert agent.until("peer_result")["state"] == "canceled"
+    agent.send({"type": "result", "taskId": tid, "state": "completed", "text": "done"})
+    wait(studio, run["id"], "completed")
+    agent.close()
+
+
+def linked_workflow(studio, record, **node):
+    return studio.save_definition(
+        "workflows",
+        {
+            "name": "Claim flow",
+            "graph": {
+                "version": 2,
+                "nodes": [
+                    {
+                        "id": "triage",
+                        "kind": "agent",
+                        "external_agent_id": record["id"],
+                        "prompt": "Triage: {task}",
+                        **node,
+                    }
+                ],
+                "output_mapping": {"ref": "nodes.triage"},
+            },
+        },
+    )
+
+
+def test_workflow_agent_node_runs_a_linked_agent_and_takes_its_prompts(link):
+    studio, record, port = link
+    workflow = linked_workflow(studio, record)
+    agent = Client(port)
+    agent.ready()
+    run = studio.start_run(
+        {
+            "kind": "workflow",
+            "workflow_id": workflow["id"],
+            "task": "claim 42",
+            "workflow_input": {"claim": 42},
+        }
+    )
+    task = agent.until("task")
+    assert task["taskId"].startswith(run["id"] + "-") and task["task"]["traceId"] == run["id"]
+    assert task["task"]["text"].startswith("Triage: ") and task["task"]["input"] == {"claim": 42}
+    agent.send(
+        {
+            "type": "prompt",
+            "taskId": task["taskId"],
+            "requestId": "sev",
+            "questions": [{"question": "Severity?"}],
+        }
+    )
+    for _ in range(300):
+        if studio.run(run["id"]).get("awaiting_input"):
+            break
+        time.sleep(0.01)
+    waiting = studio.run(run["id"])
+    # A workflow stays running: "waiting" would mark it paused for Stop and recovery.
+    assert waiting["status"] == "running" and waiting["awaiting_input"][0]["id"] == "sev"
+    answer(studio, run["id"], {"sev": "high"})
+    assert agent.until("prompt_answer")["answers"] == ["high"]
+    agent.send(
+        {
+            "type": "event",
+            "taskId": task["taskId"],
+            "event": {"kind": "text", "text": "streamed only"},
+        }
+    )
+    agent.send(
+        {
+            "type": "result",
+            "taskId": task["taskId"],
+            "state": "completed",
+            "text": "ignored",
+            "data": {"severity": "high"},
+        }
+    )
+    agent.send({"type": "ack", "delivery": task["delivery"]})
+    done = wait(studio, run["id"], "completed")
+    assert json.loads(done["output"]) == {"severity": "high"}
+    assert done["awaiting_input"] == []
+    agent.close()
+
+
+def test_linked_agent_nodes_are_validated_and_fail_cleanly(link):
+    studio, record, port = link
+    with pytest.raises(ValueError, match="not both"):
+        linked_workflow(studio, record, agent_id="reviewer")
+    with pytest.raises(ValueError, match="do not retry"):
+        linked_workflow(studio, record, retries=1)
+    workflow = linked_workflow(studio, record)
+    agent = Client(port)
+    agent.ready()
+    run = studio.start_run({"kind": "workflow", "workflow_id": workflow["id"], "task": "x"})
+    task = agent.until("task")
+    agent.send(
+        {
+            "type": "result",
+            "taskId": task["taskId"],
+            "state": "completed",
+            "files": [{"name": "a.txt", "mimeType": "text/plain", "bytes": "YQ=="}],
+        }
+    )
+    failed = wait(studio, run["id"], "failed")
+    assert "takes text or data" in failed["error"]
+    agent.close()

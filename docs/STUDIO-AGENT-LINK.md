@@ -8,7 +8,8 @@ round: Studio calls their HTTP service (see
 
 A linked agent is an external agent with **Connection → Agent link**, so it runs
 wherever external agents run: **External agents → Run task**, the run API with
-`kind: "external"`, launch lifecycle, ownership and team visibility.
+`kind: "external"`, launch lifecycle, ownership and team visibility. It can also
+be an agent node in a version-2 workflow (see Workflow nodes).
 
 ## Setup
 
@@ -16,7 +17,8 @@ wherever external agents run: **External agents → Run task**, the run API with
    for example `CLAIMS_LINK_TOKEN`.
 2. Under **External agents**, create an agent with **Connection → Agent link**,
    the **Linked agent name** the agent will present (letters, digits, `.`, `_`,
-   `-`) and the token's environment variable. Enable it.
+   `-`) and the token's environment variable. Enable it. Optionally list
+   workspace agents it may call under **Agents it may call** (see Peer calls).
 3. Start the agent pointed at `wss://<studio-host>/api/link/v1/connect` (or
    `ws://127.0.0.1:<port>/...` for a local desktop Studio) with:
    - `Authorization: Bearer <link token>`
@@ -36,15 +38,20 @@ Every message is a JSON object in a text frame, with a `type` and camelCase fiel
 
 - **Studio → agent:**
   - `welcome`: `protocol: 2`, `maxInflight`, `limits`, `enabled`;
-  - `peers`: always empty;
+  - `peers`: the workspace agents it may call, at connect and before each task;
   - `task`: `delivery`, `taskId`, `task`, and `redelivered` when true;
   - `cancel`;
-  - `prompt_answer`;
-  - `error`: `code`, `message`, `ref`.
+  - `peer_result`: `subtaskId`, `state` (`completed`, `failed` or `canceled`),
+    `text`, and `truncated` when the text was cut to 16 KiB;
+  - `prompt_answer`: `requestId`, `status` (`answered`, `canceled` or `timed_out`),
+    then `approved` or `answers`;
+  - `error`: `code`, `message`, `ref`, and `requestId` when it refuses a prompt.
 - **Agent → Studio:**
   - `describe` (its card), then `consume`;
   - `ack` or `nack` to settle a delivery;
   - `event` for each step;
+  - `prompt` to ask the user (see below);
+  - `peer_call` (`parentTaskId`, `subtaskId`, `peer`, `text`) and `peer_cancel`;
   - `result` to answer;
   - `retire`.
 - **Events:**
@@ -57,13 +64,89 @@ Every message is a JSON object in a text frame, with a `type` and camelCase fiel
   - `text`, and `input` from the run's structured input;
   - `files` (base64);
   - `user.id`, `contextId` and `traceId` (the run id);
-  - `canPromptUser: false`;
+  - `canPromptUser: true`;
   - empty `grantedToolScopes` and `requestContext`.
 - **Results:**
   - `completed` publishes `text`, `data` and `files` through the same validators
     as A2A results, so files land in the private artifact library.
   - `failed` and `canceled` fail the run. The message is redacted and capped at
     2 KiB.
+
+## Prompts
+
+A `prompt` carries a `requestId`, an optional `timeoutSeconds` (45 minutes when
+absent, at most two hours) and an optional `message`. It also carries exactly one of:
+- `approval`: `{tool, args, message}`. The user approves or denies the call.
+- `questions`: one to four `{question, header, options, multiSelect}`, with up to
+  four `{label, description}` options each. The user picks options or types an
+  answer. Several picks are joined with `, `.
+
+While a prompt is open the run is **waiting**. The prompt appears as an input
+request in the run's details, with the usual "Input required" notification. The
+same answer API serves every channel: `POST /api/runs/{id}/input` with
+`{"values": {"<requestId>": ...}}`.
+- An approval takes `"approve"` or `"deny"`.
+- One question takes a string.
+- Several questions take a list of strings, one per question.
+
+The task keeps running while it waits. After the answer the run goes back to
+**running**. Approval arguments are shown to the run's owner as the agent sent them.
+
+- **Timeout.** A prompt left unanswered gets `timed_out` at its timeout.
+- **Agent away.** An answer given while the agent is disconnected is held. It
+  follows the task when the task is delivered again, and the same answer goes
+  back if the agent asks again with that `requestId`.
+- **Stop.** Stopping the run cancels the task and clears its open prompts.
+- **Refusals.** A malformed prompt is refused with `bad_message`.
+
+## Peer calls
+
+A linked agent may call only the workspace agents listed on its record, which
+defaults to none. A linked agent is outside code, and some workspace agents hold
+tools that change things, so access is opt-in. Listed agents that are missing or
+archived are left out of `peers`.
+
+A `peer_call` runs the workspace agent the way a delegation runs a specialist:
+- inside the linked agent's run;
+- as the run's requester;
+- with the agent's own provider and model.
+
+Its model calls, spend and `delegation` steps are recorded on that run. The answer
+comes back as `peer_result`.
+- **Refused calls.** A call to an agent not on the list gets error `forbidden`.
+- **Cancel.** `peer_cancel` stops the call, and so does the end of the task.
+- **Repeats.** Calling again with the same `subtaskId` returns the same result
+  without running the agent twice.
+
+Other external agents (A2A or linked) cannot be peers yet.
+
+## Workflow nodes
+
+In a version-2 workflow, an agent node can run a linked agent instead of a
+workspace agent. In the builder, pick it under **Saved agent**, where it is marked
+"(linked agent)". In a definition, set `external_agent_id` in place of `agent_id`:
+
+```json
+{"id": "triage", "kind": "agent", "external_agent_id": "claims-link", "prompt": "Triage: {task}"}
+```
+
+- **Input.** The agent gets the node's prompt as `text`. When the node's input is
+  not plain text, the agent also gets it as `input`.
+- **Output.** The node outputs the result's `data` if it sent some, otherwise its
+  `text`. Text that parses as JSON becomes JSON, as for other agent nodes.
+- **Files.** A result with files fails the node; use an external-agent run for
+  files.
+- **Retries.** Linked nodes do not retry automatically: their side effects are
+  unknown.
+- **Prompts.** They appear as input requests on the workflow run, which stays
+  **running**. A waiting workflow would count as paused. Answer them the same way
+  as other prompts; no "Input required" notification is sent.
+- **Telemetry and peers.** Steps, spend and peer calls are recorded on the
+  workflow run. Text is not streamed into a conversation.
+- **Dependencies.** The workflow depends on the linked agent, so archiving the
+  agent blocks new runs.
+
+Version-1 (legacy) graphs cannot use linked agents.
 
 ## What Studio records
 
@@ -72,6 +155,10 @@ Studio keeps no content, only metadata:
   or model) with token usage;
 - each tool call as a tool trace (name, ok, duration);
 - each `progress` line as an execution event.
+
+An agent that also emits OpenTelemetry GenAI spans can send them with its link
+token; see [STUDIO-OTEL-INGEST.md](STUDIO-OTEL-INGEST.md). Spans produce the same
+rows.
 
 A `pricingKey` in router form (`provider/model`) is priced from the router's
 pricing table. Any other key shows as unpriced rather than as zero.
@@ -102,12 +189,10 @@ pricing table. Any other key shows as unpriced rather than as zero.
 
 ## Not yet
 
-- Prompts (approvals and questions) and peer calls: every task says
-  `canPromptUser: false`, and `peer_call` is refused `peer_unavailable`.
-- Workflow agent nodes.
+- External agents as peers.
 - Continuations of a linked task.
-- Persistence: open tasks and cards live in the Studio process, so a restart
-  loses them and the agent describes itself again.
+- Persistence: open tasks, prompts, peer calls and cards live in the Studio process, so a
+  restart loses them and the agent describes itself again.
 
 ## Repeatable checks
 

@@ -49,6 +49,7 @@ def validate_external(data):
     if version not in {"1.0", "0.3"}:
         raise ValueError("Supported A2A protocol versions are 1.0 and 0.3 JSON-RPC")
     token = data.get("token_env", "")
+    telemetry = data.get("telemetry_token_env", "")
     card_path = data.get("card_path", "/.well-known/agent-card.json")
     if (
         not isinstance(card_path, str)
@@ -64,6 +65,7 @@ def validate_external(data):
     return {
         "url": url,
         "token_env": env_name(token) if token else "",
+        "telemetry_token_env": env_name(telemetry) if telemetry else "",
         "protocol_version": version,
         "enabled": enabled,
         "allow_private": local,

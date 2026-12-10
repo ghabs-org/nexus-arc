@@ -723,6 +723,14 @@ class StudioWorkbench:
                 self.studio.connections.execute(parts[1], payload, self.owner(actor))
             )
             return 200, {"output": json.dumps(result, ensure_ascii=False, default=str)}
+        if len(parts) == 3 and parts[0] == "connections" and parts[2] == "discover":
+            # Discovery reviews a draft before it can be enabled, so it runs as a probe.
+            result = asyncio.run(
+                self.studio.connections.execute(
+                    parts[1], {"action": "discover"}, self.owner(actor), probe=True
+                )
+            )
+            return 200, result
         if len(parts) == 3 and parts[0] == "externalagents" and parts[2] == "discover":
             return 200, self.studio.external.discover(parts[1], self.owner(actor))
         if len(parts) == 3 and parts[0] == "externalagents" and parts[2] == "continue":

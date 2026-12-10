@@ -664,6 +664,8 @@ class StudioOnboarding:
         action = (
             "discover"
             if kind == "mcp"
+            else "list_operations"
+            if kind == "toolpackage"
             else "list_issues"
             if kind in {"github", "gitlab"}
             else "status"

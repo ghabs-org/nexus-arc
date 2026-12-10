@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 execution_identity = contextvars.ContextVar("studio_execution_identity", default=None)
 NATIVE = {
     "teams",
+    "toolpackage",
     "github",
     "gitlab",
     "telegram",
@@ -103,6 +104,10 @@ def validate_connection(data):
 
     if kind in KINDS:
         return validate_enterprise(data)
+    if kind == "toolpackage":
+        from nexus.core.studio_tool_packages import validate_toolpackage
+
+        return validate_toolpackage(data)
     if kind == "openapi":
         from nexus.core.studio_openapi import validate_openapi
 
@@ -218,6 +223,9 @@ class StudioConnections:
         from nexus.tools.mcp_sessions import MCPSessionPool
 
         self.mcp_sessions = MCPSessionPool()
+        from nexus.core.studio_tool_packages import StudioToolPackages
+
+        self.packages = StudioToolPackages(studio)
 
     def close(self):
         self.sql.close()
@@ -237,6 +245,8 @@ class StudioConnections:
 
         result = local_prerequisites(self.studio, "connectors:" + identity, {"data": data})
         issues = list(result["issues"])
+        if data.get("type") == "toolpackage" and not issues:
+            self.packages.review(data)  # reviewed digest, unchanged package, honest effects
         if issues:
             raise ValueError("Connection setup required before enabling: " + ", ".join(issues))
 
@@ -488,6 +498,10 @@ class StudioConnections:
             if data["type"] in KINDS:
                 return await asyncio.to_thread(
                     self.enterprise.call, data, actor, action, arguments, connector_id=identity
+                )
+            if data["type"] == "toolpackage":
+                return await asyncio.to_thread(
+                    self.packages.call, data, actor, action, payload.get("tool"), arguments
                 )
             if data["type"] == "openapi":
                 from nexus.core.studio_openapi import call_openapi

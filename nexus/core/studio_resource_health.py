@@ -18,6 +18,7 @@ def probe_action(key, value):
         "http": "fetch",
         "sql": "inspect_schema",
         "mcp": "discover",
+        "toolpackage": "list_operations",
         "github": "list_issues",
         "gitlab": "list_issues",
         "mongodb": "inspect_schema",

@@ -1083,7 +1083,7 @@ function showDetail(title,content){$("detail-title").textContent=title;$("detail
 function showRun(run){state.detailRunId=run.id;showDetail("Task details",'<div id="run-status"></div><div id="run-output" class="message-body"></div>');updateRunDetail(run);}
 function waitingRunActions(run){
   if(run.status!=="waiting")return "";
-  if(run.kind==="external")return `<p>Remote agent needs input or authorization.</p><a href="#externalagents">Open remote task controls</a>`;
+  if(run.kind==="external"&&!run.awaiting_input?.length)return `<p>Remote agent needs input or authorization.</p><a href="#externalagents">Open remote task controls</a>`;
   const inputs=run.awaiting_input||[],gates=run.awaiting_approval||[];
   const current=run.evaluation_case;
   const caseLabel=current?`<p>Experiment case: ${escapeHtml(current.variant)} · case ${escapeHtml(current.case)} · repetition ${escapeHtml(current.repetition)}/${escapeHtml(current.runs_per_example)}</p>`:"";

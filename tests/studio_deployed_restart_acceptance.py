@@ -80,8 +80,8 @@ def prepare(root):
             _write(root / "ready.json", state)
             original = sandbox.arguments
 
-            def arguments(profile, selected):
-                result = original(profile, selected)
+            def arguments(profile, selected, **options):
+                result = original(profile, selected, **options)
                 if scope:
                     position = result.index("--entrypoint")
                     result[position:position] = ["--label", "nexus.studio.validation=" + scope]

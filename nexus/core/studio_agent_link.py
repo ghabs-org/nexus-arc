@@ -5,7 +5,8 @@ name, describes itself, then consumes tasks. Studio sends each task, records the
 reported model and tool steps as content-free execution events and token usage, and
 publishes its final answer through the external-agent result path.
 
-Version one does not show prompts (tasks say ``canPromptUser: false``) and has no peers.
+Prompts (approvals and questions) wait as run inputs. Peer calls run the workspace
+agents a linked agent's record allows, inside its run.
 Task bindings and cards live in this process; a restart loses open tasks.
 """
 
@@ -22,6 +23,7 @@ import threading
 import time
 import uuid
 from collections import deque
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 PROTOCOL = "nexus-agent-link.v1"
@@ -36,6 +38,8 @@ MAX_CONNECTIONS = 8
 PING_SECONDS, IDLE_SECONDS = 20, 60
 CONNECT_WAIT_SECONDS = 60
 TASK_TTL_SECONDS = 7200
+PROMPT_TIMEOUT_SECONDS = 45 * 60  # when the agent names none
+MAX_PEERS = 32
 LIMITS = {
     "maxFrameBytes": MAX_FRAME_BYTES,
     "maxFrameValues": 16384,
@@ -90,6 +94,13 @@ def validate_link(data):
         raise ValueError("Select the environment variable holding the agent's link token")
     if type(data.get("enabled", False)) is not bool:
         raise ValueError("Enabled must be true or false")
+    peers = data.get("peers", [])
+    if (
+        not isinstance(peers, list)
+        or len(peers) > MAX_PEERS
+        or not all(isinstance(p, str) and AGENT_NAME.fullmatch(p) for p in peers)
+    ):
+        raise ValueError(f"Peers are up to {MAX_PEERS} workspace agent IDs")
     # protocol_version names the part format the shared result path validates.
     return {
         "transport": "link",
@@ -99,6 +110,7 @@ def validate_link(data):
         "protocol_version": "1.0",
         "streaming": True,
         "allow_private": False,
+        "peers": list(dict.fromkeys(peers)),
     }
 
 
@@ -240,6 +252,121 @@ def _digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def _clip(value, limit=LIMITS["maxPromptTextBytes"]):
+    """Text cut to at most ``limit`` UTF-8 bytes; non-text becomes empty."""
+    if not isinstance(value, str):
+        return ""
+    return value.encode()[:limit].decode(errors="ignore")
+
+
+def prompt_item(frame):
+    """A prompt frame as a run's awaiting input, and its timeout; ValueError says why not."""
+    rid = frame.get("requestId")
+    if (
+        not isinstance(rid, str)
+        or not rid
+        or len(rid.encode()) > LIMITS["maxIdBytes"]
+        or any(c in rid for c in "/*>")
+        or any(c.isspace() for c in rid)
+    ):
+        raise ValueError("the request id is not a short identifier")
+    approval, questions = frame.get("approval"), frame.get("questions")
+    if (approval is None) == (questions is None):
+        raise ValueError("a prompt carries exactly one of an approval or questions")
+    timeout = frame.get("timeoutSeconds")
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
+        timeout = PROMPT_TIMEOUT_SECONDS
+    timeout = min(timeout, TASK_TTL_SECONDS)
+    shown = {"message": _clip(frame.get("message"))}
+    if approval is not None:
+        tool = approval.get("tool") if isinstance(approval, dict) else None
+        args = approval.get("args", {}) if isinstance(approval, dict) else None
+        if not isinstance(tool, str) or not tool:
+            raise ValueError("an approval names its tool")
+        if (
+            not isinstance(args, dict)
+            or len(args) > LIMITS["maxApprovalArgs"]
+            or len(json.dumps(args).encode()) > LIMITS["maxApprovalArgsBytes"]
+        ):
+            raise ValueError("approval arguments are not an object within the limits")
+        tool = _clip(tool, LIMITS["maxNameBytes"])
+        shown["approval"] = {"tool": tool, "args": args, "message": _clip(approval.get("message"))}
+        name, schema = f"Approve {tool}", {"enum": ["approve", "deny"]}
+    else:
+        if (
+            not isinstance(questions, list)
+            or not 1 <= len(questions) <= LIMITS["maxPromptQuestions"]
+            or not all(
+                isinstance(q, dict) and isinstance(q.get("question"), str) and q["question"]
+                for q in questions
+            )
+        ):
+            raise ValueError("questions are 1 to 4 objects, each with its text")
+        shown["questions"] = []
+        for q in questions:
+            options = q.get("options") if isinstance(q.get("options"), list) else []
+            if len(options) > LIMITS["maxPromptOptions"] or not all(
+                isinstance(o, dict) and isinstance(o.get("label"), str) and o["label"]
+                for o in options
+            ):
+                raise ValueError("a question offers at most 4 labelled options")
+            shown["questions"].append(
+                {
+                    "question": _clip(q["question"]),
+                    "header": _clip(q.get("header"), LIMITS["maxQuestionHeaderChars"] * 4)[
+                        : LIMITS["maxQuestionHeaderChars"]
+                    ],
+                    "options": [
+                        {"label": _clip(o["label"]), "description": _clip(o.get("description"))}
+                        for o in options
+                    ],
+                    "multiSelect": q.get("multiSelect") is True,
+                }
+            )
+        count = len(questions)
+        name = (
+            "Answer the agent's question" if count == 1 else f"Answer the agent's {count} questions"
+        )
+        schema = (
+            {"type": "string", "minLength": 1}
+            if count == 1
+            else {
+                "type": "array",
+                "items": {"type": "string"},
+                "minItems": count,
+                "maxItems": count,
+            }
+        )
+    expires = datetime.now(UTC) + timedelta(seconds=timeout)
+    item = {
+        "id": rid,
+        "name": name,
+        "schema": schema,
+        "link_prompt": shown,
+        "expires_at": expires.isoformat(),
+    }
+    return item, timeout
+
+
+def answer_frame(task_id, rid, item, value):
+    """The prompt_answer frame for the user's value; ValueError when it does not fit the prompt."""
+    frame = {"type": "prompt_answer", "taskId": task_id, "requestId": rid, "status": "answered"}
+    if "approval" in item["link_prompt"]:
+        if value not in {"approve", "deny"}:
+            raise ValueError("Answer approve or deny")
+        return {**frame, "approved": value == "approve"}
+    answers = [value] if isinstance(value, str) else value
+    count = len(item["link_prompt"]["questions"])
+    if (
+        not isinstance(answers, list)
+        or len(answers) != count
+        or not all(isinstance(a, str) and a.strip() for a in answers)
+    ):
+        raise ValueError(f"Give {count} answer{'s' if count > 1 else ''}")
+    fitted = [_clip(a) for a in answers]
+    return {**frame, "answers": fitted, **({"truncated": True} if fitted != answers else {})}
+
+
 class AgentLinkHub:
     """Connections, cards and open tasks of linked agents in this Studio process."""
 
@@ -276,16 +403,40 @@ class AgentLinkHub:
         return record
 
     def _still_authorized(self, connection):
-        """A removed, disabled or re-keyed agent loses its open connections."""
+        """The agent's current record, or None once it is removed, disabled or re-keyed."""
         try:
             record, token = self._record(connection.agent)
         except PermissionError:
-            return False
-        return (
-            bool(token)
+            return None
+        if (
+            token
             and record["id"] == connection.record_id
             and hmac.compare_digest(_digest(token), connection.token_digest)
-        )
+        ):
+            return record
+        return None
+
+    def peers(self, record):
+        """The workspace agents this linked agent may call, as the peers frame lists them."""
+        listed = []
+        for identity in record["data"].get("peers", []):
+            try:
+                document = self.studio.definition("agents", identity)
+                meta = (
+                    document.get("metadata") if isinstance(document.get("metadata"), dict) else {}
+                )
+                self.studio.resource_lifecycle.assert_launch("agents:" + identity)
+            except (ValueError, FileNotFoundError, PermissionError):
+                continue  # removed, broken or archived: not offered
+            listed.append(
+                {
+                    "name": identity,
+                    "displayName": _clip(meta.get("name"), LIMITS["maxNameBytes"]),
+                    "description": _clip(meta.get("description"), LIMITS["maxDescriptionBytes"]),
+                    "skills": [],
+                }
+            )
+        return listed
 
     # Connections
 
@@ -319,7 +470,7 @@ class AgentLinkHub:
                     "enabled": True,
                 }
             )
-            socket.send({"type": "peers", "peers": []})
+            socket.send({"type": "peers", "peers": self.peers(record)})
             while (text := socket.recv()) is not None:
                 try:
                     frame = json.loads(text)
@@ -353,7 +504,7 @@ class AgentLinkHub:
                 return
 
     def _drop(self, connection):
-        with self.lock:
+        with self.studio.lock, self.lock:
             self.connections.pop(connection.id, None)
             for task_id in connection.inflight:
                 task = self.tasks.get(task_id)
@@ -380,7 +531,7 @@ class AgentLinkHub:
         if kind == "describe":
             return self._describe(connection, frame.get("agent"))
         if kind == "consume":
-            with self.lock:
+            with self.studio.lock, self.lock:
                 if connection.record_id not in self.cards:
                     sends = None
                 else:
@@ -409,20 +560,7 @@ class AgentLinkHub:
                     connection, "unknown_task", "not an open task of this connection", str(task_id)
                 )
             if kind == "prompt":
-                # Tasks are sent with canPromptUser false; any prompt is answered canceled.
-                return self._flush(
-                    [
-                        (
-                            connection.socket,
-                            {
-                                "type": "prompt_answer",
-                                "taskId": task_id,
-                                "requestId": str(frame.get("requestId", ""))[:128],
-                                "status": "canceled",
-                            },
-                        )
-                    ]
-                )
+                return self._prompt(connection, task, frame)
             if kind == "event" and (
                 not isinstance(frame.get("event"), dict)
                 or frame["event"].get("kind") not in EVENT_KINDS
@@ -430,13 +568,20 @@ class AgentLinkHub:
                 return self._error(connection, "unknown_type", "unknown event kind", task_id)
             return task.post(frame)
         if kind == "peer_call":
-            return self._error(
-                connection,
-                "peer_unavailable",
-                "this Studio offers no peers",
-                str(frame.get("subtaskId", "")),
-            )
+            return self._peer_call(connection, frame)
         if kind == "peer_cancel":
+            sub = frame.get("subtaskId")
+            with self.lock:
+                task = next(
+                    (
+                        t
+                        for t in self.tasks.values()
+                        if t.connection == connection.id and sub in t.calls
+                    ),
+                    None,
+                )
+            if task:
+                task.post({"type": "_peer_cancel", "subtaskId": sub})
             return None
         return self._error(connection, "unknown_type", "unknown frame type")
 
@@ -522,7 +667,8 @@ class AgentLinkHub:
             if not free:
                 break
             connection = min(free, key=lambda c: len(c.inflight))
-            if not self._still_authorized(connection):
+            record = self._still_authorized(connection)
+            if record is None:
                 connection.consuming = False
                 sends.append((connection.socket, None))
                 continue
@@ -540,7 +686,11 @@ class AgentLinkHub:
                 "task": task.body,
                 **({"redelivered": True} if task.redelivered else {}),
             }
+            # Peers may have changed since the connection opened.
+            sends.append((connection.socket, {"type": "peers", "peers": self.peers(record)}))
             sends.append((connection.socket, frame))
+            # Answers given while the agent was away; it ignores ones it no longer waits for.
+            sends.extend((connection.socket, held) for held in task.held.values())
             task.post({"type": "_delivered"})
         return sends
 
@@ -557,7 +707,7 @@ class AgentLinkHub:
 
     def _settle(self, connection, frame, give_back):
         delivery = frame.get("delivery")
-        with self.lock:
+        with self.studio.lock, self.lock:
             task_id = self.deliveries.pop((connection.id, delivery), None)
             task = self.tasks.get(task_id)
             sends = None
@@ -571,74 +721,248 @@ class AgentLinkHub:
             return self._error(connection, "unknown_delivery", "unknown delivery", str(delivery))
         return self._flush(sends)
 
-    def submit(self, record_id, run_id, body):
+    def submit(self, record_id, task_id, body, run_id=None):
         loop, queue = asyncio.get_running_loop(), asyncio.Queue()
 
         def post(frame):
             loop.call_soon_threadsafe(queue.put_nowait, frame)
 
         task = SimpleNamespace(
-            id=run_id,
+            id=task_id,
+            run_id=run_id or task_id,
             record_id=record_id,
             body=body,
             connection=None,
             redelivered=False,
             answered=False,
+            prompts={},
+            held={},
+            calls={},
             queue=queue,
             post=post,
         )
-        with self.lock:
-            if run_id in self.tasks:
+        with self.studio.lock, self.lock:
+            if task_id in self.tasks:
                 raise ValueError("This run already has an open linked task")
-            self.tasks[run_id] = task
-            self.pending.setdefault(record_id, deque()).append(run_id)
+            self.tasks[task_id] = task
+            self.pending.setdefault(record_id, deque()).append(task_id)
             sends = self._pump(record_id)
         self._flush(sends)
         return task
 
-    def cancel(self, run_id):
+    def cancel(self, task_id):
         with self.lock:
-            task = self.tasks.get(run_id)
+            task = self.tasks.get(task_id)
             connection = self.connections.get(task.connection) if task else None
         if connection:
-            self._flush([(connection.socket, {"type": "cancel", "taskId": run_id})])
+            self._flush([(connection.socket, {"type": "cancel", "taskId": task_id})])
 
-    def finish(self, run_id):
+    def finish(self, task_id):
         with self.lock:
-            task = self.tasks.pop(run_id, None)
+            task = self.tasks.pop(task_id, None)
             if task:
                 pending = self.pending.get(task.record_id)
-                if pending and run_id in pending:
-                    pending.remove(run_id)
+                if pending and task_id in pending:
+                    pending.remove(task_id)
                 connection = self.connections.get(task.connection)
                 if connection:
-                    connection.inflight.discard(run_id)
+                    connection.inflight.discard(task_id)
+
+    # Prompts
+
+    def _prompt(self, connection, task, frame):
+        rid = frame.get("requestId")
+        try:
+            item, timeout = prompt_item(frame)
+        except ValueError as problem:
+            return self._error(
+                connection,
+                "bad_message",
+                str(problem),
+                task.id,
+                frame="prompt",
+                **({"requestId": rid} if isinstance(rid, str) else {}),
+            )
+        with self.lock:
+            held = task.held.get(rid)
+            fresh = not held and rid not in task.prompts
+            if fresh and len(task.prompts) >= LIMITS["maxOpenPrompts"]:
+                fresh = None
+            elif fresh:
+                task.prompts[rid] = SimpleNamespace(item=item, deadline=time.monotonic() + timeout)
+        if held:  # asked again after a reconnect: answer as before
+            return self._flush([(connection.socket, held)])
+        if fresh is None:
+            return self._error(
+                connection,
+                "too_many_prompts",
+                "too many open prompts",
+                task.id,
+                frame="prompt",
+                requestId=rid,
+            )
+        if fresh:
+            task.post({"type": "_prompt"})
+        return None
+
+    def _reply(self, task, rid, frame):
+        """Send a prompt's answer now if the agent is connected, and hold it for a redelivery."""
+        with self.lock:
+            task.prompts.pop(rid, None)
+            task.held[rid] = frame
+            connection = self.connections.get(task.connection)
+        if connection:
+            self._flush([(connection.socket, frame)])
+
+    def _expire(self, task):
+        """Answer timed-out prompts; seconds until the next prompt deadline."""
+        now = time.monotonic()
+        with self.lock:
+            open_prompts = list(task.prompts.items())
+        expired = [rid for rid, prompt in open_prompts if prompt.deadline <= now]
+        for rid in expired:
+            frame = {
+                "type": "prompt_answer",
+                "taskId": task.id,
+                "requestId": rid,
+                "status": "timed_out",
+            }
+            self._reply(task, rid, frame)
+        if expired:
+            self._show(task.run_id)
+        return min(
+            [p.deadline - now for rid, p in open_prompts if rid not in expired],
+            default=TASK_TTL_SECONDS,
+        )
+
+    def answer(self, run_id, values):
+        """The user's answers to open prompts, keyed by request id."""
+        if not isinstance(values, dict) or not values:
+            raise ValueError("Supply values for the pending input IDs")
+        with self.lock:
+            owners = {
+                rid: task
+                for task in self.tasks.values()
+                if task.run_id == run_id
+                for rid in task.prompts
+            }
+        if not owners or set(values) - set(owners):
+            raise ValueError("This question was answered, expired or is no longer open")
+        frames = {
+            rid: answer_frame(owners[rid].id, rid, owners[rid].prompts[rid].item, value)
+            for rid, value in values.items()
+        }
+        for rid, frame in frames.items():
+            self._reply(owners[rid], rid, frame)
+        self._show(run_id)
+        return self.studio.run(run_id)
+
+    def prompting(self, run_id):
+        with self.lock:
+            return any(t.prompts for t in self.tasks.values() if t.run_id == run_id)
+
+    def _show(self, run_id):
+        """Mirror the run's open prompts as awaiting inputs, beside any of the run's own."""
+        with self.studio.lock:
+            with self.lock:
+                items = [
+                    p.item
+                    for t in self.tasks.values()
+                    if t.run_id == run_id
+                    for p in t.prompts.values()
+                ]
+            run = self.studio.run(run_id)
+            current = run.get("awaiting_input", [])
+            items = [i for i in current if "link_prompt" not in i] + items
+            if items == current:
+                return
+            # Only a linked agent's own run pauses as waiting; a workflow run in
+            # "waiting" would count as paused, so its nodes' prompts leave it running.
+            if run.get("kind") != "external" or run["status"] not in {"running", "waiting"}:
+                self.studio._update_run(run_id, awaiting_input=items)
+            else:
+                self.studio._update_run(
+                    run_id, awaiting_input=items, status="waiting" if items else "running"
+                )
+
+    # Peers
+
+    def _peer_call(self, connection, frame):
+        sub, peer, text = frame.get("subtaskId"), frame.get("peer"), frame.get("text")
+        ref = sub if isinstance(sub, str) else ""
+        if not ref or len(ref.encode()) > LIMITS["maxIdBytes"]:
+            return self._error(connection, "bad_message", "subtaskId is not a short identifier")
+        with self.lock:
+            task = self.tasks.get(frame.get("parentTaskId"))
+            if task is None or task.connection != connection.id or task.answered:
+                task = None
+        if task is None:
+            return self._error(
+                connection, "unknown_task", "not an open task of this connection", ref
+            )
+        record = self._still_authorized(connection)
+        allowed = {p["name"] for p in self.peers(record)} if record else set()
+        if peer not in allowed:
+            return self._error(connection, "forbidden", "this agent may not call that peer", ref)
+        if not isinstance(text, str) or not text.strip() or len(text) > 16000:
+            return self._error(connection, "bad_message", "peer text is 1 to 16000 characters", ref)
+        with self.lock:
+            fresh = sub not in task.calls and sub not in task.held
+            full = len(task.calls) >= LIMITS["maxOpenPeerCalls"]
+            if fresh and not full:
+                task.calls[sub] = None
+        if full and fresh:
+            return self._error(connection, "too_many_calls", "too many open peer calls", ref)
+        if fresh:
+            task.post({"type": "_peer_call", "subtaskId": sub, "peer": peer, "text": text})
+        elif sub in task.held:
+            self._flush([(connection.socket, task.held[sub])])
+        return None
+
+    async def _run_peer(self, task, run_id, payload, call):
+        """One peer call, as delegation runs a specialist: in this run, as its requester."""
+        studio, sub, peer = self.studio, call["subtaskId"], call["peer"]
+        studio.execution.record(run_id, "delegation", agent_id=peer, status="running")
+        status, frame = "failed", {"type": "peer_result", "subtaskId": sub}
+        try:
+            request = {"requester_nexus_id": payload.get("requester_nexus_id"), "agent_id": peer}
+            result = await studio._invoke(request, call["text"], run_id)
+            text = result.output if isinstance(result.output, str) else str(result.output)
+            fitted = _clip(text, LIMITS["maxStringBytes"])
+            frame.update(
+                state="completed", text=fitted, **({"truncated": True} if fitted != text else {})
+            )
+            status = "completed"
+        except asyncio.CancelledError:
+            status = "interrupted"
+            frame.update(state="canceled", text="")
+            raise
+        except Exception as exc:
+            from nexus.core.studio_execution import _label
+
+            frame.update(state="failed", text=f"{peer} failed: {_label(str(exc), 500)}")
+        finally:
+            studio.execution.record(run_id, "delegation", agent_id=peer, status=status)
+            with self.lock:
+                task.calls.pop(sub, None)
+            self._reply(task, sub, frame)
 
     # Execution
 
-    async def execute(self, external, run_id, payload, profile):
-        studio = self.studio
-        actor = payload.get("requester_nexus_id")
-        if payload.get("external_callbacks") or payload.get("external_resume_id"):
-            raise ValueError("Linked agents do not use callbacks or continuations")
-        card = self.card(profile)
-        parts = external.content.parts(payload, profile, card, actor)
-        body = {
-            "contextId": payload.get("session_id") or "",
-            "text": parts[0]["text"],
-            "files": [
-                {"name": p["filename"], "mimeType": p["mediaType"], "bytes": p["raw"]}
-                for p in parts
-                if "raw" in p
-            ],
-            **next(({"input": p["data"]} for p in parts if "data" in p), {}),
+    @staticmethod
+    def _body(trace_id, actor, text, *, files=(), data=None, context=""):
+        return {
+            "contextId": context,
+            "text": text,
+            "files": list(files),
+            **({"input": data} if data is not None else {}),
             "sessionBehavior": "session",
             "user": {"id": actor or "desktop"},
             "callDepth": 0,
             "trigger": "interactive",
-            "traceId": run_id,
+            "traceId": trace_id,
             "calledBy": "",
-            "canPromptUser": False,
+            "canPromptUser": True,
             "grantedToolScopes": [],
             "requestContext": dict.fromkeys(
                 (
@@ -653,6 +977,74 @@ class AgentLinkHub:
             ),
             "metadata": {},
         }
+
+    async def _converse(self, task, payload, trace, on_delivered=None):
+        """Wait out one task: deliver it, follow its events, prompts and peer calls; its result frame."""
+        started, delivered = time.monotonic(), False
+        try:
+            while True:
+                nearest = self._expire(task)
+                limit = TASK_TTL_SECONDS if delivered else CONNECT_WAIT_SECONDS
+                remaining = started + limit - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        "Linked agent did not answer in time"
+                        if delivered
+                        else "Linked agent is not connected; start it and send again"
+                    )
+                try:
+                    frame = await asyncio.wait_for(task.queue.get(), min(remaining, nearest))
+                except TimeoutError:
+                    continue
+                if frame["type"] == "_delivered":
+                    if not delivered:
+                        delivered, started = True, time.monotonic()
+                        if on_delivered:
+                            on_delivered()
+                elif frame["type"] == "event":
+                    trace.event(frame["event"])
+                elif frame["type"] == "_prompt":
+                    self._show(task.run_id)
+                elif frame["type"] == "_peer_call":
+                    task.calls[frame["subtaskId"]] = asyncio.create_task(
+                        self._run_peer(task, task.run_id, payload, frame)
+                    )
+                elif frame["type"] == "_peer_cancel":
+                    running = task.calls.get(frame["subtaskId"])
+                    if running:
+                        running.cancel()
+                else:
+                    return frame
+        except asyncio.CancelledError:
+            self.cancel(task.id)
+            raise
+        finally:
+            for running in list(task.calls.values()):
+                if running:
+                    running.cancel()
+            self.finish(task.id)
+            self._show(task.run_id)
+
+    async def execute(self, external, run_id, payload, profile):
+        """An external-agent run of a linked agent."""
+        studio = self.studio
+        actor = payload.get("requester_nexus_id")
+        if payload.get("external_callbacks") or payload.get("external_resume_id"):
+            raise ValueError("Linked agents do not use callbacks or continuations")
+        card = self.card(profile)
+        parts = external.content.parts(payload, profile, card, actor)
+        body = self._body(
+            run_id,
+            actor,
+            parts[0]["text"],
+            files=[
+                {"name": p["filename"], "mimeType": p["mediaType"], "bytes": p["raw"]}
+                for p in parts
+                if "raw" in p
+            ],
+            data=next((p["data"] for p in parts if "data" in p), None),
+            context=payload.get("session_id") or "",
+        )
         from nexus.core.studio_external_content import binding
 
         record = {
@@ -664,39 +1056,22 @@ class AgentLinkHub:
             "profile_binding": binding(profile),
         }
         studio._write(studio._path("external-runs", run_id), record)
+
+        def delivered():
+            record["status"] = "working"
+            studio._write(studio._path("external-runs", run_id), record)
+            studio._update_run(run_id, remote_status="working")
+
         task = self.submit(profile["id"], run_id, body)
         trace = LinkTrace(studio, run_id, actor, profile["data"]["agent"])
-        started, delivered = time.monotonic(), False
         try:
-            while True:
-                limit = TASK_TTL_SECONDS if delivered else CONNECT_WAIT_SECONDS
-                remaining = started + limit - time.monotonic()
-                if remaining <= 0:
-                    raise TimeoutError(
-                        "Linked agent did not answer in time"
-                        if delivered
-                        else "Linked agent is not connected; start it and send again"
-                    )
-                try:
-                    frame = await asyncio.wait_for(task.queue.get(), remaining)
-                except TimeoutError:
-                    continue
-                if frame["type"] == "_delivered":
-                    if not delivered:
-                        delivered, started = True, time.monotonic()
-                        record["status"] = "working"
-                        studio._write(studio._path("external-runs", run_id), record)
-                        studio._update_run(run_id, remote_status="working")
-                elif frame["type"] == "event":
-                    trace.event(frame["event"])
-                else:
-                    # Close the live stream first: the published answer is authoritative.
-                    trace.close(frame.get("state") == "completed")
-                    output = self._result(external, record, profile, actor, frame, trace)
-                    record.update(status="completed", output=output)
-                    return output
+            frame = await self._converse(task, payload, trace, delivered)
+            # Close the live stream first: the published answer is authoritative.
+            trace.close(frame.get("state") == "completed")
+            output = self._result(external, record, profile, actor, frame, trace)
+            record.update(status="completed", output=output)
+            return output
         except asyncio.CancelledError:
-            self.cancel(run_id)
             record["status"] = "canceled"
             raise
         except BaseException:
@@ -705,8 +1080,30 @@ class AgentLinkHub:
             raise
         finally:
             trace.close(False)
-            self.finish(run_id)
             studio._write(studio._path("external-runs", run_id), record)
+
+    async def run_node(self, run_id, payload, profile_id, text, data=None):
+        """A workflow agent node run by a linked agent: its text, or its data when it sends some."""
+        profile = self.studio.external.profile(profile_id)
+        if profile["data"].get("transport") != "link":
+            raise ValueError("Workflow nodes run linked agents, not A2A agents")
+        self.studio.resource_lifecycle.assert_launch("externalagents:" + profile_id)
+        actor = payload.get("requester_nexus_id")
+        task_id = f"{run_id}-{uuid.uuid4().hex[:12]}"
+        body = self._body(run_id, actor, text, data=data)
+        task = self.submit(profile["id"], task_id, body, run_id=run_id)
+        trace = LinkTrace(self.studio, run_id, actor, profile["data"]["agent"], live=False)
+        try:
+            frame = await self._converse(task, payload, trace)
+        finally:
+            trace.close(False)
+        if frame.get("state") != "completed":
+            self._failure(frame)
+        if frame.get("files"):
+            raise ValueError("Linked agent returned files; a workflow node takes text or data")
+        if frame.get("data") is not None:
+            return frame["data"]
+        return frame.get("text") if isinstance(frame.get("text"), str) else trace.streamed
 
     @staticmethod
     def _result(external, record, profile, actor, frame, trace):
@@ -730,8 +1127,13 @@ class AgentLinkHub:
             return external.publish_result(
                 record, [{"parts": parts}] if parts else [], profile, actor
             )
+        AgentLinkHub._failure(frame)
+
+    @staticmethod
+    def _failure(frame):
         from nexus.core.studio_execution import _label
 
+        state = frame.get("state")
         error = frame.get("error") if isinstance(frame.get("error"), dict) else {}
         if state == "canceled":
             raise ValueError("Linked agent canceled the task")
@@ -744,8 +1146,9 @@ class AgentLinkHub:
 class LinkTrace:
     """Content-free steps and token usage from a linked task's events."""
 
-    def __init__(self, studio, run_id, actor, agent):
+    def __init__(self, studio, run_id, actor, agent, live=True):
         self.studio, self.run_id, self.actor, self.agent = studio, run_id, actor, agent
+        self.live = live  # stream text into the run's conversation
         self.models, self.tools = {}, {}
         self.stream, self.streamed = None, ""
 
@@ -753,7 +1156,7 @@ class LinkTrace:
         self.studio.execution.record(self.run_id, kind, **fields)
 
     def event(self, event):
-        from nexus.core.studio_workbench import now
+        from nexus.core.studio_otel import record_model, record_tool
 
         kind = event["kind"]
         model = str(event.get("model") or "unknown")[:256]
@@ -771,47 +1174,22 @@ class LinkTrace:
         elif kind in {"model_finished", "model_failed"}:
             identity, started = self.models.pop(model, (uuid.uuid4().hex, time.monotonic()))
             status = "completed" if kind == "model_finished" else "failed"
-            row = {
-                "id": identity,
-                "run_id": self.run_id,
-                "owner_id": self.actor,
-                "provider": "agent-link",
-                "model": str(event.get("pricingKey") or model)[:256],
-                "agent": self.agent,
-                "status": status,
-                "duration_seconds": round(time.monotonic() - started, 3),
-                "created_at": now(),
-            }
             usage = event.get("usage") if isinstance(event.get("usage"), dict) else {}
-            counts = {
-                key: usage[key]
-                for key in ("input", "output", "cachedInput", "cacheWrite", "reasoning")
-                if type(usage.get(key)) is int and usage[key] >= 0
-            }
-            if "input" in counts or "output" in counts:
-                row["usage"] = {
-                    "prompt_tokens": counts.get("input", 0),
-                    "completion_tokens": counts.get("output", 0),
-                    "total_tokens": counts.get("input", 0) + counts.get("output", 0),
-                    **{
-                        name: counts[key]
-                        for key, name in (
-                            ("cachedInput", "cached_prompt_tokens"),
-                            ("cacheWrite", "cache_write_tokens"),
-                            ("reasoning", "reasoning_tokens"),
-                        )
-                        if key in counts
-                    },
-                }
-            self.studio._write(self.studio._path("invocation-traces", identity), row)
-            self._record(
-                "invocation",
-                status=status,
-                source_id=identity,
-                agent=self.agent,
+            record_model(
+                self.studio,
+                self.run_id,
+                self.actor,
+                self.agent,
+                identity=identity,
                 provider="agent-link",
-                model=row["model"],
-                duration_seconds=row["duration_seconds"],
+                model=str(event.get("pricingKey") or model)[:256],
+                status=status,
+                duration=time.monotonic() - started,
+                counts={
+                    key: usage[key]
+                    for key in ("input", "output", "cachedInput", "cacheWrite", "reasoning")
+                    if type(usage.get(key)) is int and usage[key] >= 0
+                },
             )
         elif kind in {"tool_started", "tool_finished"}:
             call = str(event.get("callId") or uuid.uuid4().hex)[:128]
@@ -820,22 +1198,20 @@ class LinkTrace:
             if kind == "tool_started":
                 self.tools[call] = time.monotonic()
                 return self._record("tool", tool=name, status="running", source_id=identity)
-            ok = event.get("failed") is not True
             started = self.tools.pop(call, time.monotonic())
-            row = {
-                "id": identity,
-                "owner_id": self.actor,
-                "run_id": self.run_id,
-                "tool": name,
-                "ok": ok,
-                "duration_seconds": round(time.monotonic() - started, 3),
-            }
-            self.studio._write(self.studio._path("tool-traces", identity), row)
-            self._record(
-                "tool", tool=name, status="completed" if ok else "failed", source_id=identity
+            record_tool(
+                self.studio,
+                self.run_id,
+                self.actor,
+                identity=identity,
+                tool=name,
+                ok=event.get("failed") is not True,
+                duration=time.monotonic() - started,
             )
         elif kind == "progress":
             self._record("progress", message=str(event.get("text") or ""))
+        elif kind == "text" and isinstance(event.get("text"), str) and not self.live:
+            self.streamed += event["text"]
         elif kind == "text" and isinstance(event.get("text"), str):
             if self.stream is None:
                 self.stream = uuid.uuid4().hex

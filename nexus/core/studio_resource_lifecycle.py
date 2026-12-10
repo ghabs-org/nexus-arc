@@ -80,6 +80,8 @@ def dependencies(kind, document):
             for node in value.get("nodes", []):
                 if node.get("agent_id"):
                     refs.add(component_key("agents", node["agent_id"]))
+                if node.get("external_agent_id"):
+                    refs.add(component_key("externalagents", node["external_agent_id"]))
                 if node.get("workflow_id"):
                     refs.add(component_key("workflows", node["workflow_id"]))
                 if node.get("connector_id"):

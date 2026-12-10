@@ -690,6 +690,31 @@ def make_studio_handler(
                     return self.send_payload(400, {"error": str(exc)})
             self.send_error(501, "Unsupported method")
 
+        def handle_otel(self):
+            from nexus.core.studio_otel import MAX_BODY
+
+            if self.headers.get("Origin"):
+                return self.send_payload(403, {"error": "Browser origins are not supported"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if not 0 < length <= MAX_BODY:
+                return self.send_payload(413, {"error": "Trace export exceeds 4 MiB"})
+            body = self.rfile.read(length)
+            try:
+                kind = service.otel.receive(self.headers, body)
+            except PermissionError:
+                return self.send_payload(401, {"error": "Unknown telemetry token"})
+            except TypeError as exc:
+                return self.send_payload(415, {"error": str(exc)})
+            except (ValueError, UnicodeDecodeError) as exc:
+                return self.send_payload(400, {"error": str(exc) or "Invalid trace export"})
+            if kind == "application/x-protobuf":
+                # An empty ExportTraceServiceResponse: full success.
+                return self.send_bytes(200, b"", "application/x-protobuf")
+            return self.send_payload(200, {})
+
         def do_POST(self):
             if not self.trusted_host():
                 return self.send_payload(403, {"error": "Unrecognized host"})
@@ -702,6 +727,8 @@ def make_studio_handler(
                 return self.handle_a2a(route)
             if route.startswith("/api/mcp/"):
                 return self.handle_mcp(route)
+            if route == "/api/studio/otel/v1/traces":
+                return self.handle_otel()
             if len(parts) == 3 and parts[:2] == ["api", "openclaw"]:
                 from nexus.core.studio_openclaw import OpenClawConflictError
 
