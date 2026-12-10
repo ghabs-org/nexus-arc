@@ -1,5 +1,5 @@
 version: 1
-name: Milestone 5 and 6 contract peers
+name: Workflow and connector contract peers
 slug: studio-m56
 protocol: http
 port: 49731

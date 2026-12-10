@@ -186,7 +186,6 @@ def test_all_community_entries_have_setup_and_mcp_secrets_stay_references(
         rows = studio.recipes.list()["items"]
         assert len(rows) == 12 and len({r["id"] for r in rows}) == 12
         assert len(studio.recipes.list()["official_items"]) == 15
-        assert len(studio.recipes.list()["excluded"]) == 4
         for identity in ("tavily", "bright-data", "zapier"):
             monkeypatch.setenv("CATALOG_TEST_TOKEN", "fixture+/secret")
             record = studio.recipes.configure(identity, {"token_env": "CATALOG_TEST_TOKEN"}, None)

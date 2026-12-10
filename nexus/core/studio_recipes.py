@@ -360,13 +360,6 @@ class StudioRecipes:
                 }
                 for identity, name, mode, target, description in OFFICIAL
             ],
-            "excluded": [
-                {
-                    "id": "community-vendor" + suffix,
-                    "reason": "Vendor product excluded by the agreed scope",
-                }
-                for suffix in ("-agent", "-gateway", "-identity-provider", "-tool")
-            ],
             "note": "Available integrations require their own account or installed local dependencies. Listing does not install or enable anything.",
         }
 

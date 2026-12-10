@@ -38,12 +38,9 @@ def run_catalog_exit_scenario(studio: StudioService) -> None:
     catalog = studio.recipes.list()
     items = catalog["items"]
     official = catalog["official_items"]
-    excluded = catalog["excluded"]
 
     assert len(items) == 12, f"Expected 12 community items, got {len(items)}"
     assert len(official) == 15, f"Expected 15 official items, got {len(official)}"
-    assert len(excluded) == 4, f"Expected 4 excluded items, got {len(excluded)}"
-    assert len(items) + len(official) + len(excluded) == 31
 
     for row in items + official:
         meta = row.get("setup_metadata")

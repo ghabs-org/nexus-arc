@@ -99,7 +99,7 @@ def test_catalog_covers_every_supported_entry_without_resolving_accounts_or_runn
         monkeypatch.setattr("os.getenv", forbidden)
         result = studio.recipes.list()
         rows = result["items"] + result["official_items"]
-        assert len(rows) == 27 and len(result["excluded"]) == 4
+        assert len(rows) == 27 and "excluded" not in result
         for row in rows:
             setup = row["setup_metadata"]
             assert setup["billing"] and setup["requirements"] and setup["installation"]

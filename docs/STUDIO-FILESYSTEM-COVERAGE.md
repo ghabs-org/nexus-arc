@@ -6,7 +6,7 @@ The [filesystem checkpoint](STUDIO-FILESYSTEM-CHECKPOINT.json) and [setup docume
 
 ## Inspected source contracts and native implementations
 
-| Component | Frozen / Specification contract | Native equivalent | Evidence |
+| Component | Specification contract | Nexus implementation | Evidence |
 | --- | --- | --- | --- |
 | Server identity | `@modelcontextprotocol/server-filesystem` pinned at version `2.0.0` | Configured via `nexus/core/studio_catalog_setup.py` and `nexus/core/studio_recipes.py` | `tests/test_studio_catalog_setup.py` |
 | Runtime execution | Minimal system PATH execution, Node 24+ requirement | Absolute Node runtime and optional script path configured as `[script, workspace_root]` args | `tests/studio_filesystem_acceptance.py` |

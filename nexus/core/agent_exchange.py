@@ -1,9 +1,8 @@
-"""Agent Exchange Architecture for Nexus Core.
+"""In-process agent exchange for Nexus Core.
 
-Provides a vendor-neutral, broker-agnostic event exchange fabric for multi-agent
-coordination. Implements decoupled asynchronous pub/sub choreography,
-hierarchical topic namespaces, dynamic capability-based routing, and
-request-reply correlation over event streams without proprietary broker lock-in.
+Asynchronous pub/sub between agents over hierarchical topics, with
+capability-based routing and request-reply correlation. Runs in-process on
+the Nexus event bus; no external broker is required.
 """
 
 from __future__ import annotations
@@ -212,7 +211,7 @@ class _PendingRequest:
 
 
 class AgentExchange:
-    """Decoupled event-driven agent exchange choreography fabric.
+    """In-process agent exchange: topics, routing and request-reply.
 
     Bridges peer discovery, hierarchical topic pub/sub, dynamic capability
     routing, and request-reply correlation in a single, broker-free native

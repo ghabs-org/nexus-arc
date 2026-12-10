@@ -6,7 +6,7 @@ via :meth:`prune`, and ``allow/deny`` glob filters shape the visible
 topology. ``on_added``/``on_removed`` callbacks let coordinators react to
 membership changes.
 
-Not ported from event-mesh designs: the counted-retrigger barrier for
+Out of scope: a counted-retrigger barrier for
 parallel LLM function calls — ARC agents are launched processes, not
 in-turn function loops, so partial-failure resumption lives in the
 workflow engine instead.

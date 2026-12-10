@@ -74,8 +74,8 @@ therefore uses official Slack docs and the installed SDK contract.
 Published owner-mock discovery requires Postman login and was unavailable. The
 local mock is derived from those public methods and handles only this slice.
 
-This covers outgoing text/updates, opt-in agent threads and scoped private inbound files. Frozen
-Slack entries also promise workflow-thread semantics, outbound files,
+This covers outgoing text/updates, opt-in agent threads and scoped private inbound files. Full
+Slack gateways also need workflow-thread semantics, outbound files,
 rich artifact handling and gateway interactions. Those need independent native
 implementation and acceptance; this slice does not complete either gateway entry.
 

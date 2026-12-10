@@ -1,7 +1,7 @@
 """Catalog identity/configuration checks; invocation acceptance is separate.
 
 Verifies:
-1. All 4 vendor exclusions are retained with explicit reason.
+1. The catalog lists 12 community and 15 official entries.
 2. All 27 supported entries provide usable configuration templates without leaking credentials.
 3. Community recipe configuration and mocked discovery retain their contracts.
 4. Direct configuration readiness is exposed and evaluated per entry.
@@ -19,29 +19,16 @@ from nexus.core.studio_catalog_setup import describe_setup, setup_metadata
 from tests.test_studio_research import public_dns as public_dns
 
 
-def test_catalog_inventory_closure_and_exclusions(tmp_path):
+def test_catalog_entry_counts(tmp_path):
     studio = StudioService(tmp_path)
     try:
         catalog = studio.recipes.list()
         items = catalog["items"]
         official = catalog["official_items"]
-        excluded = catalog["excluded"]
 
         assert len(items) == 12, "Community items count must be exactly 12"
         assert len(official) == 15, "Official supported items count must be exactly 15"
-        assert len(excluded) == 4, "Excluded external items count must be exactly 4"
-        assert len(items) + len(official) + len(excluded) == 31, "Total pinned catalog count must be 31"
-
-        # Check explicit exclusions
-        excluded_ids = {e["id"] for e in excluded}
-        assert excluded_ids == {
-            "community-vendor-agent",
-            "community-vendor-gateway",
-            "community-vendor-identity-provider",
-            "community-vendor-tool",
-        }
-        for e in excluded:
-            assert "Vendor product excluded" in e["reason"]
+        assert "excluded" not in catalog
     finally:
         studio.close()
 
