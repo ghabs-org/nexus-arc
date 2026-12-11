@@ -84,6 +84,8 @@ class StudioObservability:
     ):
         from nexus.core.studio_workbench import now
 
+        # Before the call: a reached monthly limit refuses it; running calls finish.
+        self.studio.spend_limits.check(payload.get("requester_nexus_id"))
         effective_parent = (
             parent_id
             or payload.get("parent_id")

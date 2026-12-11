@@ -77,6 +77,7 @@ class StudioLegacyWorkflows:
                 for step in workflow.steps
             ):
                 raise ValueError("Studio YAML workflows support at most three retries per step")
+            self.check_retries(workflow, payload)
             await engine.create_workflow(workflow)
             workflow = await engine.start_workflow(workflow.id)
             state = {
@@ -228,6 +229,30 @@ class StudioLegacyWorkflows:
                     raise ValueError(
                         "YAML parallel groups must be contiguous, at most four steps, without internal routes; use the canvas for arbitrary branches"
                     )
+
+    def check_retries(self, workflow, payload):
+        """Same rule as structured nodes: only generation can repeat by itself."""
+        from nexus.core.studio_workflow_retry import generation_retry_only
+
+        agents = {
+            item.get("document", {}).get("spec", {}).get("agent_type"): item["document"]["spec"]
+            for item in self.studio.definitions("agents")
+            if item.get("document")
+        }
+        for step in workflow.steps:
+            explicit = step.retry is not None
+            retries = step.retry if explicit else step.agent.max_retries
+            if not retries or step.agent.name not in agents:
+                continue
+            spec = agents[step.agent.name]
+            try:
+                generation_retry_only(spec, payload.get("provider") or spec.get("provider"))
+            except ValueError:
+                if explicit:
+                    raise
+                # The loader's default retries would repeat tool calls and
+                # workspace edits; only an API agent without tools retries by default.
+                step.retry = 0
 
     async def invoke_step(self, engine, workflow, step, payload, run_id):
         candidates = [

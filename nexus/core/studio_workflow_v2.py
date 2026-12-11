@@ -598,6 +598,9 @@ class StudioWorkflowV2:
         with self.studio.lock:
             if path.exists():
                 state = self.studio._read(path)
+            elif seeded := self.studio.step_rerun.seed_graph(run_id, payload):
+                state = seeded
+                self.studio._write(path, state)
             else:
                 prepared, snapshots = self.prepare(document["graph"], payload)
                 state = {

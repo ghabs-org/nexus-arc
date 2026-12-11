@@ -110,7 +110,7 @@ def test_http_fetch_uses_requests():
     fake_response.text = "x" * 10
     fake_response.raise_for_status = lambda: None
     fake_requests = MagicMock()
-    fake_requests.get = MagicMock(return_value=fake_response)
+    fake_requests.Session.return_value.__enter__.return_value.get.return_value = fake_response
     original_module, original_available = _builtin._requests_module, _builtin._REQUESTS_AVAILABLE
     _builtin._requests_module, _builtin._REQUESTS_AVAILABLE = fake_requests, True
     try:
@@ -191,3 +191,29 @@ def test_tool_node_inline_without_store(tmp_path):
     registry.register("big:report", lambda: ToolResult(ok=True, output="x" * 5000))
     node = ToolNode("big:report", registry=registry)
     assert asyncio.run(node.run(None)) == "x" * 5000
+
+
+def test_http_fetch_refuses_local_and_private_addresses():
+    import socket
+
+    import nexus.tools.builtin as _builtin
+
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    try:
+        port = listener.getsockname()[1]
+        result = asyncio.run(_builtin.tool_registry.call("http:fetch", f"http://127.0.0.1:{port}/", 5))
+    finally:
+        listener.close()
+    assert not result.ok
+    assert "Private destination" in result.error
+
+
+def test_templates_substitute_names_only():
+    from nexus.core.workflow import WorkflowEngine
+    from nexus.tools.embeds import render_text
+
+    hostile = "{task:>999999999}{task.__class__}{task!r}{task[0]}"
+    for render in (WorkflowEngine.render_prompt, render_text):
+        assert render(hostile + " {{x}} {missing} {task}", {"task": "ok"}) == hostile + " {x} {missing} ok"

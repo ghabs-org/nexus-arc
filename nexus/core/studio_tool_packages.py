@@ -12,11 +12,14 @@ owner can always leave it approval-required. Read-only tools run through the
 write action and so needs an approved workflow node or an explicit confirmation.
 """
 
+import asyncio
 import base64
 import hashlib
+import inspect
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 
 ACTIONS = ["list_operations", "discover", "read", "invoke"]
@@ -25,11 +28,13 @@ TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 MAX_PACKAGE_FILES = 20000
 MAX_PACKAGE_BYTES = 512 * 1024 * 1024
 MAX_STATUS_LINES = 100
+MAX_CALLBACK_PROMPT = 256 * 1024
+MAX_CALLBACK_TEXT = 512 * 1024
 
 # Runs inside the container (stdlib only). The job spec arrives as the frame's
 # "code"; the tool runs in isolated mode from the read-only package mount.
 TOOL_WRAPPER = r"""
-import base64,json,os,pathlib,resource,select,subprocess,sys,threading
+import base64,json,os,pathlib,queue,resource,select,socket,subprocess,sys,threading
 input_deadline=threading.Timer(15,lambda:os._exit(124));input_deadline.daemon=True;input_deadline.start()
 frame=sys.stdin.buffer.readline(48*1024*1024+2)
 if len(frame)>48*1024*1024+1 or not frame.endswith(b'\n'):raise ValueError('Invalid worker input frame')
@@ -58,7 +63,11 @@ else:
     mounts=[]
     for index,mount in enumerate(runner.get('volume_mounts',[])):
         path=volumes/str(index);path.mkdir();mounts.append({'volume_id':str(index),'mount_path':str(path),'read_only':False})
-    runner.update(volume_mounts=mounts,output_dir=str(outputs),result_file=str(root/'result.json'),status_pipe=str(root/'status'),ipc_socket='')
+    ipc=''
+    if job.get('callbacks'):
+        # The tool connects at start; llm/call requests go to the host as marked stdout lines.
+        server=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);ipc=str(root/'ipc.sock');server.bind(ipc);server.listen(1)
+    runner.update(volume_mounts=mounts,output_dir=str(outputs),result_file=str(root/'result.json'),status_pipe=str(root/'status'),ipc_socket=ipc)
     os.mkfifo(root/'status');(root/'runner_args.json').write_text(json.dumps(runner));argv.append(str(root/'runner_args.json'))
 status=[];done=threading.Event()
 # Open the reader before the tool starts, so its non-blocking writer open succeeds.
@@ -78,6 +87,38 @@ def statuses():
                     except Exception:pass
         elif done.is_set():return
 reader=threading.Thread(target=statuses,daemon=True);reader.start()
+replies=queue.Queue()
+def owner():
+    # Host replies arrive on stdin; end of stdin means the owner went away. Raw reads:
+    # a daemon thread blocked in the buffered reader would abort interpreter shutdown.
+    buffer=b''
+    while True:
+        chunk=os.read(0,65536)
+        if not chunk or len(buffer)>2*1024*1024:os._exit(125)
+        buffer+=chunk
+        while b'\n' in buffer:
+            line,buffer=buffer.split(b'\n',1);replies.put(line)
+def rpc(ident,**fields):return (json.dumps({'jsonrpc':'2.0','id':ident,**fields})+'\n').encode()
+def answer(line):
+    try:request=json.loads(line);ident=request.get('id')
+    except Exception:return rpc(None,error={'code':-32700,'message':'Parse error'})
+    if request.get('method')!='llm/call':return rpc(ident,error={'code':-32601,'message':'Method not found'})
+    sys.stdout.buffer.write(b'\x1e'+json.dumps({'method':'llm/call','params':request.get('params')}).encode()+b'\n');sys.stdout.buffer.flush()
+    reply=json.loads(replies.get())
+    if 'error' in reply:return rpc(ident,error={'code':-32000,'message':str(reply['error'])})
+    return rpc(ident,result=reply['result'])
+def serve():
+    while not done.is_set():
+        if not select.select([server],[],[],0.1)[0]:continue
+        connection,_=server.accept();buffer=b''
+        with connection:
+            while len(buffer)<=1024*1024:
+                chunk=connection.recv(65536)
+                if not chunk:break
+                buffer+=chunk
+                while b'\n' in buffer:
+                    line,buffer=buffer.split(b'\n',1);connection.sendall(answer(line))
+if job['mode']!='schema' and job.get('callbacks'):threading.Thread(target=serve,daemon=True).start()
 def limits():
     resource.setrlimit(resource.RLIMIT_CPU,(request['timeout'],request['timeout']))
     resource.setrlimit(resource.RLIMIT_FSIZE,(16*1024*1024,16*1024*1024))
@@ -85,10 +126,7 @@ def limits():
 with (root/'stdout').open('wb') as out,(root/'stderr').open('wb') as err:
     result=subprocess.Popen(argv,cwd=root,env={'PATH':os.defpath,'HOME':str(root),'TMPDIR':str(root)},
         stdin=subprocess.DEVNULL,stdout=out,stderr=err,preexec_fn=limits)
-    def owner_lost():
-        os.read(0,1)
-        os._exit(125)
-    threading.Thread(target=owner_lost,daemon=True).start()
+    threading.Thread(target=owner,daemon=True).start()
     try:result.wait(timeout=request['timeout'])
     except BaseException:
         result.kill();result.wait();raise
@@ -226,15 +264,76 @@ class StudioToolPackages:
     def sandbox(self):
         return self.studio.data_tools.sandbox
 
-    def _run(self, data, executable, job, files=()):
-        spec = {"root": "/work", "package": "/package", "executable": executable, **job}
+    def _run(self, data, executable, job, files=(), callback=None):
+        spec = {
+            "root": "/work",
+            "package": "/package",
+            "executable": executable,
+            "callbacks": callback is not None,
+            **job,
+        }
         return self.sandbox.execute(
             json.dumps(spec),
             list(files),
             data["profile"],
             wrapper=TOOL_WRAPPER,
             mount=(data["path"], "/package"),
+            **({"callback": callback} if callback else {}),
         )
+
+    def _model_callback(self, data, run_id, actor, tool):
+        """Answer a tool's llm/call with the provider and model of the run step that called it."""
+
+        def ask(request):
+            params = request.get("params")
+            if request.get("method") != "llm/call" or not isinstance(params, dict):
+                raise ValueError("Tools can only ask for llm/call")
+            system, user = params.get("system_prompt") or "", params.get("user_prompt")
+            if (
+                not isinstance(system, str)
+                or not isinstance(user, str)
+                or not user.strip()
+                or len(system) + len(user) > MAX_CALLBACK_PROMPT
+            ):
+                raise ValueError(
+                    "llm/call takes a user prompt and an optional system prompt, 256 KiB in all"
+                )
+            run = self.studio.run(run_id) if run_id else {}
+            provider = run.get("provider")
+            if not provider or provider == "auto":
+                raise PermissionError("Model calls from a tool need a run step that chose a model")
+            prompt = f"{system}\n\n{user}" if system else user
+            text = asyncio.run(self._ask(data, run_id, actor, tool, provider, run, prompt))
+            return {"text": text[:MAX_CALLBACK_TEXT]}
+
+        return ask
+
+    async def _ask(self, data, run_id, actor, tool, provider_name, run, prompt):
+        from nexus.adapters.ai.base import ExecutionContext
+
+        payload = {"requester_nexus_id": actor} if actor else {}
+        if self.studio.team:
+            self.studio.team.assert_execution(actor)
+            provider = self.studio.team.provider(provider_name, payload)
+        else:
+            provider = self.studio.provider_factory(provider_name)
+        if inspect.isawaitable(provider):
+            provider = await provider
+        # No project files reach the model: the call runs in an empty directory.
+        with tempfile.TemporaryDirectory(prefix="nexus-tool-model-") as directory:
+            context = ExecutionContext(
+                agent_name=f"tool:{tool}",
+                prompt=prompt,
+                workspace=Path(directory),
+                model_override=run.get("model"),
+                timeout=self.sandbox.profiles[data["profile"]].get("timeout", 30),
+            )
+            result = await self.studio.observability.invoke(
+                provider, context, run_id, payload, provider_name
+            )
+        if not result.success:
+            raise RuntimeError("The model call failed")
+        return result.output or ""
 
     def discover(self, data):
         """Run --schema in the sandbox; store and return the review for this digest."""
@@ -369,7 +468,11 @@ class StudioToolPackages:
             "app_name": "nexus",
         }
         output = self._run(
-            data, schema["executable"], {"mode": "call", "runner_args": runner}, files
+            data,
+            schema["executable"],
+            {"mode": "call", "runner_args": runner},
+            files,
+            self._model_callback(data, run_id, actor, tool),
         )
         if run_id:
             for line in output.get("status", [])[:MAX_STATUS_LINES]:

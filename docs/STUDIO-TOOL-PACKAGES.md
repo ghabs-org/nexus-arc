@@ -43,7 +43,16 @@ worker's platform.
 3. **Choose tools.**
    - Choose the **Enabled tools**.
    - Optionally choose tools that can **Run without approval**. Only tools that
-     declare `effect: read_only` are offered there.
+     declare `effect: read_only` are offered there. Declare it only for a tool
+     that meets all three of these:
+     - it changes nothing outside the run: no messages, records, files or
+       settings elsewhere;
+     - it contacts no address taken from its input;
+     - it writes no file or artifact whose name comes from the caller or the tool.
+
+     The same test applies when you choose **read-only tools** on an MCP
+     connection. Studio cannot check the tool's code; the declaration is the
+     package author's promise, and choosing it is yours.
 4. **Fill in settings.**
    - Put non-secret values in **Settings**.
    - Map each secret setting to an environment variable name in **Secret
@@ -75,10 +84,34 @@ Studio writes `runner_args.json` with:
 - the arguments and the tool name;
 - the settings, with secrets read from the environment at call time;
 - input artifact paths;
-- an output directory, a result file and a status pipe.
+- an output directory, a result file and a status pipe;
+- a model callback socket (`ipc_socket`).
 
-Tools cannot call back into Studio models yet. The model callback socket is left
-empty.
+### Model calls from a tool
+
+A tool can ask a model through the callback socket with JSON-RPC 2.0 `llm/call`
+(`system_prompt`, `user_prompt`; `temperature` is accepted and ignored). Studio
+answers with `{"text": ...}`.
+
+- **Which model:** the provider and model of the run step that called the tool.
+  Outside a run, or before any step chose a model, the call is refused with a
+  reason the tool receives.
+- **Accounting:** each call shows on the run as an invocation by `tool:<name>`
+  and counts toward the monthly spending limits. A reached limit refuses it.
+- **Isolation:** the model runs in an empty working directory; no project files
+  reach it. The container stays without network: requests and answers pass
+  through Studio.
+- **Limits:**
+  - up to 10 model calls per tool call;
+  - prompts up to 256 KiB, answers up to 512 KiB;
+  - model time counts toward the tool's time limit (the worker profile's
+    `timeout`).
+- **Other methods** get JSON-RPC error `-32601`.
+
+### Volumes
+
+Volume parameters get an empty scratch directory for the one call. Nothing in it
+is kept afterwards; write files to keep to the output directory.
 
 ### Artifacts
 

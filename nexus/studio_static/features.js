@@ -441,10 +441,11 @@ async function renderStepRerunActions(root,run){
     if(!section.isConnected||state.detailRunId!==run.id)return;
     if(!plan.can_rerun){const note=document.createElement('p');note.textContent=plan.blocked_reason||'No steps to re-run.';section.append(note);return;}
     const form=document.createElement('form');
-    form.innerHTML=`<p>Starts a new run. Earlier steps reuse this run's saved outputs; this run stays unchanged. Agents use their current instructions.</p>
+    const graph=plan.format==='graph';
+    form.innerHTML=`<p>Starts a new run. ${graph?'Steps that are not re-run':'Earlier steps'} reuse this run's saved outputs; this run stays unchanged. Agents use their current instructions.</p>
 <label>Step<select name="step_id">${plan.steps.map(step=>`<option value="${escapeHtml(step.id)}">${escapeHtml(step.name)} (${escapeHtml(step.status)})</option>`).join("")}</select></label>
 <label>Extra input for this step (optional)<textarea name="note" maxlength="4000" placeholder="For example: run the cash model with the calculation tool instead of estimating."></textarea></label>
-<fieldset><legend>After this step</legend><label class="check-label"><input type="radio" name="mode" value="continue" checked><span>Run the later steps again</span></label><label class="check-label"><input type="radio" name="mode" value="only"><span>Keep the later steps' saved outputs</span></label></fieldset>
+<fieldset><legend>After this step</legend><label class="check-label"><input type="radio" name="mode" value="continue" checked><span>${graph?'Run the steps that depend on it again':'Run the later steps again'}</span></label><label class="check-label"><input type="radio" name="mode" value="only"><span>${graph?'Keep the saved outputs of the steps that depend on it':"Keep the later steps' saved outputs"}</span></label></fieldset>
 ${plan.requires_effect_review?'<label class="check-label"><input type="checkbox" name="confirm_effects"><span>This run recorded external actions. Repeating these steps is safe.</span></label>':''}
 <p class="form-error" role="alert"></p><button type="submit">Re-run step</button>`;
     form.onsubmit=async event=>{

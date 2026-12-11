@@ -7,6 +7,7 @@ the selected workspace, and provider factories are injectable for applications.
 from __future__ import annotations
 
 import asyncio
+import difflib
 import hashlib
 import inspect
 import json
@@ -32,6 +33,34 @@ from nexus.core.workflow import WorkflowDefinition
 from nexus.core.yaml_loader import YamlWorkflowLoader
 
 _ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}\Z")
+# Keys the legacy step parser and loader read, plus `outputs` (documentation only)
+# and the Studio aliases `prompt` and `parallel_with`.
+LEGACY_STEP_FIELDS = frozenset(
+    {
+        "id",
+        "name",
+        "description",
+        "agent_type",
+        "prompt",
+        "prompt_template",
+        "inputs",
+        "outputs",
+        "tools",
+        "condition",
+        "on_success",
+        "routes",
+        "final_step",
+        "parallel",
+        "parallel_with",
+        "retry",
+        "retry_policy",
+        "require_human_approval",
+        "require_api_discovery",
+        "context_policy",
+        "audit_limit",
+        "include_audit_history",
+    }
+)
 _PROVIDERS = (
     ("codex", "Codex", "codex", "cli", "codex login"),
     ("claude-code", "Claude Code", "claude", "cli", "claude auth login"),
@@ -213,6 +242,9 @@ class StudioService:
         from nexus.core.studio_telemetry import StudioTelemetry
 
         self.telemetry = StudioTelemetry(self)
+        from nexus.core.studio_spend_limits import StudioSpendLimits
+
+        self.spend_limits = StudioSpendLimits(self)
         from nexus.core.studio_messaging import StudioMessaging
 
         self.messaging = StudioMessaging(self)
@@ -319,6 +351,10 @@ class StudioService:
                         error="Studio stopped while launching this event. Inspect its run before submitting again.",
                     )
                     self._write(self._path("channel-events", event["id"]), event)
+            # Linked agents keep running through a restart; hand their saved tasks back.
+            self.external.link.readopt(
+                lambda run_id, payload: self.executor.submit(self._execute, run_id, payload, "")
+            )
 
         self.speech.cleanup()
 
@@ -554,6 +590,15 @@ class StudioService:
             for step in steps:
                 if not isinstance(step, dict):
                     raise ValueError("Each workflow step must be an object")
+                unknown = sorted(set(step) - LEGACY_STEP_FIELDS, key=str)
+                if unknown:
+                    # A misspelt key (`retires`) would otherwise be ignored without a word.
+                    hints = [
+                        f"{key} (did you mean {match[0]}?)" if match else str(key)
+                        for key in unknown
+                        for match in [difflib.get_close_matches(str(key), LEGACY_STEP_FIELDS, 1)]
+                    ]
+                    raise ValueError("Unknown workflow step fields: " + ", ".join(hints))
                 normalized = dict(step)
                 if "parallel_with" in normalized and "parallel" not in normalized:
                     normalized["parallel"] = normalized.pop("parallel_with")
@@ -741,6 +786,7 @@ class StudioService:
             "running": sum(run["status"] == "running" for run in runs),
             "waiting": sum(run["status"] == "waiting" for run in runs),
             "event_error": self.event_error,
+            "trace_export_error": self.telemetry.push_error,
             "events": self.records("events"),
             "workspace": str(self.root),
             "access": "Nexus authenticated team" if self.team else "single-user loopback",
@@ -827,6 +873,13 @@ class StudioService:
                     )
             if "status" in values:
                 self.workbench.audit(run)
+                if values["status"] != previous_status and values["status"] in {
+                    "completed",
+                    "failed",
+                    "cancelled",
+                    "interrupted",
+                }:
+                    self.telemetry.push_run(identity)
                 if values["status"] in {"waiting", "completed", "failed", "interrupted"} and (
                     self._path("graph-runs", identity).exists()
                     or self._path("yaml-runs", identity).exists()
@@ -1232,6 +1285,8 @@ class StudioService:
     async def _invoke(self, payload: dict, task: str, run_id: str, history: list | None = None):
         from nexus.core.studio_evaluation_workers import current_evaluation_slot
 
+        # Refuse before a provider is chosen, so the router never records it as a failure.
+        self.spend_limits.check(payload.get("requester_nexus_id"))
         evaluation_slot = current_evaluation_slot.get()
         if evaluation_slot:
             payload = {**payload, "parent_id": evaluation_slot}

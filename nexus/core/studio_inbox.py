@@ -94,6 +94,20 @@ class StudioInbox:
                     "#workbench/campaigns",
                     {"campaign": campaign},
                 )
+        for scope, state, title, status in self.studio.spend_limits.inbox_items(actor):
+            add(
+                "spend",
+                {
+                    "id": f"{status['month']}-{scope}",
+                    "owner_id": None if scope == "workspace" else workbench.owner(actor),
+                    "status": "limit reached" if state == "reached" else "warning",
+                    "updated_at": status["month"],
+                },
+                title,
+                [],
+                "#workbench/controls",
+                {"spend_limits": status, "scope": scope},
+            )
         return sorted(items, key=lambda item: item["updated_at"], reverse=True)
 
     def review(self, identity, payload, actor):

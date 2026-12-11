@@ -64,6 +64,7 @@ class StudioPortableConfiguration:
         self.bindings = {}
         self.names = {}
         self.adaptations = []
+        self.spend_limits = {}
 
     def issue(self, path, code, message):
         # Values and parser source excerpts can contain credentials. Never return them.
@@ -153,6 +154,7 @@ class StudioPortableConfiguration:
                 "connectors",
                 "nuclia",
                 "operations",
+                "linkagents",
             },
             "/bindings",
         )
@@ -166,6 +168,7 @@ class StudioPortableConfiguration:
             "connectors",
             "nuclia",
             "operations",
+            "linkagents",
         ):
             values = self.bindings.get(group, {})
             if not isinstance(values, dict):
@@ -217,6 +220,15 @@ class StudioPortableConfiguration:
                     binding = self.fields(binding, {"backend", "model"}, path)
                     values[name] = binding
                     self.attempt(path, lambda binding=binding: validate_binding(binding))
+                elif group == "linkagents":
+                    if not isinstance(binding, str) or not re.fullmatch(
+                        r"[A-Z_][A-Z0-9_]{0,127}", binding
+                    ):
+                        self.issue(
+                            path,
+                            "invalid_binding",
+                            "Link agent binding names an environment variable such as CLAIMS_LINK_TOKEN",
+                        )
                 elif group in {"tools", "skills", "toolsets", "connectors"}:
                     if not isinstance(binding, str):
                         self.issue(
@@ -696,7 +708,7 @@ class StudioPortableConfiguration:
                     self.names[(kind, entry["document"].get("metadata", {}).get("name"))] = entry[
                         "id"
                     ]
-        parsed, seen = [], set()
+        parsed, seen, converted = [], set(), []
         for index, source in enumerate(documents):
             path = "/documents/" + str(index)
             if not isinstance(source, dict):
@@ -710,11 +722,19 @@ class StudioPortableConfiguration:
                 kind = "workflow" if source.get("agent_type") == "workflow" else "agent"
                 name = source.get("agent_name")
             if not isinstance(kind, str) or kind not in {"agent", "workflow"}:
-                self.issue(
-                    path + "/kind",
-                    "unsupported_kind",
-                    "Only agent and workflow resources convert; environment, broker, identity and deployment resources stay outside this bridge",
-                )
+                from nexus.core.studio_interop_kinds import convert_kind
+
+                description = source.get("description", "")
+                if not isinstance(description, str) or len(description) > 2000:
+                    self.issue(
+                        path + "/description",
+                        "invalid_description",
+                        "Description must be text of at most 2000 characters",
+                    )
+                    continue
+                resource = convert_kind(self, source, path, kind, name, description)
+                if resource:
+                    converted.append(resource)
                 continue
             target = self.attempt(path + "/name", lambda name=name: identity(name))
             if target is None:
@@ -846,9 +866,23 @@ class StudioPortableConfiguration:
             if aliases:
                 doc["metadata"]["interop_tool_names"] = aliases
             definitions.append({"collection": kind + "s", "id": target, "document": doc})
-        native = {"format": "nexus-studio-config/v1", "definitions": definitions, "resources": []}
+        native = {
+            "format": "nexus-studio-config/v1",
+            "definitions": definitions,
+            "resources": converted,
+        }
         if not self.diagnostics:
             native = self.attempt("/document", lambda: self.configuration.normalize(native))
+        if self.spend_limits and not self.diagnostics:
+            self.adaptations.append(
+                {
+                    "path": "/documents",
+                    "kind": "budget",
+                    "outcome": "proposal",
+                    "reason": "Applying the release does not change spending limits; an owner "
+                    "saves the proposed values in Controls",
+                }
+            )
         return {
             "format": "nexus-interop-conversion/v1",
             "valid": not self.diagnostics,
@@ -857,6 +891,11 @@ class StudioPortableConfiguration:
             **(
                 {"adaptations": self.adaptations}
                 if self.adaptations and not self.diagnostics
+                else {}
+            ),
+            **(
+                {"spend_limits": self.spend_limits}
+                if self.spend_limits and not self.diagnostics
                 else {}
             ),
         }

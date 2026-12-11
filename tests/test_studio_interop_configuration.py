@@ -1,6 +1,7 @@
 """External import/export contracts: no silent loss, execution or credential exposure."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -430,3 +431,141 @@ def test_agent_max_tool_calls_per_task_converts_and_roundtrips(studio):
         ]
         == 12
     )
+
+
+DIGEST = "a" * 64
+
+
+def test_models_link_agents_and_budgets_convert_and_roles_are_not_applicable(studio):
+    docs = [
+        {
+            "kind": "model",
+            "name": "fast-chat",
+            "spec": {
+                "provider": "openai",
+                "modelName": "gpt-x",
+                "authConfig": {"apiKey": "PRIVATE_KEY_1"},
+            },
+        },
+        {"kind": "model", "name": "shared", "spec": {"provider": "custom"}},
+        {
+            "kind": "linkAgent",
+            "name": "Claims Desk",
+            "description": "Answers claims questions.",
+            "spec": {"entrypoint": "partner-link", "tokenSha256": DIGEST, "owner": "a@example.com"},
+        },
+        {
+            "kind": "budget",
+            "name": "Workspace",
+            "spec": {"subjectType": "mesh", "amount": "500", "warningPercentage": 75},
+        },
+        {
+            "kind": "budget",
+            "name": "Default User",
+            "spec": {
+                "subjectType": "user",
+                "amount": 20.5,
+                "isDefault": True,
+                "warningPercentage": 90,
+            },
+        },
+        {"kind": "rbacRole", "name": "auditor", "spec": {"scopes": ["read:*"]}},
+        {"kind": "entrypoint", "name": "partner-link", "spec": {"type": "agent_link"}},
+    ]
+    studio.catalog.save("models", {"name": "Existing", "data": {"provider": "codex", "model": "m"}})
+    bindings = {
+        "models": {
+            "fast-chat": {"provider": "openai", "model": "gpt-x"},
+            "shared": {"profile": "existing"},
+        },
+        "linkagents": {"Claims Desk": "CLAIMS_LINK_TOKEN"},
+    }
+    report = studio.configuration.convert_interop({"documents": docs, "bindings": bindings}, None)
+    assert report["valid"], report
+    text = json.dumps(report)
+    assert "PRIVATE_KEY_1" not in text and DIGEST not in text
+    resources = {item["kind"]: item for item in report["document"]["resources"]}
+    assert resources["models"]["data"] == {"provider": "openai", "model": "gpt-x"}
+    assert resources["externalagents"]["data"]["agent"] == "Claims-Desk"
+    assert resources["externalagents"]["data"]["token_env"] == "CLAIMS_LINK_TOKEN"
+    assert resources["externalagents"]["data"]["enabled"] is False
+    assert report["spend_limits"] == {"monthly_usd": 500.0, "warn_percent": 75, "account_usd": 20.5}
+    outcomes = {(note["kind"], note["outcome"]) for note in report["adaptations"]}
+    assert {("rbacRole", "not_applicable"), ("entrypoint", "not_applicable")} <= outcomes
+    assert {("model", "bound"), ("budget", "proposal"), ("linkAgent", "convert")} <= outcomes
+    plan = studio.configuration.plan(report["document"], None)
+    studio.configuration.apply(plan["id"], plan["digest"], None)
+    assert studio.catalog.get("models", "fast-chat")["data"]["model"] == "gpt-x"
+    assert studio.catalog.get("externalagents", "claims-desk")["data"]["enabled"] is False
+    assert studio.spend_limits.config()["monthly_usd"] is None  # a proposal, never applied
+
+
+@pytest.mark.parametrize(
+    ("doc", "bindings", "code", "words"),
+    [
+        ({"kind": "toolset", "name": "t", "spec": {}}, {}, "unsupported_kind", "Tool package"),
+        ({"kind": "dataset", "name": "d", "spec": {}}, {}, "unsupported_kind", "Import dataset"),
+        (
+            {"kind": "mystery", "name": "m", "spec": {}},
+            {},
+            "unsupported_kind",
+            "Unknown resource kind",
+        ),
+        ({"kind": "model", "name": "m", "spec": {}}, {}, "binding_required", "bindings.models"),
+        (
+            {"kind": "model", "name": "d", "spec": {"modelType": "decision"}},
+            {},
+            "unsupported_type",
+            "bindings.decisions",
+        ),
+        (
+            {"kind": "linkAgent", "name": "L", "spec": {}},
+            {},
+            "binding_required",
+            "bindings.linkagents",
+        ),
+        (
+            {"kind": "linkAgent", "name": "L", "spec": {"bogus": 1}},
+            {"linkagents": {"L": "L_TOKEN"}},
+            "unsupported_field",
+            "",
+        ),
+        (
+            {"kind": "linkAgent", "name": "L", "spec": {}},
+            {"linkagents": {"L": "lower"}},
+            "invalid_binding",
+            "environment variable",
+        ),
+        (
+            {
+                "kind": "budget",
+                "name": "Sales",
+                "spec": {"subjectType": "user", "amount": "5", "users": ["a@example.com"]},
+            },
+            {},
+            "unsupported_budget",
+            "Controls",
+        ),
+        (
+            {"kind": "budget", "name": "W", "spec": {"subjectType": "mesh", "amount": "1.234"}},
+            {},
+            "invalid_amount",
+            "two decimals",
+        ),
+    ],
+)
+def test_other_kinds_are_rejected_with_where_to_set_them_up(studio, doc, bindings, code, words):
+    report = studio.configuration.convert_interop({"documents": [doc], "bindings": bindings}, None)
+    assert not report["valid"] and report["document"] is None
+    assert any(d["code"] == code and words in d["message"] for d in report["diagnostics"]), report
+
+
+def test_docs_coverage_table_matches_the_converter():
+    from nexus.core.studio_interop_kinds import KIND_COVERAGE
+
+    path = Path(__file__).parents[1] / "docs/STUDIO-CONFIGURATION.md"
+    if not path.exists():  # a local-only doc; the skill bundle carries the generated table
+        pytest.skip("local configuration doc not present")
+    doc = path.read_text()
+    rows = dict(re.findall(r"^\| `(\w+)` \| (\w+) \|", doc, re.M))
+    assert rows == {kind: outcome for kind, (outcome, _) in KIND_COVERAGE.items()}

@@ -218,7 +218,7 @@ class StudioGraph:
         if path.exists():
             state = self.studio._read(path)
         else:
-            state = {
+            state = self.studio.step_rerun.seed_graph(run_id, payload) or {
                 "id": run_id,
                 "graph": self.validate(document["graph"]),
                 "workflow_id": payload["workflow_id"],

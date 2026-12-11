@@ -1,4 +1,6 @@
-"""Re-running one step of a finished YAML workflow run as a new run."""
+"""Re-running one step of a finished workflow run as a new run."""
+
+import re
 
 import pytest
 
@@ -136,3 +138,79 @@ def test_finished_run_shares_as_labelled_step_snapshot(studio):
     service._update_run(source["id"], status="running")
     with pytest.raises(ValueError, match="after it finishes"):
         service.collaboration.share({"run_id": source["id"]}, None)
+
+
+def diamond(version):
+    """start -> a -> (b, c) -> d"""
+    nodes = [
+        {
+            "id": n,
+            "name": n.upper(),
+            "kind": "agent",
+            "agent_id": "a",
+            "prompt": f"NODE_{n} {{task}}",
+        }
+        for n in "abcd"
+    ]
+    edges = [("START", "a"), ("a", "b"), ("a", "c"), ("b", "d"), ("c", "d")]
+    graph = {"nodes": nodes, "edges": [{"source": s, "target": t} for s, t in edges]}
+    if version == 2:
+        graph["version"] = 2
+    return graph
+
+
+def ran(prompts):
+    return sorted(re.search(r"NODE_(\w)", p)[1] for p in prompts)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_graph_runs_rerun_the_chosen_node_and_what_depends_on_it(studio, version):
+    service, _, prompts = studio
+    service.save_definition("workflows", {"id": "g", "name": "G", "graph": diamond(version)})
+    source = wait(
+        service, service.start_run({"kind": "workflow", "workflow_id": "g", "task": "go"})
+    )
+    assert source["status"] == "completed" and ran(prompts) == ["a", "b", "c", "d"]
+    plan = service.step_rerun.describe(source["id"])
+    assert plan["can_rerun"] and plan["format"] == "graph"
+    assert [s["id"] for s in plan["steps"]] == ["a", "b", "c", "d"]
+
+    prompts.clear()
+    run = wait(service, service.step_rerun.queue(source["id"], {"step_id": "b", "note": "Use {x}"}))
+    assert run["status"] == "completed" and run["rerun_of"]["step_id"] == "b"
+    assert ran(prompts) == ["b", "d"]  # a and c reuse the source run's outputs
+    key = "root/a" if version == 2 else "a"
+    saved = [
+        service._read(service._path("graph-runs", r))["outputs"][key]
+        for r in (source["id"], run["id"])
+    ]
+    assert saved[0] == saved[1]
+    note = next(p for p in prompts if "NODE_b" in p)
+    assert "Additional input for this re-run:\nUse {x}" in note
+    assert "Additional input" not in next(p for p in prompts if "NODE_d" in p)
+
+    prompts.clear()
+    only = wait(service, service.step_rerun.queue(source["id"], {"step_id": "c", "mode": "only"}))
+    assert only["status"] == "completed" and ran(prompts) == ["c"]
+    assert service.run(source["id"])["status"] == "completed"
+
+
+def test_graph_rerun_checks_its_inputs(studio):
+    service, _, prompts = studio
+    graph = diamond(2)
+    graph["nodes"][2] = {"id": "c", "name": "C", "kind": "delay", "delay_seconds": 0}
+    service.save_definition("workflows", {"id": "g", "name": "G", "graph": graph})
+    source = wait(
+        service, service.start_run({"kind": "workflow", "workflow_id": "g", "task": "go"})
+    )
+    assert source["status"] == "completed"
+    with pytest.raises(ValueError, match="agent step"):
+        service.step_rerun.queue(source["id"], {"step_id": "c", "note": "more"})
+    revision = next(i for i in service.definitions("workflows") if i["id"] == "g")["revision"]
+    service.update_definition(
+        "workflows",
+        "g",
+        {"name": "G", "revision": revision, "steps": [{"id": "x", "agent_type": "a"}]},
+    )
+    with pytest.raises(ValueError, match="changed format"):
+        service.step_rerun.queue(source["id"], {"step_id": "b"})

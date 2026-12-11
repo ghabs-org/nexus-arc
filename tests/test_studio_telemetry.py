@@ -409,3 +409,62 @@ def test_execute_with_tools_handles_preamble_and_markdown(studio):
     finally:
         tool_registry.unregister("preamble_tool")
     assert result.output == "Here is the calculated result: 42."
+
+
+def test_finished_runs_push_their_trace_to_the_configured_collector(tmp_path, monkeypatch):
+    import json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    received, arrived = [], threading.Event()
+
+    class Collector(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            received.append((self.path, self.headers.get("Authorization"), json.loads(body)))
+            self.send_response(200)
+            self.end_headers()
+            arrived.set()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Collector)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/v1/traces"
+    monkeypatch.setenv("NEXUS_OTLP_TRACES_ENDPOINT", url)
+    monkeypatch.setenv("NEXUS_OTLP_HEADERS", "Authorization=Bearer%20abc")
+    service = StudioService(tmp_path)
+    try:
+        run = service.start_run({"kind": "tool", "tool": "text:wordcount", "args": ["one two"]})
+        assert arrived.wait(10)
+        path, auth, body = received[0]
+        assert path == "/v1/traces" and auth == "Bearer abc"
+        spans = body["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        assert any(s["name"].startswith("run:") for s in spans)
+        assert service.telemetry.push_error is None
+
+        server.shutdown()
+        server.server_close()
+        service.telemetry._push(run["id"], url)  # collector gone: recorded, never raised
+        assert run["id"] in service.runtime_status()["trace_export_error"]
+        service.telemetry._push(run["id"], "file:///etc/passwd")
+        assert "http(s)" in service.telemetry.push_error
+    finally:
+        service.close()
+
+
+def test_prometheus_reports_estimated_and_unknown_cost(studio, monkeypatch):
+    table = {"models": {"vendor/model-a": {"input_per_mtok": 2.0, "output_per_mtok": 10.0}}}
+    monkeypatch.setattr(studio.telemetry, "pricing_table", lambda actor=None: table)
+    rows = [
+        {"provider": "agent-link", "model": "vendor/model-a", "usage": {"prompt_tokens": 1_000_000, "completion_tokens": 100_000}},
+        {"provider": "agent-link", "model": "vendor/other", "usage": {"prompt_tokens": 5}},
+        {"provider": "codex", "model": "gpt-5", "usage": {"prompt_tokens": 5}},
+    ]
+    for n, row in enumerate(rows):
+        studio._write(studio._path("invocation-traces", f"i{n}"), {"id": f"i{n}", "run_id": "r", "status": "completed", **row})
+    text = studio.telemetry.export_prometheus_metrics()
+    assert 'nexus_cost_usd_total{provider="agent-link",model="vendor/model-a"} 3.0' in text
+    assert 'nexus_unpriced_invocations_total{provider="agent-link",model="vendor/other"} 1' in text
+    assert 'provider="codex"' not in text.split("nexus_cost_usd_total")[1].split("# HELP nexus_invocation_duration")[0]

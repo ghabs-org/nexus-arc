@@ -17,6 +17,50 @@ from nexus.core.studio_container_recovery import (
 )
 from nexus.core.studio_docker_route import pin_route
 
+CALLBACK_MARK = b"\x1e"  # a worker stdout line starting with this asks the host something
+MAX_CALLBACKS = 10
+
+
+def _answer(callback, body, count):
+    """One callback reply line: {"result": ...} or {"error": "..."}."""
+    try:
+        if count > MAX_CALLBACKS:
+            raise PermissionError(f"A worker call makes at most {MAX_CALLBACKS} callbacks")
+        reply = {"result": callback(json.loads(body))}
+    except (PermissionError, ValueError) as exc:
+        reply = {"error": str(exc)[:500] or "The callback was refused"}
+    except Exception:
+        reply = {"error": "The callback failed"}  # provider errors stay on the host
+    return json.dumps(reply).encode() + b"\n"
+
+
+def read_worker(stdout, stdin, callback=None, *, limit=24 * 1024 * 1024):
+    """Collect a worker's stdout, answering marked callback lines on its stdin."""
+    output, pending, count = bytearray(), bytearray(), 0
+    while True:
+        chunk = stdout.read1(65536)
+        if not chunk:
+            break
+        if callback is None:
+            output.extend(chunk)
+        else:
+            pending.extend(chunk)
+            if b"\n" in chunk:
+                *lines, rest = bytes(pending).split(b"\n")
+                pending = bytearray(rest)
+                for line in lines:
+                    if line.startswith(CALLBACK_MARK):
+                        count += 1
+                        stdin.write(_answer(callback, line[1:], count))
+                        stdin.flush()
+                    else:
+                        output.extend(line + b"\n")
+        if len(output) + len(pending) > limit:
+            raise OverflowError
+    output.extend(pending)
+    return bytes(output)
+
+
 WRAPPER = r"""
 import base64,json,os,pathlib,resource,subprocess,sys,threading
 # A delayed remote start must not wait forever for an owner that already exited.
@@ -265,7 +309,9 @@ class StudioSandbox:
             wrapper,
         ]
 
-    def execute(self, code, files=None, profile="python", *, wrapper=WRAPPER, mount=None):
+    def execute(
+        self, code, files=None, profile="python", *, wrapper=WRAPPER, mount=None, callback=None
+    ):
         with self._lock:
             if self._closed:
                 raise RuntimeError("Analysis worker is shutting down")
@@ -412,15 +458,11 @@ class StudioSandbox:
                 writer.start()
                 errors.start()
                 timer.start()
-                output = bytearray()
-                while True:
-                    chunk = process.stdout.read(65536)
-                    if not chunk:
-                        break
-                    output.extend(chunk)
-                    if len(output) > 24 * 1024 * 1024:
-                        stop()
-                        raise ValueError("Sandbox response exceeds output limits")
+                try:
+                    output = read_worker(process.stdout, process.stdin, callback)
+                except OverflowError:
+                    stop()
+                    raise ValueError("Sandbox response exceeds output limits") from None
                 process.wait(timeout=5)
                 # stderr can reach EOF after stdout; collect it before reporting failure.
                 errors.join(timeout=2)

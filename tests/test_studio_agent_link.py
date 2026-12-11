@@ -624,3 +624,178 @@ def test_linked_agent_nodes_are_validated_and_fail_cleanly(link):
     failed = wait(studio, run["id"], "failed")
     assert "takes text or data" in failed["error"]
     agent.close()
+
+
+def serve(studio):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_studio_handler(studio, "csrf-test"))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_a_studio_restart_hands_the_open_task_back_with_its_held_answer_and_prompt(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("LINK_TEST_TOKEN", TOKEN)
+    studio = StudioService(tmp_path)
+    record = studio.catalog.save(
+        "externalagents",
+        {
+            "name": "Claims",
+            "data": {
+                "transport": "link",
+                "agent": "claims-triage",
+                "token_env": "LINK_TEST_TOKEN",
+                "enabled": True,
+            },
+        },
+    )
+    server = serve(studio)
+    agent = Client(server.server_port)
+    agent.ready()
+    run = start(studio, record)
+    task = agent.until("task")
+    ask(agent, task["taskId"], "approve-1", approval={"tool": "pay_claim"})
+    wait(studio, run["id"], "waiting")
+    answer(studio, run["id"], {"approve-1": "approve"})
+    assert agent.until("prompt_answer")["approved"] is True
+    ask(agent, task["taskId"], "sev", questions=[{"question": "Severity?"}])
+    for _ in range(300):
+        if any(i["id"] == "sev" for i in studio.run(run["id"]).get("awaiting_input", [])):
+            break
+        time.sleep(0.01)
+    studio.close()  # the agent is not told to cancel: it keeps the task
+    server.shutdown()
+    server.server_close()
+    agent.close()
+    assert studio.run(run["id"])["status"] == "interrupted"
+    assert (studio.state / "link-tasks" / f"{run['id']}.json").exists()
+
+    restarted = StudioService(tmp_path)
+    server = serve(restarted)
+    try:
+        again = Client(server.server_port)
+        again.ready()
+        delivered = again.until("task")
+        assert delivered["taskId"] == run["id"] and delivered["redelivered"] is True
+        assert delivered["task"]["text"] == "Triage claim 42"
+        assert again.recv()["approved"] is True  # the answer held before the restart
+        waiting = wait(restarted, run["id"], "waiting")
+        assert [i["id"] for i in waiting["awaiting_input"]] == ["sev"]
+        answer(restarted, run["id"], {"sev": "low"})
+        assert again.until("prompt_answer")["answers"] == ["low"]
+        again.send({"type": "result", "taskId": run["id"], "state": "completed", "text": "Paid"})
+        done = wait(restarted, run["id"], "completed", "failed")
+        assert done["status"] == "completed" and done["output"] == "Paid"
+        assert not (restarted.state / "link-tasks" / f"{run['id']}.json").exists()
+        again.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        restarted.close()
+
+
+def test_a_cancelled_run_leaves_nothing_to_hand_back(link):
+    studio, record, port = link
+    agent = Client(port)
+    agent.ready()
+    run = start(studio, record)
+    agent.until("task")
+    assert (studio.state / "link-tasks" / f"{run['id']}.json").exists()
+    studio.cancel_run(run["id"])
+    agent.until("cancel")
+    wait(studio, run["id"], "cancelled")
+    for _ in range(200):
+        if not (studio.state / "link-tasks" / f"{run['id']}.json").exists():
+            break
+        time.sleep(0.01)
+    assert not (studio.state / "link-tasks" / f"{run['id']}.json").exists()
+    agent.close()
+
+
+def test_peer_calls_reach_other_linked_agents(link):
+    studio, record, port = link
+    with pytest.raises(ValueError, match="itself"):
+        allow_peers(studio, record, ["linked:claims-triage"])
+    write_agent(studio, "billing", "Billing")
+    with pytest.raises(ValueError, match="share a name"):
+        allow_peers(studio, record, ["billing", "linked:billing"])
+    studio.catalog.save(
+        "externalagents",
+        {
+            "name": "Billing bot",
+            "data": {
+                "transport": "link",
+                "agent": "billing-bot",
+                "token_env": "LINK_TEST_TOKEN",
+                "enabled": True,
+            },
+        },
+    )
+    allow_peers(studio, record, ["linked:billing-bot"])
+    billing = Client(port, name="billing-bot")
+    assert billing.recv()["type"] == "welcome"
+    assert billing.recv()["type"] == "peers"
+    billing.send(
+        {
+            "type": "describe",
+            "agent": {
+                "displayName": "Billing",
+                "description": "Invoices",
+                "skills": [{"id": "refund", "name": "Refund", "description": "Refunds"}],
+            },
+        }
+    )
+    billing.send({"type": "consume"})
+    caller = Client(port)
+    assert caller.recv()["type"] == "welcome"
+    for _ in range(100):  # billing's describe is handled on its own thread
+        peers = caller.recv()["peers"]
+        if peers:
+            break
+        caller.close()
+        time.sleep(0.02)
+        caller = Client(port)
+        assert caller.recv()["type"] == "welcome"
+    assert peers == [
+        {
+            "name": "billing-bot",
+            "displayName": "Billing",
+            "description": "Invoices",
+            "skills": [{"id": "refund", "name": "Refund", "description": "Refunds"}],
+        }
+    ]
+    caller.send({"type": "describe", "agent": {"displayName": "Claims"}})
+    caller.send({"type": "consume"})
+    run = start(studio, record)
+    tid = caller.until("task")["taskId"]
+    caller.send(
+        {
+            "type": "peer_call",
+            "parentTaskId": tid,
+            "subtaskId": "s1",
+            "peer": "billing-bot",
+            "text": "Refund claim 42?",
+        }
+    )
+    sub = billing.until("task")
+    assert sub["taskId"].startswith(run["id"] + "-")
+    assert sub["task"]["text"] == "Refund claim 42?"
+    assert sub["task"]["callDepth"] == 1 and sub["task"]["calledBy"] == "claims-triage"
+    billing.send(
+        {"type": "result", "taskId": sub["taskId"], "state": "completed", "text": "Refunded"}
+    )
+    billing.send({"type": "ack", "delivery": sub["delivery"]})
+    result = caller.until("peer_result")
+    assert result == {
+        "type": "peer_result",
+        "subtaskId": "s1",
+        "state": "completed",
+        "text": "Refunded",
+    }
+    # Peer tasks are not saved for a restart; only the caller's own run is.
+    saved = {p.stem for p in (studio.state / "link-tasks").glob("*.json")}
+    assert saved == {run["id"]}
+    caller.send({"type": "result", "taskId": tid, "state": "completed", "text": "done"})
+    wait(studio, run["id"], "completed")
+    billing.close()
+    caller.close()

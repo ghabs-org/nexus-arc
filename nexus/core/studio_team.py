@@ -215,7 +215,7 @@ class NexusTeamPolicy:
             )
         ):
             required = "owner"
-        if route.startswith("/api/workbench/storage/"):
+        if route.startswith(("/api/workbench/storage/", "/api/workbench/spendlimits/")):
             required = "owner"
         if route.startswith("/api/workbench/onboarding/"):
             required = "owner"

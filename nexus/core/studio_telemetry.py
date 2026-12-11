@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import os
+import threading
 import time
+import urllib.parse
+import urllib.request
 from datetime import UTC, datetime
 
 from nexus import __version__
@@ -44,6 +49,38 @@ class StudioTelemetry:
 
     def __init__(self, studio):
         self.studio = studio
+        self.push_error = None
+
+    def push_run(self, run_id: str) -> None:
+        """Send a finished run's trace to the operator's OTLP/HTTP collector, if one is set.
+
+        Uses Nexus's own variables, not OTEL_EXPORTER_OTLP_*: agent CLIs inherit those
+        and are often pointed at Studio's ingest endpoint.
+        """
+        endpoint = os.environ.get("NEXUS_OTLP_TRACES_ENDPOINT", "").strip()
+        if endpoint:
+            threading.Thread(
+                target=self._push, args=(run_id, endpoint), daemon=True, name="nexus-otlp-push"
+            ).start()
+
+    def _push(self, run_id: str, endpoint: str) -> None:
+        try:
+            if urllib.parse.urlsplit(endpoint).scheme not in {"http", "https"}:
+                raise ValueError("NEXUS_OTLP_TRACES_ENDPOINT must be an http(s) URL")
+            owner = self.studio.run(run_id).get("requester_nexus_id")
+            actor = {"nexus_id": owner, "role": "owner"} if self.studio.team else None
+            headers = {"Content-Type": "application/json"}
+            for item in os.environ.get("NEXUS_OTLP_HEADERS", "").split(","):
+                if "=" in item:
+                    key, value = item.split("=", 1)
+                    headers[key.strip()] = urllib.parse.unquote(value.strip())
+            body = json.dumps(self.export_opentelemetry_traces(run_id, actor)).encode()
+            request = urllib.request.Request(endpoint, body, headers, method="POST")
+            with urllib.request.urlopen(request, timeout=10) as response:
+                response.read()
+            self.push_error = None
+        except Exception as exc:  # export must never affect the run
+            self.push_error = f"Trace export failed for run {run_id}: {str(exc)[:200]}"
 
     def summarize_run_tokens(self, run_id: str, actor: dict | None = None) -> dict:
         """Aggregate prompt, completion and total token usage across invocations for a run."""
@@ -146,22 +183,26 @@ class StudioTelemetry:
             "providers": sorted(providers.values(), key=lambda r: -r["total_tokens"]),
         }
 
+    def pricing_table(self, actor=None):
+        """The router's tariff table, cached five minutes; None without a router or on failure."""
+        router = self.studio.workbench.router_client
+        if router is None:
+            return None
+        cached = getattr(self, "_pricing_cache", None)
+        if cached and time.monotonic() - cached[0] < 300:
+            return cached[1]
+        try:
+            table = router.pricing(actor["nexus_id"] if actor else None)
+        except Exception:
+            table = None
+        self._pricing_cache = (time.monotonic(), table)
+        return table
+
     def _add_costs(self, rows, providers, actor):
         """Estimated cost from the router's tariff table; CLI logins are flat-rate subscriptions."""
         from nexus.core.studio_routing import estimate_cost
 
-        router = self.studio.workbench.router_client
-        table = None
-        if router is not None:
-            cached = getattr(self, "_pricing_cache", None)
-            if cached and time.monotonic() - cached[0] < 300:
-                table = cached[1]
-            else:
-                try:
-                    table = router.pricing(actor["nexus_id"] if actor else None)
-                except Exception:
-                    table = None
-                self._pricing_cache = (time.monotonic(), table)
+        table = self.pricing_table(actor)
         for row in rows.values():
             row["cost_usd"], row["cost_source"] = estimate_cost(
                 table, row["provider"], row["model"], row["prompt_tokens"], row["completion_tokens"]
@@ -357,6 +398,9 @@ class StudioTelemetry:
         tools = [r for r in self.studio.records("tool-traces", limit=None) if visible(r)]
         guardrails = [r for r in self.studio.records("guardrail-events", limit=None) if visible(r)]
 
+        from nexus.core.studio_routing import estimate_cost
+
+        table = self.pricing_table(actor)
         lines = []
 
         # Runs metric
@@ -379,6 +423,8 @@ class StudioTelemetry:
         token_comp_counts = {}
         duration_sums = {}
         duration_counts = {}
+        cost_usd = {}
+        unpriced = {}
 
         for inv in invocations:
             provider = _prom_label(inv.get("provider", "unknown"))
@@ -394,6 +440,13 @@ class StudioTelemetry:
             c = usage.get("completion_tokens", 0)
             token_prompt_counts[t_key] = token_prompt_counts.get(t_key, 0) + p
             token_comp_counts[t_key] = token_comp_counts.get(t_key, 0) + c
+            usd, source = estimate_cost(table, inv.get("provider"), inv.get("model"), p, c)
+            if source == "subscription":
+                pass  # flat-rate CLI login: no per-call cost
+            elif usd is None or (source == "tariff" and not usage):
+                unpriced[t_key] = unpriced.get(t_key, 0) + 1
+            else:
+                cost_usd[t_key] = cost_usd.get(t_key, 0.0) + usd
 
             dur = inv.get("duration_seconds")
             if type(dur) in {int, float} and math.isfinite(dur) and dur > 0:
@@ -414,6 +467,16 @@ class StudioTelemetry:
         lines.append("# TYPE nexus_completion_tokens_total counter")
         for (provider, model), count in sorted(token_comp_counts.items()):
             lines.append(f'nexus_completion_tokens_total{{provider="{provider}",model="{model}"}} {count}')
+
+        # Estimated cost metrics (same tariff table as spend limits)
+        lines.append("# HELP nexus_cost_usd_total Estimated model cost in US dollars")
+        lines.append("# TYPE nexus_cost_usd_total counter")
+        for (provider, model), usd in sorted(cost_usd.items()):
+            lines.append(f'nexus_cost_usd_total{{provider="{provider}",model="{model}"}} {round(usd, 6)}')
+        lines.append("# HELP nexus_unpriced_invocations_total Invocations whose cost is unknown")
+        lines.append("# TYPE nexus_unpriced_invocations_total counter")
+        for (provider, model), count in sorted(unpriced.items()):
+            lines.append(f'nexus_unpriced_invocations_total{{provider="{provider}",model="{model}"}} {count}')
 
         # Invocations duration metric
         lines.append("# HELP nexus_invocation_duration_seconds Total duration of invocations in seconds")

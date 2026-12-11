@@ -100,6 +100,14 @@ routes/final-step overrides; arbitrary branching belongs in the canvas. Successf
 parallel outputs persist before siblings finish, so a failed sibling does not
 force them to run again. The normal execution/loop limits still apply.
 
+Saving a legacy workflow rejects unknown step keys and suggests the closest known
+one, so a misspelt `retires: 2` no longer saves as a step without retries. Only an
+API agent without tools retries a failed step by itself. A step that sets `retry`
+for a coding CLI or a tool-using agent is refused when it starts; without `retry`,
+such a step no longer inherits the loader's default retries. Step prompts replace
+`{name}` placeholders only: format specs, conversions and attribute access stay as
+written text.
+
 Enabled connections register tools. Saved agents receive tools only through their
 explicit `tool_ids` allowlist. Studio's bounded JSON tool-call loop supports up to
 eight calls with metadata traces; it does not claim every provider exposes the
@@ -165,6 +173,14 @@ that service-account exception.
   or ARC JSON exports. Administrator-configured Redis/filesystem sources require
   explicit legacy numeric user-ID mappings. Filesystem metadata without persisted
   transcript bytes cannot reconstruct ephemeral bot conversations.
+* **Re-run a step:** on a finished workflow run, choose a step and optionally add
+  extra input for it. Studio starts a new run; the source run is unchanged. In a
+  YAML workflow, earlier steps reuse their saved outputs and later steps run again,
+  or keep their saved outputs. In a graph workflow, the chosen step and every step
+  that depends on it run again (or only the chosen step), and every other step
+  reuses its saved output. A graph re-run uses the graph as the source run ran it,
+  with current agent versions. A run that recorded external actions asks you to
+  confirm that repeating them is safe.
 * **Checkpoints:** inspect outputs and approvals; resume unfinished canvas or YAML
   work after reviewing the latest checkpoint digest. Desktop uses ARC SQLite
   snapshots; SQL mode stores snapshots in the shared state database.
@@ -187,6 +203,22 @@ that service-account exception.
 * **Controls:** personal prompt-character budgets, matching-task cooldowns,
   external-action review, output limits and forbidden-phrase guardrails. Guarded
   agent output is buffered before publication.
+* **Spending limits:** a monthly workspace limit in US dollars and, in team
+  workspaces, a default and per-account limit, with a warning level (80% unless
+  changed). See below.
+
+**Monthly spending limits** (Workbench → Controls). Spend is this calendar month's
+(UTC) model calls priced from the model router's tariffs; subscription CLI logins
+cost nothing. A call without a tariff, or whose provider reported no tokens, counts
+as unknown cost: Controls shows how many such calls there were, and they never count
+as zero or trip a limit. Media generation, decision nodes and embeddings are not
+priced. At the warning level the Inbox shows a **Spending limit** item. Once a limit
+is reached, new model calls, chat runs and linked-agent tasks (including peer calls
+and workflow nodes) fail with the limit in the error; calls already running finish,
+and a linked task handed back after a Studio restart continues. Only an owner changes
+the limits or lifts them for the rest of the month; the lift ends when the month
+does. Spend is re-read at most every 30 seconds, so a burst of parallel calls can pass
+a limit by what those calls cost.
 
 Evaluations accept up to 100 cases, JSON dataset import, contains/excludes checks,
 exact output, JSON-path value equality and numeric ranges. Optional configured

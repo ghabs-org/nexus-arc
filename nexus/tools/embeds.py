@@ -39,9 +39,7 @@ def render_text(
 ) -> str:
     """Static ``{variable}`` substitution (safe-missing) plus ``«embed»`` pass."""
 
-    class _SafeDict(dict):
-        def __missing__(self, key: str) -> str:
-            return "{" + key + "}"
+    from nexus.core.workflow import safe_format
 
-    rendered = str(template or "").format_map(_SafeDict(dict(variables or {})))
+    rendered = safe_format(str(template or ""), dict(variables or {}))
     return resolve_embeds(rendered, embeds or {})

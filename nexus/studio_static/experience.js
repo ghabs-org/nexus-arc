@@ -1,6 +1,6 @@
 "use strict";
 const inbox={items:[],selected:null};
-const reviewNames={gate:"Workflow approval",campaign:"Publishing review",effect:"External action recovery",remote:"Remote input",recovery:"Workflow recovery"};
+const reviewNames={gate:"Workflow approval",campaign:"Publishing review",effect:"External action recovery",remote:"Remote input",recovery:"Workflow recovery",spend:"Spending limit"};
 function renderInbox(){
   const selected=$("inbox-filter").value,items=inbox.items.filter(item=>!selected||item.kind===selected);
   $("inbox-count").textContent=inbox.items.length;

@@ -10,11 +10,12 @@ import tempfile
 import pytest
 
 from nexus.core.studio import StudioService
+from nexus.core.studio_sandbox import read_worker
 from nexus.core.studio_tool_packages import TOOL_WRAPPER
 
 # A stand-in package speaking the tool-runner contract with the standard library only.
 TOOL = r"""
-import json, os, sys
+import json, os, socket, sys
 
 SECRET = {"key": "api_token", "type": "string", "required": True, "secret": True}
 SCHEMA = {"tools": {
@@ -31,7 +32,17 @@ SCHEMA = {"tools": {
         "artifact_params": {"doc": {"is_list": False, "is_optional": False}},
         "effect": "read_only",
     },
+    "ask": {"description": "Ask the model.", "parameters": {"type": "object"}, "effect": "read_only"},
 }}
+
+
+def rpc(connection, method, params):
+    connection.sendall((json.dumps({"jsonrpc": "2.0", "id": "1", "method": method,
+                                    "params": params}) + "\n").encode())
+    reply = b""
+    while not reply.endswith(b"\n"):
+        reply += connection.recv(65536)
+    return json.loads(reply)
 
 if "--schema" in sys.argv:
     print(json.dumps(SCHEMA))
@@ -48,6 +59,15 @@ elif tool == "lookup":
         out.write("found")
     result = {"result": {"status": "success", "message": "Ticket " + args["ticket"] + " in "
               + config["region"], "data": {"token_length": len(config["api_token"])}}, "error": ""}
+elif tool == "ask":
+    connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    connection.connect(runner["ipc_socket"])
+    unknown = rpc(connection, "artifact/load", {})
+    answer = rpc(connection, "llm/call", {"system_prompt": "Be brief.", "user_prompt": args["q"],
+                                         "temperature": 0.2})
+    text = answer["result"]["text"] if "result" in answer else "error: " + answer["error"]["message"]
+    result = {"result": {"status": "success", "message": text,
+                         "data": {"unknown": unknown["error"]["code"]}}, "error": ""}
 elif tool == "shout":
     text = open(runner["artifact_paths"]["doc"]).read()
     with open(os.path.join(runner["output_dir"], "SHOUT.txt"), "w") as out:
@@ -60,7 +80,7 @@ with open(runner["result_file"], "w") as out:
 """
 
 
-def local_execute(code, files=None, profile="python", *, wrapper, mount):
+def local_execute(code, files=None, profile="python", *, wrapper, mount, callback=None):
     """Stand-in for the Docker sandbox: same wrapper, same frame, host paths."""
     assert wrapper is TOOL_WRAPPER and mount[1] == "/package"
     spec = {**json.loads(code), "root": tempfile.mkdtemp(), "package": mount[0]}
@@ -73,7 +93,7 @@ def local_execute(code, files=None, profile="python", *, wrapper, mount):
     )
     process.stdin.write(json.dumps(frame).encode() + b"\n")
     process.stdin.flush()  # stdin stays open: EOF means the owner went away
-    output = process.stdout.read()
+    output = read_worker(process.stdout, process.stdin, callback)
     error = process.stderr.read()
     process.stdin.close()
     if process.wait():
@@ -132,8 +152,8 @@ def enabled(studio):
                 "path": str(studio.package_path),
                 "enabled": True,
                 "digest": review["digest"],
-                "tools": ["lookup", "notify", "shout"],
-                "read_only_tools": ["lookup", "shout"],
+                "tools": ["lookup", "notify", "shout", "ask"],
+                "read_only_tools": ["lookup", "shout", "ask"],
                 "config": {"region": "eu"},
                 "config_env": {"api_token": "DEMO_TOOL_TOKEN"},
             },
@@ -146,12 +166,18 @@ def test_discovery_reviews_schemas_and_effects(studio):
     assert {t["executable"] for t in review["tools"].values()} == {"python/bin/demo-tool"}
     effects = {name: tool["effect"] for name, tool in review["tools"].items()}
     # Undeclared means side-effecting.
-    assert effects == {"lookup": "read_only", "notify": "side_effecting", "shout": "read_only"}
+    assert effects == {
+        "lookup": "read_only",
+        "notify": "side_effecting",
+        "shout": "read_only",
+        "ask": "read_only",
+    }
     listed = call(studio, record["id"], "list_operations")
     assert [(t["tool"], t["action"]) for t in listed] == [
         ("lookup", "read"),
         ("notify", "invoke"),
         ("shout", "read"),
+        ("ask", "read"),
     ]
 
 
@@ -225,3 +251,44 @@ def test_artifact_inputs_errors_and_tampering(studio):
     (studio.package_path / "python" / "extra.py").write_text("changed = True\n")
     with pytest.raises(PermissionError, match="changed since its review"):
         call(studio, record["id"], "read", "lookup", ticket="T-1")
+
+
+def test_tools_ask_the_model_of_the_run_step_that_called_them(studio, monkeypatch):
+    from nexus.core.models import AgentResult
+    from nexus.core.studio_data_tools import current_run_id
+
+    prompts = []
+
+    class Provider:
+        async def check_availability(self):
+            return True
+
+        async def execute_agent(self, context):
+            prompts.append((context.prompt, context.model_override, context.agent_name))
+            return AgentResult(success=True, output="model answer")
+
+    monkeypatch.setattr(studio, "provider_factory", lambda name: Provider())
+    record, _ = enabled(studio)
+    # Outside a run there is no model to ask; the tool sees why.
+    result = call(studio, record["id"], "read", "ask", q="Summarize")
+    assert result["message"] == "error: Model calls from a tool need a run step that chose a model"
+    assert result["data"] == {"unknown": -32601} and prompts == []
+    run = studio.start_run({"task": "Use the tools", "provider": "codex", "model": "small-model"})
+    for _ in range(500):
+        if studio.run(run["id"])["status"] in {"completed", "failed"}:
+            break
+        __import__("time").sleep(0.01)
+    prompts.clear()
+    token = current_run_id.set(run["id"])
+    try:
+        result = call(studio, record["id"], "read", "ask", q="Summarize")
+    finally:
+        current_run_id.reset(token)
+    assert result["message"] == "model answer"
+    assert prompts == [("Be brief.\n\nSummarize", "small-model", "tool:ask")]
+    traces = [
+        row
+        for row in studio.records("invocation-traces", limit=None)
+        if row["run_id"] == run["id"] and row.get("agent") == "tool:ask"
+    ]
+    assert len(traces) == 1

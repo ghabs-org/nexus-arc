@@ -38,7 +38,7 @@ Every message is a JSON object in a text frame, with a `type` and camelCase fiel
 
 - **Studio → agent:**
   - `welcome`: `protocol: 2`, `maxInflight`, `limits`, `enabled`;
-  - `peers`: the workspace agents it may call, at connect and before each task;
+  - `peers`: the agents it may call, at connect and before each task;
   - `task`: `delivery`, `taskId`, `task`, and `redelivered` when true;
   - `cancel`;
   - `peer_result`: `subtaskId`, `state` (`completed`, `failed` or `canceled`),
@@ -101,10 +101,13 @@ The task keeps running while it waits. After the answer the run goes back to
 
 ## Peer calls
 
-A linked agent may call only the workspace agents listed on its record, which
-defaults to none. A linked agent is outside code, and some workspace agents hold
-tools that change things, so access is opt-in. Listed agents that are missing or
-archived are left out of `peers`.
+A linked agent may call only the agents listed on its record, which defaults to
+none. A linked agent is outside code, and some workspace agents hold tools that
+change things, so access is opt-in. An entry is either a workspace agent ID or
+`linked:<name>` for another linked agent. Listed agents are left out of `peers`
+while they are missing, archived or disabled. A linked agent is also left out
+until it has connected since Studio started. Two entries cannot share a name, and
+a linked agent cannot list itself.
 
 A `peer_call` runs the workspace agent the way a delegation runs a specialist:
 - inside the linked agent's run;
@@ -118,7 +121,15 @@ comes back as `peer_result`.
 - **Repeats.** Calling again with the same `subtaskId` returns the same result
   without running the agent twice.
 
-Other external agents (A2A or linked) cannot be peers yet.
+A call to a linked peer is delivered to that agent as a task of the same run:
+- `callDepth` is one more than the caller's;
+- `calledBy` names the caller;
+- a call beyond depth 10 fails.
+
+The peer's steps and prompts show on the run. Its text answer comes back, or its
+`data` as JSON when it sends no text.
+
+A2A agents cannot be peers: Studio has no way to call one from inside a run.
 
 ## Workflow nodes
 
@@ -187,12 +198,30 @@ pricing table. Any other key shows as unpriced rather than as zero.
   data.
 - Outbound calls are not involved: the agent dials in.
 
+## Studio restarts
+
+A linked agent's own run is saved in `link-tasks`, with:
+- the task;
+- answers held for it;
+- its open prompts and their expiry times.
+
+When Studio stops, it does not cancel the task, so the agent keeps running it.
+On the next start the run is queued again and the task is delivered with
+`redelivered: true`. Held answers follow it, and open prompts show again; any that
+expired meanwhile time out. The agent gets 120 seconds to reconnect.
+- An agent that ran through the restart reattaches to the task.
+- One that restarted runs the task again.
+
+Finishing or cancelling the run removes the saved task.
+
 ## Not yet
 
-- External agents as peers.
+- A2A agents as peers.
 - Continuations of a linked task.
-- Persistence: open tasks, prompts, peer calls and cards live in the Studio process, so a
-  restart loses them and the agent describes itself again.
+- Persistence beyond a linked agent's own run.
+  - Workflow-node and peer tasks are not saved, so a restart interrupts them.
+  - SQL-state deployments save nothing.
+  - Cards live in the process, so agents describe themselves again after a restart.
 
 ## Repeatable checks
 

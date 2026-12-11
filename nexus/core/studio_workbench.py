@@ -584,6 +584,8 @@ class StudioWorkbench:
                         ("guardrails", "guardrail-events"),
                     ]
                 }
+        if area == "spendlimits":
+            return self.studio.spend_limits.status(actor)
         if area == "usage":
             days = int((query.get("days") or ["30"])[0] or 30)
             self.owner(actor)
@@ -739,6 +741,10 @@ class StudioWorkbench:
             return 200, self.studio.external.cancel(parts[1], actor)
         if len(parts) == 3 and parts[0] == "externalagents" and parts[2] == "refresh":
             return 200, self.studio.external.refresh_task(parts[1], actor)
+        if parts == ["spendlimits", "save"]:
+            return 200, self.studio.spend_limits.save(payload, actor)
+        if parts == ["spendlimits", "override"]:
+            return 200, self.studio.spend_limits.override(payload, actor)
         if parts == ["controls", "save"]:
             return 200, self.save_controls(payload, actor)
         if parts == ["controls", "preview"]:

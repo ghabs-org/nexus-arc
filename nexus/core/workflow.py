@@ -3,6 +3,7 @@
 import logging
 import os
 import re
+import string
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -60,6 +61,28 @@ _MAX_LOOP_ITERATIONS = max(
     1, int(os.getenv("NEXUS_MAX_LOOP_ITERATIONS", "20"))
 )  # Maximum times a step can be re-activated by a goto before aborting
 _DEFAULT_BACKOFF_BASE = 1.0  # Default base delay (seconds) used when step.initial_delay is unset
+
+
+def safe_format(template: str, values: Any) -> str:
+    """Replace ``{name}`` with ``values[name]``; ``{{`` and ``}}`` are escapes.
+
+    Unlike ``str.format_map``, a format spec (``{x:>999999999}`` allocates that
+    many characters), a conversion or attribute/index access (``{x.__class__}``)
+    is never evaluated: the field is kept as written. Output size is the template
+    plus the substituted values.
+    """
+    parts = []
+    for literal, field, spec, conversion in string.Formatter().parse(template):
+        parts.append(literal)
+        if field is None:
+            continue
+        if field.isidentifier() and not spec and not conversion and field in values:
+            parts.append(str(values[field]))
+        else:
+            parts.append(
+                "{" + field + (f"!{conversion}" if conversion else "") + (f":{spec}" if spec else "") + "}"
+            )
+    return "".join(parts)
 
 
 class WorkflowEngine:
@@ -323,8 +346,7 @@ class WorkflowEngine:
     def render_prompt(template: str, context: dict[str, Any]) -> str:
         """Substitute ``{variable}`` placeholders in *template* with values from *context*.
 
-        Uses :py:meth:`str.format_map` with a safe mapping so that unknown
-        placeholders are left intact rather than raising :py:exc:`KeyError`.
+        Unknown placeholders are left intact rather than raising :py:exc:`KeyError`.
 
         Args:
             template: Prompt template string, e.g. ``"Fix issue: {description}"``.
@@ -333,12 +355,7 @@ class WorkflowEngine:
         Returns:
             The rendered string with known placeholders replaced.
         """
-
-        class _SafeDict(dict):  # type: ignore[type-arg]
-            def __missing__(self, key: str) -> str:
-                return "{" + key + "}"
-
-        return template.format_map(_SafeDict(context))
+        return safe_format(template, context)
 
     def _resolve_route(
         self, workflow: Workflow, router_step: WorkflowStep, context: dict[str, Any]

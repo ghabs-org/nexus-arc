@@ -49,6 +49,25 @@ Run traces export directly to OpenTelemetry OTLP/HTTP JSON format (v1):
 Accessible programmatically via `studio.telemetry.export_opentelemetry_traces(run_id, actor)`
 and over HTTP via `GET /api/workbench/traces/<run_id>/otel`.
 
+### Send traces to a collector
+
+To have Studio push each run's trace to an OTLP/HTTP collector (for example an
+OpenTelemetry Collector, Jaeger or Grafana Tempo), set:
+
+- `NEXUS_OTLP_TRACES_ENDPOINT`: the full traces URL, such as
+  `http://localhost:4318/v1/traces`. Studio sends OTLP JSON.
+- `NEXUS_OTLP_HEADERS` (optional): `key=value` pairs separated by commas, with
+  URL-encoded values, such as `Authorization=Bearer%20<token>`.
+
+Studio sends a run's trace when the run completes, fails, is cancelled or is
+interrupted. The export runs in the background and never changes the run. The last
+failure appears as `trace_export_error` in the runtime status.
+
+Studio reads its own variables, not `OTEL_EXPORTER_OTLP_*`. Agent CLIs that Studio
+starts inherit those, and they are often pointed at Studio's own ingest endpoint
+(see `STUDIO-OTEL-INGEST.md`). Do not point `NEXUS_OTLP_TRACES_ENDPOINT` at that
+endpoint: each exported trace would come back as a new run.
+
 ## Prometheus metrics export
 
 System and run metrics export in standard Prometheus text exposition format:
@@ -58,6 +77,10 @@ System and run metrics export in standard Prometheus text exposition format:
 - `nexus_prompt_tokens_total`: Counter by `provider` and `model`.
 - `nexus_completion_tokens_total`: Counter by `provider` and `model`.
 - `nexus_tool_calls_total`: Counter by `tool` and `status`.
+- `nexus_cost_usd_total`: Estimated cost by `provider` and `model`, from the same
+  tariff table as spend limits. Subscription CLI logins have no per-call cost.
+- `nexus_unpriced_invocations_total`: Calls whose cost is unknown (no tariff, or no
+  token counts reported), by `provider` and `model`.
 - `nexus_invocation_duration_seconds_*`: Histogram and summary for call latency.
 - `nexus_guardrail_events_total`: Counter by `guardrail` and `disposition`.
 

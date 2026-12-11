@@ -6,8 +6,14 @@ reported model and tool steps as content-free execution events and token usage, 
 publishes its final answer through the external-agent result path.
 
 Prompts (approvals and questions) wait as run inputs. Peer calls run the workspace
-agents a linked agent's record allows, inside its run.
-Task bindings and cards live in this process; a restart loses open tasks.
+agents and other linked agents (``linked:<name>``) a linked agent's record allows,
+inside its run.
+
+A linked agent's own run is saved under ``link-tasks`` with its held answers and open
+prompts. After a Studio restart it is delivered again, so an agent that kept running
+through the restart reattaches and one that restarted runs it again. Workflow-node and
+peer tasks, and SQL-state deployments, are not saved: a restart interrupts them. Cards
+live in this process; agents describe themselves again when they reconnect.
 """
 
 from __future__ import annotations
@@ -37,6 +43,10 @@ MAX_INFLIGHT = 4
 MAX_CONNECTIONS = 8
 PING_SECONDS, IDLE_SECONDS = 20, 60
 CONNECT_WAIT_SECONDS = 60
+# After a restart: longer than an agent's reconnect backoff, about the 90 s it waits
+# for a redelivery before it gives the task up.
+READOPT_WAIT_SECONDS = 120
+LINKED_PREFIX = "linked:"
 TASK_TTL_SECONDS = 7200
 PROMPT_TIMEOUT_SECONDS = 45 * 60  # when the agent names none
 MAX_PEERS = 32
@@ -98,9 +108,20 @@ def validate_link(data):
     if (
         not isinstance(peers, list)
         or len(peers) > MAX_PEERS
-        or not all(isinstance(p, str) and AGENT_NAME.fullmatch(p) for p in peers)
+        or not all(
+            isinstance(p, str) and AGENT_NAME.fullmatch(p.removeprefix(LINKED_PREFIX))
+            for p in peers
+        )
     ):
-        raise ValueError(f"Peers are up to {MAX_PEERS} workspace agent IDs")
+        raise ValueError(
+            f"Peers are up to {MAX_PEERS} workspace agent IDs or {LINKED_PREFIX}<linked agent name>"
+        )
+    peers = list(dict.fromkeys(peers))
+    names = [p.removeprefix(LINKED_PREFIX) for p in peers]
+    if len(set(names)) != len(names):
+        raise ValueError("A workspace agent and a linked agent peer share a name")
+    if LINKED_PREFIX + agent in peers:
+        raise ValueError("A linked agent cannot list itself as a peer")
     # protocol_version names the part format the shared result path validates.
     return {
         "transport": "link",
@@ -110,7 +131,7 @@ def validate_link(data):
         "protocol_version": "1.0",
         "streaming": True,
         "allow_private": False,
-        "peers": list(dict.fromkeys(peers)),
+        "peers": peers,
     }
 
 
@@ -372,13 +393,16 @@ class AgentLinkHub:
 
     def __init__(self, studio):
         self.studio = studio
-        self.lock = threading.Lock()
+        # Reentrant: _pump lists peers, which reads cards, while holding it.
+        self.lock = threading.RLock()
         self.connections = {}
         self.cards = {}
         self.tasks = {}
         self.pending = {}
         self.deliveries = {}
         self.counter = 0
+        # Saved tasks survive a restart; SQL state would need a lease-aware handover.
+        self.persist = not studio.sql_state
 
     # Registry and authentication
 
@@ -417,24 +441,52 @@ class AgentLinkHub:
         return None
 
     def peers(self, record):
-        """The workspace agents this linked agent may call, as the peers frame lists them."""
+        """The agents this linked agent may call, as the peers frame lists them."""
+        return [entry for entry, _ in self._peer_targets(record)]
+
+    def _peer_targets(self, record):
+        """(peers-frame entry, linked record id or None) for each callable peer."""
         listed = []
-        for identity in record["data"].get("peers", []):
-            try:
-                document = self.studio.definition("agents", identity)
-                meta = (
-                    document.get("metadata") if isinstance(document.get("metadata"), dict) else {}
-                )
-                self.studio.resource_lifecycle.assert_launch("agents:" + identity)
-            except (ValueError, FileNotFoundError, PermissionError):
-                continue  # removed, broken or archived: not offered
+        for peer in record["data"].get("peers", []):
+            if peer.startswith(LINKED_PREFIX):
+                name = peer.removeprefix(LINKED_PREFIX)
+                try:
+                    linked, _ = self._record(name)
+                    self.studio.resource_lifecycle.assert_launch("externalagents:" + linked["id"])
+                except (ValueError, FileNotFoundError, PermissionError):
+                    continue  # removed, disabled, ambiguous or archived: not offered
+                with self.lock:
+                    card = self.cards.get(linked["id"])
+                if card is None:
+                    continue  # not connected since Studio started: a call could only time out
+                meta = {"name": card["name"], "description": card["description"]}
+                skills = card["skills"][: LIMITS["maxSkills"]]
+                target = linked["id"]
+            else:
+                name = peer
+                try:
+                    document = self.studio.definition("agents", name)
+                    meta = (
+                        document.get("metadata")
+                        if isinstance(document.get("metadata"), dict)
+                        else {}
+                    )
+                    self.studio.resource_lifecycle.assert_launch("agents:" + name)
+                except (ValueError, FileNotFoundError, PermissionError):
+                    continue  # removed, broken or archived: not offered
+                skills, target = [], None
             listed.append(
-                {
-                    "name": identity,
-                    "displayName": _clip(meta.get("name"), LIMITS["maxNameBytes"]),
-                    "description": _clip(meta.get("description"), LIMITS["maxDescriptionBytes"]),
-                    "skills": [],
-                }
+                (
+                    {
+                        "name": name,
+                        "displayName": _clip(meta.get("name"), LIMITS["maxNameBytes"]),
+                        "description": _clip(
+                            meta.get("description"), LIMITS["maxDescriptionBytes"]
+                        ),
+                        "skills": skills,
+                    },
+                    target,
+                )
             )
         return listed
 
@@ -721,7 +773,8 @@ class AgentLinkHub:
             return self._error(connection, "unknown_delivery", "unknown delivery", str(delivery))
         return self._flush(sends)
 
-    def submit(self, record_id, task_id, body, run_id=None):
+    def submit(self, record_id, task_id, body, run_id=None, *, payload=None, saved=None):
+        """Queue a task. With ``payload`` it is saved for a restart; ``saved`` restores one."""
         loop, queue = asyncio.get_running_loop(), asyncio.Queue()
 
         def post(frame):
@@ -733,22 +786,82 @@ class AgentLinkHub:
             record_id=record_id,
             body=body,
             connection=None,
-            redelivered=False,
+            redelivered=saved is not None,
             answered=False,
             prompts={},
-            held={},
+            held=dict(saved["held"]) if saved else {},
             calls={},
             queue=queue,
             post=post,
+            payload=payload if self.persist else None,
         )
+        now, wall = time.monotonic(), time.time()
+        for rid, prompt in (saved or {}).get("prompts", {}).items():
+            # Deadlines are saved as wall-clock times; a lapsed one expires at once.
+            task.prompts[rid] = SimpleNamespace(
+                item=prompt["item"],
+                expires=prompt["expires"],
+                deadline=now + prompt["expires"] - wall,
+            )
         with self.studio.lock, self.lock:
             if task_id in self.tasks:
                 raise ValueError("This run already has an open linked task")
             self.tasks[task_id] = task
             self.pending.setdefault(record_id, deque()).append(task_id)
+            self._save(task)
             sends = self._pump(record_id)
         self._flush(sends)
         return task
+
+    def _save(self, task):
+        """Write a saved task's held answers and open prompts; call with ``self.lock`` held."""
+        if task.payload is None:
+            return
+        self.studio._write(
+            self.studio._path("link-tasks", task.id),
+            {
+                "format": "nexus-link-task/v1",
+                "task_id": task.id,
+                "run_id": task.run_id,
+                "record_id": task.record_id,
+                "body": task.body,
+                "payload": task.payload,
+                "held": task.held,
+                "prompts": {
+                    rid: {"item": p.item, "expires": p.expires} for rid, p in task.prompts.items()
+                },
+            },
+        )
+
+    def readopt(self, submit):
+        """At startup: queue each saved task's run again; ``submit(run_id, payload)`` runs it."""
+        if not self.persist:
+            return
+        for saved in self.studio.records("link-tasks", limit=None):
+            path = self.studio._path("link-tasks", saved["task_id"])
+            try:
+                run = self.studio.run(saved["run_id"])
+                remote_path = self.studio._path("external-runs", saved["run_id"])
+                remote = self.studio._read(remote_path)
+            except (ValueError, FileNotFoundError, OSError):
+                path.unlink(missing_ok=True)
+                continue
+            if run["status"] not in {"queued", "running", "waiting", "interrupted"} or run.get(
+                "cancel_requested"
+            ):
+                path.unlink(missing_ok=True)
+                continue
+            remote["status"] = "working"
+            self.studio._write(remote_path, remote)
+            self.studio._update_run(
+                run["id"],
+                status="queued",
+                error=None,
+                # Shown again from the saved prompts once the task is resubmitted.
+                awaiting_input=[i for i in run.get("awaiting_input", []) if "link_prompt" not in i],
+                recovery_note="Studio restarted; the task is delivered to the linked agent again.",
+            )
+            submit(run["id"], {**saved["payload"], "link_readopt": saved["task_id"]})
 
     def cancel(self, task_id):
         with self.lock:
@@ -757,9 +870,12 @@ class AgentLinkHub:
         if connection:
             self._flush([(connection.socket, {"type": "cancel", "taskId": task_id})])
 
-    def finish(self, task_id):
+    def finish(self, task_id, keep=False):
+        """Forget an open task; ``keep`` leaves a saved one for the next start."""
         with self.lock:
             task = self.tasks.pop(task_id, None)
+            if task and task.payload is not None and not keep:
+                self.studio._path("link-tasks", task_id).unlink(missing_ok=True)
             if task:
                 pending = self.pending.get(task.record_id)
                 if pending and task_id in pending:
@@ -789,7 +905,10 @@ class AgentLinkHub:
             if fresh and len(task.prompts) >= LIMITS["maxOpenPrompts"]:
                 fresh = None
             elif fresh:
-                task.prompts[rid] = SimpleNamespace(item=item, deadline=time.monotonic() + timeout)
+                task.prompts[rid] = SimpleNamespace(
+                    item=item, deadline=time.monotonic() + timeout, expires=time.time() + timeout
+                )
+                self._save(task)
         if held:  # asked again after a reconnect: answer as before
             return self._flush([(connection.socket, held)])
         if fresh is None:
@@ -810,6 +929,8 @@ class AgentLinkHub:
         with self.lock:
             task.prompts.pop(rid, None)
             task.held[rid] = frame
+            if task.id in self.tasks:
+                self._save(task)
             connection = self.connections.get(task.connection)
         if connection:
             self._flush([(connection.socket, frame)])
@@ -901,7 +1022,11 @@ class AgentLinkHub:
                 connection, "unknown_task", "not an open task of this connection", ref
             )
         record = self._still_authorized(connection)
-        allowed = {p["name"] for p in self.peers(record)} if record else set()
+        allowed = (
+            {entry["name"]: target for entry, target in self._peer_targets(record)}
+            if record
+            else {}
+        )
         if peer not in allowed:
             return self._error(connection, "forbidden", "this agent may not call that peer", ref)
         if not isinstance(text, str) or not text.strip() or len(text) > 16000:
@@ -914,7 +1039,16 @@ class AgentLinkHub:
         if full and fresh:
             return self._error(connection, "too_many_calls", "too many open peer calls", ref)
         if fresh:
-            task.post({"type": "_peer_call", "subtaskId": sub, "peer": peer, "text": text})
+            task.post(
+                {
+                    "type": "_peer_call",
+                    "subtaskId": sub,
+                    "peer": peer,
+                    "text": text,
+                    "linked": allowed[peer],
+                    "caller": connection.agent,
+                }
+            )
         elif sub in task.held:
             self._flush([(connection.socket, task.held[sub])])
         return None
@@ -925,9 +1059,25 @@ class AgentLinkHub:
         studio.execution.record(run_id, "delegation", agent_id=peer, status="running")
         status, frame = "failed", {"type": "peer_result", "subtaskId": sub}
         try:
-            request = {"requester_nexus_id": payload.get("requester_nexus_id"), "agent_id": peer}
-            result = await studio._invoke(request, call["text"], run_id)
-            text = result.output if isinstance(result.output, str) else str(result.output)
+            if call.get("linked"):
+                depth = task.body.get("callDepth", 0) + 1
+                if depth > LIMITS["maxCallDepth"]:
+                    raise ValueError("the peer call depth limit is reached")
+                profile = studio.external.profile(call["linked"])
+                result, trace = await self._linked(
+                    run_id, payload, profile, call["text"], depth=depth, caller=call["caller"]
+                )
+                text = result.get("text") if isinstance(result.get("text"), str) else ""
+                if not text and result.get("data") is not None:
+                    text = json.dumps(result["data"], ensure_ascii=False)
+                text = text or trace.streamed
+            else:
+                request = {
+                    "requester_nexus_id": payload.get("requester_nexus_id"),
+                    "agent_id": peer,
+                }
+                result = await studio._invoke(request, call["text"], run_id)
+                text = result.output if isinstance(result.output, str) else str(result.output)
             fitted = _clip(text, LIMITS["maxStringBytes"])
             frame.update(
                 state="completed", text=fitted, **({"truncated": True} if fitted != text else {})
@@ -978,13 +1128,14 @@ class AgentLinkHub:
             "metadata": {},
         }
 
-    async def _converse(self, task, payload, trace, on_delivered=None):
+    async def _converse(self, task, payload, trace, on_delivered=None, connect_wait=None):
         """Wait out one task: deliver it, follow its events, prompts and peer calls; its result frame."""
         started, delivered = time.monotonic(), False
+        stopping = False
         try:
             while True:
                 nearest = self._expire(task)
-                limit = TASK_TTL_SECONDS if delivered else CONNECT_WAIT_SECONDS
+                limit = TASK_TTL_SECONDS if delivered else (connect_wait or CONNECT_WAIT_SECONDS)
                 remaining = started + limit - time.monotonic()
                 if remaining <= 0:
                     raise TimeoutError(
@@ -1016,14 +1167,18 @@ class AgentLinkHub:
                 else:
                     return frame
         except asyncio.CancelledError:
-            self.cancel(task.id)
+            # Studio stopping: the agent keeps the task and the next start delivers it again.
+            stopping = self.studio.closing and task.payload is not None
+            if not stopping:
+                self.cancel(task.id)
             raise
         finally:
             for running in list(task.calls.values()):
                 if running:
                     running.cancel()
-            self.finish(task.id)
-            self._show(task.run_id)
+            self.finish(task.id, keep=stopping)
+            if not stopping:
+                self._show(task.run_id)
 
     async def execute(self, external, run_id, payload, profile):
         """An external-agent run of a linked agent."""
@@ -1031,48 +1186,62 @@ class AgentLinkHub:
         actor = payload.get("requester_nexus_id")
         if payload.get("external_callbacks") or payload.get("external_resume_id"):
             raise ValueError("Linked agents do not use callbacks or continuations")
-        card = self.card(profile)
-        parts = external.content.parts(payload, profile, card, actor)
-        body = self._body(
-            run_id,
-            actor,
-            parts[0]["text"],
-            files=[
-                {"name": p["filename"], "mimeType": p["mediaType"], "bytes": p["raw"]}
-                for p in parts
-                if "raw" in p
-            ],
-            data=next((p["data"] for p in parts if "data" in p), None),
-            context=payload.get("session_id") or "",
-        )
-        from nexus.core.studio_external_content import binding
+        saved = None
+        if payload.get("link_readopt"):
+            saved = studio._read(studio._path("link-tasks", payload["link_readopt"]))
+            payload = {k: v for k, v in payload.items() if k != "link_readopt"}
+            record = studio._read(studio._path("external-runs", run_id))
+            external.assert_binding(profile, record)
+            body = saved["body"]
+        else:
+            studio.spend_limits.check(actor)
+            card = self.card(profile)
+            parts = external.content.parts(payload, profile, card, actor)
+            body = self._body(
+                run_id,
+                actor,
+                parts[0]["text"],
+                files=[
+                    {"name": p["filename"], "mimeType": p["mediaType"], "bytes": p["raw"]}
+                    for p in parts
+                    if "raw" in p
+                ],
+                data=next((p["data"] for p in parts if "data" in p), None),
+                context=payload.get("session_id") or "",
+            )
+            from nexus.core.studio_external_content import binding
 
-        record = {
-            "id": run_id,
-            "owner_id": actor,
-            "agent_id": profile["id"],
-            "card": card,
-            "status": "sending",
-            "profile_binding": binding(profile),
-        }
-        studio._write(studio._path("external-runs", run_id), record)
+            record = {
+                "id": run_id,
+                "owner_id": actor,
+                "agent_id": profile["id"],
+                "card": card,
+                "status": "sending",
+                "profile_binding": binding(profile),
+            }
+            studio._write(studio._path("external-runs", run_id), record)
 
         def delivered():
             record["status"] = "working"
             studio._write(studio._path("external-runs", run_id), record)
             studio._update_run(run_id, remote_status="working")
 
-        task = self.submit(profile["id"], run_id, body)
+        task = self.submit(profile["id"], run_id, body, payload=payload, saved=saved)
+        if saved and saved.get("prompts"):
+            self._show(run_id)
         trace = LinkTrace(studio, run_id, actor, profile["data"]["agent"])
         try:
-            frame = await self._converse(task, payload, trace, delivered)
+            frame = await self._converse(
+                task, payload, trace, delivered, READOPT_WAIT_SECONDS if saved else None
+            )
             # Close the live stream first: the published answer is authoritative.
             trace.close(frame.get("state") == "completed")
             output = self._result(external, record, profile, actor, frame, trace)
             record.update(status="completed", output=output)
             return output
         except asyncio.CancelledError:
-            record["status"] = "canceled"
+            if not (studio.closing and self.persist):
+                record["status"] = "canceled"
             raise
         except BaseException:
             if record["status"] != "completed":
@@ -1088,9 +1257,23 @@ class AgentLinkHub:
         if profile["data"].get("transport") != "link":
             raise ValueError("Workflow nodes run linked agents, not A2A agents")
         self.studio.resource_lifecycle.assert_launch("externalagents:" + profile_id)
+        frame, trace = await self._linked(run_id, payload, profile, text, data=data)
+        if frame.get("files"):
+            raise ValueError("Linked agent returned files; a workflow node takes text or data")
+        if frame.get("data") is not None:
+            return frame["data"]
+        return frame.get("text") if isinstance(frame.get("text"), str) else trace.streamed
+
+    async def _linked(self, run_id, payload, profile, text, *, data=None, depth=0, caller=""):
+        """One task of a linked agent inside another run: its completed result frame and trace."""
         actor = payload.get("requester_nexus_id")
+        self.studio.spend_limits.check(actor)
         task_id = f"{run_id}-{uuid.uuid4().hex[:12]}"
-        body = self._body(run_id, actor, text, data=data)
+        body = {
+            **self._body(run_id, actor, text, data=data),
+            "callDepth": depth,
+            "calledBy": caller,
+        }
         task = self.submit(profile["id"], task_id, body, run_id=run_id)
         trace = LinkTrace(self.studio, run_id, actor, profile["data"]["agent"], live=False)
         try:
@@ -1099,11 +1282,7 @@ class AgentLinkHub:
             trace.close(False)
         if frame.get("state") != "completed":
             self._failure(frame)
-        if frame.get("files"):
-            raise ValueError("Linked agent returned files; a workflow node takes text or data")
-        if frame.get("data") is not None:
-            return frame["data"]
-        return frame.get("text") if isinstance(frame.get("text"), str) else trace.streamed
+        return frame, trace
 
     @staticmethod
     def _result(external, record, profile, actor, frame, trace):

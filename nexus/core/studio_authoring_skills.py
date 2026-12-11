@@ -1,7 +1,7 @@
 """Offline, versioned authoring skills for external coding assistants.
 
 Only framework guidance is exported. Workspace content, credentials and catalog
-skills are not read. Installation stages both skills before replacing any copy.
+skills are not read. Installation stages every skill before replacing any copy.
 """
 
 import argparse
@@ -14,7 +14,15 @@ from pathlib import Path
 
 FORMAT = "nexus-authoring-skills/v1"
 MARKER = ".nexus-authoring.json"
-SKILLS = ("nexus-studio", "nexus-studio-config")
+SKILLS = (
+    "nexus-studio",
+    "nexus-studio-config",
+    "nexus-author",
+    "nexus-tools-connectors",
+    "nexus-evaluate",
+    "nexus-operate",
+    "nexus-troubleshoot",
+)
 
 
 def add_parser(subparsers):
@@ -91,11 +99,229 @@ def configuration_example():
     }
 
 
+AUTHOR = """Build in Studio or as a native configuration release (see the
+nexus-studio-config skill for validate, plan and apply). Before writing a
+definition, read `references/kinds/agents.md` or `references/kinds/workflows.md`
+in the nexus-studio-config skill: they list every field and error Studio checks.
+
+## Agents
+
+- Choose the provider explicitly: {providers}. Never infer one from a model name,
+  and never switch provider when one fails; the run fails instead.
+- An agent gets tools only through its `tool_ids` allow-list. Give it the fewest
+  tools that do the job.
+- Timeouts are 1 to 3600 seconds.
+
+## Structured workflows (version 2)
+
+Node kinds: {nodes}.
+
+- Each node may retry 0 to 3 times. A node that changes something outside Studio
+  must directly follow an `approval` node and never retries automatically.
+- A `decision` node returns one of fixed typed choices; edges can branch on the
+  exact choice.
+- `map` runs steps for each item of a list, `loop` repeats steps with a bound, and
+  `workflow` calls a saved workflow.
+- Schemas and mappings are JSON. A reference is an object such as
+  `{{"ref": "input"}}`; a whole-value reference keeps its JSON type.
+
+Default limits; the administrator runtime configuration can change them:
+
+```json
+{limits}```
+
+## Legacy workflow YAML
+
+YAML in `<workspace>/workflows/` runs on the original engine with routes, loops,
+retries, approval gates and checkpoints. A parallel group has at most four steps
+and uses `parallel: [earlier_step_id]`. Put arbitrary branching in a structured
+workflow instead.
+
+## Before handing over
+
+Run `nexus config validate` on the release, then `nexus config plan`, and show the
+user the plan. Apply only after they approve it.
+"""
+
+TOOLS = """## Tools for agents
+
+- Enabled connections register tools. An agent can call a tool only when its
+  `tool_ids` lists it. A toolset groups 1 to 100 registered tools.
+- A model cannot approve its own action: returning `confirm: true` does nothing.
+- `nexus toolset validate PATH` checks a toolset directory or manifest;
+  `nexus toolset build PATH --output-dir dist` builds its wheel.
+
+## Tool packages
+
+A tool package runs console tools in Studio's networkless worker sandbox. Each
+executable describes itself with `--schema`.
+
+1. Create a **Tool package** connection with the package directory and a worker
+   profile. Save it disabled.
+2. Choose **Discover tools**. Studio records the declared tools against the
+   package's content digest; after any change to the package, discover again.
+3. Choose the enabled tools. Only tools declaring `effect: read_only` can run
+   without approval.
+4. Put plain settings in **Settings** and map each secret to an environment
+   variable name. Then enable the connection.
+
+A tool can ask a model through its callback socket (JSON-RPC `llm/call`). It gets
+the model of the run step that called it, and only inside such a step.
+
+## Connectors
+
+Connection types: {types}.
+
+- Saved or imported connectors start disabled. Enable one only after its setup is
+  complete and the user agrees.
+- Credentials are environment references or server credentials, never inline
+  values in a definition or release.
+- OpenAPI: 3.0 and 3.1, local references only. The configured authentication must
+  satisfy a security option the operation declares. Studio does not obtain or
+  refresh OAuth tokens for OpenAPI.
+- SQL: read-only transactions by default. Writes need confirmation or a workflow
+  approval gate, and a failed write is never retried automatically.
+- MCP: a remote MCP account starts with discovery only and no callable tools;
+  choose the tools explicitly.
+
+## Approvals and uncertain effects
+
+Every external change records an attempt before sending. If the result is
+uncertain, review it in **Workspace tools → Controls → External action review**,
+record what happened or allow one reviewed retry, then resume the workflow from its
+checkpoint. Never repeat the action yourself to find out.
+"""
+
+EVALUATE = """Saving a dataset, evaluator or experiment never runs a model. Runs start only
+when the user asks.
+
+## Datasets
+
+**Library → Datasets.** Import CSV, YAML or JSON, or write cases by hand; at most
+100 cases. Each case has an input and at least one check: a phrase check, a
+structured assertion (exact output, JSON-path value, numeric range) or a judge.
+A CSV `expected` column becomes an exact answer. Rules for each field:
+`references/kinds/datasets.md` in the nexus-studio-config skill.
+
+## Evaluators
+
+**Library → Evaluators.** Grading instructions, an explicit provider and model,
+and a pass threshold from 0 to 1. Optional choice labels map to fixed scores
+(`Supported = 1`); the model picks a label and the saved mapping decides the score.
+Unknown labels and malformed answers fail.
+
+## Experiments
+
+**Experiment Lab.** One evaluation suite revision, 1 to 4 provider/model variants,
+1 to 20 runs per case and a minimum pass rate; at most 400 planned case runs. Every
+variant must meet the threshold on its own, so a strong variant cannot hide a weak
+one.
+
+## Gate a change on a report
+
+Download the report JSON from the report page. It holds inputs and answers: keep
+it private. Then:
+
+```sh
+nexus eval check-report evaluation-report.json
+nexus eval check-report evaluation-report.json --threshold 0.9
+nexus eval compare-reports baseline-report.json candidate-report.json
+```
+
+`--threshold` can raise the saved threshold, never lower it. These commands call
+no model and change nothing in Studio.
+"""
+
+OPERATE = """## Run Studio
+
+- `nexus studio --dir PATH` serves the workspace on http://127.0.0.1:5003. Run one
+  file-backed Studio per state directory.
+- `--runtime-config` (private, administrator-owned) selects SQL state, workers,
+  model routing and logs. With SQL state, several controllers and
+  `nexus studio --worker-only` workers can share the work.
+- Binding a public address requires `--team-config`, and then `--state-dir` must
+  sit outside the workspace.
+
+## Team mode
+
+The team configuration lives outside the workspace and reuses the existing Nexus
+login service, sessions and credentials. Roles, each including the one before:
+`viewer` reads shared definitions and their own records; `operator` also runs tasks
+and decides approvals; `builder` also edits definitions and resources; `owner`
+also manages connectors and entrypoints and can inspect every private record. Only
+an owner changes the monthly spending limits (**Workbench → Controls**).
+
+## Back up and restore
+
+Stop every Studio and worker for the workspace first; `--stopped` confirms you did.
+
+```sh
+python -m nexus.core.studio_backup create /srv/nexus/project /srv/backups/studio-1 \\
+  --state-dir /var/lib/nexus/studio-private --stopped
+python -m nexus.core.studio_backup verify /srv/backups/studio-1
+python -m nexus.core.studio_backup restore /srv/backups/studio-1 /srv/nexus/restore-review
+```
+
+- Destinations must be new directories, outside the project and its state.
+- SQL workspaces also need `--state-url-env NAME --namespace NAME`.
+- Restore makes a review copy: runs that were in progress become interrupted,
+  schedules, connections and entrypoints are disabled, and sharing is revoked.
+- Login stores, provider accounts and environment files are not in the backup;
+  back them up with their own procedures. Snapshots hold private data unencrypted.
+
+## Upgrade
+
+Back up, stop the Studio processes, upgrade the package, then start them again.
+Check **Workspace tools → Deployment checks** afterwards. On a host that uses the
+Docker access proxy, `nexus studio-host-check` inspects its ownership store.
+"""
+
+TROUBLESHOOT = """Find out what happened before changing or repeating anything.
+
+## Look at the run
+
+- `nexus chat --url URL --run-id RUN_ID` shows a saved run without submitting
+  anything again.
+- In Studio, the run details show the provider, each workflow node, tool calls and
+  guardrails. **Analytics** lists runs by status, provider and duration.
+- Traces over HTTP: `GET /api/workbench/traces/<run_id>/usage` and
+  `GET /api/workbench/traces/<run_id>/otel`; metrics at `GET /api/metrics`.
+- **Approval inbox** lists waiting approvals, interrupted workflows, uncertain
+  external effects and requests for input.
+
+## Never repeat blindly
+
+After a lost connection, the submission may or may not have reached Studio. Check
+Activity or the run first. If an external change is uncertain, use
+**Controls → External action review**, then resume from the checkpoint.
+
+## Common causes
+
+- **The provider failed.** Studio never switches to another provider. Check the
+  provider's sign-in or API key on the Studio server, not on the user's machine.
+- **"… monthly spending limit … is reached".** An owner raises or lifts the limit in
+  **Workbench → Controls**.
+- **A save or release was rejected.** The error names the rule. Find it under
+  `references/kinds/` in the nexus-studio-config skill.
+- **A tool is missing.** The connection is disabled, the tool is not enabled on it,
+  or the agent's `tool_ids` does not list it.
+- **A tool package refuses to run.** The package changed since its tools were
+  discovered; discover them again.
+- **"Model calls from a tool need a run step that chose a model".** The tool ran
+  outside a run step, or the step uses automatic routing.
+- **A workflow stopped before a change.** It waits at an approval gate; decide it
+  in the Approval inbox.
+"""
+
+
 def skill_bundle():
     from nexus import __version__
     from nexus.cli import build_parser
     from nexus.core.studio import _PROVIDERS
+    from nexus.core.studio_authoring_kinds import kind_pages, node_kinds
     from nexus.core.studio_catalog import KINDS
+    from nexus.core.studio_connections import NATIVE
+    from nexus.core.studio_interop_kinds import KIND_COVERAGE
     from nexus.core.studio_workflow_policy import workflow_limits
 
     commands = cli_reference(build_parser())
@@ -124,11 +350,19 @@ def skill_bundle():
         "Imported connector, entrypoint, external-agent and schedule resources stay disabled "
         "until local setup and explicit enabling. Store secrets in server credentials or "
         "environment references. Do not inline them in exported definitions.\n\n"
+        "## Rules for each kind\n\n"
+        "Before writing a definition or resource, read its page under `references/kinds/` "
+        "(for example `references/kinds/connectors.md`). Each page lists the fields Studio "
+        "reads and the errors it returns, generated from the installed validators.\n\n"
         "## External configurations\n\n"
-        "Use `nexus config convert-interop` for supported external agent/workflow "
-        "documents with explicit bindings. A conversion's diagnostics must be resolved "
-        "before review. Unsupported fields must never be silently dropped. Other external "
-        "resource kinds may require native configuration; check conversion diagnostics.\n"
+        "Use `nexus config convert-interop` for external documents with explicit bindings. "
+        "A conversion's diagnostics must be resolved before review. Unsupported fields "
+        "must never be silently dropped. What each external `kind:` becomes:\n\n"
+        "| Kind | Outcome | Nexus side |\n| --- | --- | --- |\n"
+        + "".join(
+            f"| `{kind}` | {outcome} | {reason} |\n"
+            for kind, (outcome, reason) in KIND_COVERAGE.items()
+        )
     )
     overview = (
         "# Studio operation\n\n"
@@ -154,8 +388,15 @@ def skill_bundle():
             "Use when asked to operate Nexus Studio, find server workspace files, or explain "
             "providers, projects and saved runs.",
             "Read [Studio operation](references/studio.md) for storage, provider and recovery "
-            "behavior. Read [commands](references/commands.md) for exact installed CLI flags. "
-            "For configuration changes, use the nexus-studio-config skill.\n",
+            "behavior. Read [commands](references/commands.md) for exact installed CLI flags.\n\n"
+            "For a narrower task, use the matching skill:\n\n"
+            "- nexus-studio-config: configuration releases, the rules for each resource kind, "
+            "and converting external configuration.\n"
+            "- nexus-author: agents, workflows and decisions.\n"
+            "- nexus-tools-connectors: tools, tool packages, connectors and approvals.\n"
+            "- nexus-evaluate: datasets, evaluators, experiments and the report gate.\n"
+            "- nexus-operate: hosting, team mode, backups, restore and updates.\n"
+            "- nexus-troubleshoot: failed or stuck runs, traces and common errors.\n",
             {"references/studio.md": overview, "references/commands.md": commands},
         ),
         "nexus-studio-config": (
@@ -170,7 +411,42 @@ def skill_bundle():
                 "references/configuration.md": configuration,
                 "references/configuration.json": _json(configuration_example()),
                 "references/commands.md": commands,
+                **kind_pages(),
             },
+        ),
+        "nexus-author": (
+            "Use when asked to design or change Nexus Studio agents, structured workflows, "
+            "decision steps or legacy workflow YAML.",
+            AUTHOR.format(
+                nodes=", ".join(f"`{name}`" for name in node_kinds()),
+                providers=", ".join(f"`{item[0]}`" for item in _PROVIDERS),
+                limits=_json(workflow_limits()),
+            ),
+            {},
+        ),
+        "nexus-tools-connectors": (
+            "Use when asked to give Nexus Studio agents tools, build a tool package, or set up "
+            "OpenAPI, SQL, MCP and other connectors and their approvals.",
+            TOOLS.format(types=", ".join(f"`{name}`" for name in sorted(NATIVE))),
+            {},
+        ),
+        "nexus-evaluate": (
+            "Use when asked to test Nexus Studio agents or workflows with datasets, "
+            "evaluators and experiments, or to gate a change on an evaluation report.",
+            EVALUATE,
+            {},
+        ),
+        "nexus-operate": (
+            "Use when asked to host, share, back up, restore or upgrade a Nexus Studio "
+            "workspace, or to manage its roles and spending limits.",
+            OPERATE,
+            {},
+        ),
+        "nexus-troubleshoot": (
+            "Use when a Nexus Studio run failed, stalled or did something unexpected, or a "
+            "save was rejected, and the cause needs finding.",
+            TROUBLESHOOT,
+            {},
         ),
     }
     packages = {}

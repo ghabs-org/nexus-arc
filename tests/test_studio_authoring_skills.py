@@ -31,8 +31,9 @@ def test_bundle_is_deterministic_and_uses_installed_commands(monkeypatch):
         metadata = yaml.safe_load(header)
         assert metadata["name"] == name
         assert len(metadata["description"]) > 30
-        assert "convert-interop" in files["references/commands.md"]
-        assert "nexus ai-assistance skill check" in files["references/commands.md"]
+        if name in {"nexus-studio", "nexus-studio-config"}:
+            assert "convert-interop" in files["references/commands.md"]
+            assert "nexus ai-assistance skill check" in files["references/commands.md"]
         assert "must-never-enter-the-bundle" not in json.dumps(files)
         assert json.loads(files[MARKER])["format"] == "nexus-authoring-skills/v1"
 
@@ -236,3 +237,64 @@ def test_real_cli_export_check_refusal_and_forced_refresh(tmp_path):
     assert run("export", "--to", str(tmp_path / "bundle"), "--force").returncode == 0
     assert run("install", "--target", "claude").returncode == 0
     assert (tmp_path / ".claude/skills/nexus-studio/SKILL.md").is_file()
+
+
+def _commands(parser):
+    """Installed command paths, plus `config` operations, from the real parser."""
+    import argparse
+
+    paths = set()
+
+    def visit(current, path):
+        paths.add(path)
+        for action in current._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                for name, child in action.choices.items():
+                    visit(child, path + (name,))
+            elif not action.option_strings and action.choices:
+                paths.update(path + (choice,) for choice in action.choices)
+
+    visit(parser, ())
+    return paths
+
+
+def test_skills_name_only_installed_commands_kinds_and_skills():
+    import re
+
+    from nexus.core.studio_catalog import KINDS
+
+    bundle = skill_bundle()
+    commands = _commands(build_parser())
+    kinds = {
+        path.removeprefix("references/kinds/").removesuffix(".md")
+        for path in bundle["nexus-studio-config"]
+        if path.startswith("references/kinds/")
+    }
+    assert kinds == set(KINDS) | {"agents", "workflows"}
+    for name, files in bundle.items():
+        for path, text in files.items():
+            if path in {"references/commands.md", MARKER}:
+                continue
+            for words in re.findall(r"\bnexus((?: [a-z][a-z0-9-]*)+)", text):
+                words = tuple(words.split())
+                # The longest known prefix is the command; the rest are its arguments,
+                # which is only possible when that command takes no subcommand.
+                known = max(n for n in range(len(words) + 1) if words[:n] in commands)
+                parent = words[:known]
+                has_children = any(len(c) == known + 1 and c[:known] == parent for c in commands)
+                assert known and (known == len(words) or not has_children), (name, path, words)
+            for kind in re.findall(r"references/kinds/([a-z]+)\.md", text):
+                assert kind in kinds, (name, path, kind)
+            for skill in re.findall(r"\b(nexus-[a-z-]+) skill", text):
+                assert skill in SKILLS, (name, path, skill)
+            for link in re.findall(r"\]\((references/[^)]+)\)", text):
+                assert link in files, (name, path, link)
+
+
+def test_kind_pages_come_from_the_validators():
+    pages = skill_bundle()["nexus-studio-config"]
+    assert "- Choose between 1 and 100 registered tools" in pages["references/kinds/toolsets.md"]
+    assert "`tools`" in pages["references/kinds/toolsets.md"]
+    assert "`approval`" in pages["references/kinds/workflows.md"]
+    assert "Unsupported structured workflow node kind" in pages["references/kinds/workflows.md"]
+    assert "| `linkAgent` | convert |" in pages["references/configuration.md"]

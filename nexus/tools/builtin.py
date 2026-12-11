@@ -29,7 +29,13 @@ except ImportError:
 def http_fetch(url: str, timeout: int = 30, max_chars: int = 20000) -> str:
     if not _REQUESTS_AVAILABLE:
         raise ImportError("requests is required for http:fetch. Install it with: pip install requests")
-    response = _requests_module.get(str(url), timeout=int(timeout))
+    from nexus.core.studio_remote import public_egress
+
+    # Agents choose this URL: refuse private and local addresses at connect time,
+    # including after a redirect, and ignore proxy settings from the environment.
+    with public_egress(), _requests_module.Session() as session:
+        session.trust_env = False
+        response = session.get(str(url), timeout=int(timeout))
     response.raise_for_status()
     text = response.text or ""
     if len(text) > max_chars:
