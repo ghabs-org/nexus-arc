@@ -586,6 +586,8 @@ class StudioWorkbench:
                 }
         if area == "spendlimits":
             return self.studio.spend_limits.status(actor)
+        if area == "apitokens":
+            return self.studio.api_tokens.list(actor)
         if area == "usage":
             days = int((query.get("days") or ["30"])[0] or 30)
             self.owner(actor)
@@ -745,6 +747,10 @@ class StudioWorkbench:
             return 200, self.studio.spend_limits.save(payload, actor)
         if parts == ["spendlimits", "override"]:
             return 200, self.studio.spend_limits.override(payload, actor)
+        if parts == ["apitokens", "create"]:
+            return 201, self.studio.api_tokens.create(payload, actor)
+        if len(parts) == 3 and parts[0] == "apitokens" and parts[2] == "revoke":
+            return 200, self.studio.api_tokens.revoke(parts[1], actor)
         if parts == ["controls", "save"]:
             return 200, self.save_controls(payload, actor)
         if parts == ["controls", "preview"]:

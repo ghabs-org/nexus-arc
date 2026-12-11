@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 
 from nexus.core.studio_team import ROLES
 
-GUIDE_VERSION = 2
+GUIDE_VERSION = 3
 
 GUIDE_STEPS = (
     {
@@ -237,6 +237,46 @@ GUIDE_STEPS = (
             ),
         },
     },
+    {   'id': 'linked-agents',
+        'version': 3,
+        'title': 'Linked external agents',
+        'view': 'library',
+        'hash': 'externalagents',
+        'target': '#integrations-panel',
+        'fallback_target': '#view-library',
+        'min_role': 'owner',
+        'summary': 'Connect agents that run outside Studio. A linked agent connects in over the '
+                   'agent link with its SDK; an A2A agent is called over A2A. You can chat with '
+                   'both, use them as agent nodes in version-2 workflows, and see their model '
+                   'calls and tool steps in the run trace.',
+        'branch_title': 'Approvals, peers and traces',
+        'branch_body': "A linked agent's approval and input requests wait in the Approval inbox. "
+                       'You can let it call chosen workspace agents as peers. Agents that emit '
+                       'OpenTelemetry GenAI spans can send them to Studio, so their steps show in '
+                       'Activity and count toward spending limits.',
+        'practice': {   'label': 'Preview a linked agent',
+                        'preview': "Sample (local preview only): 'Claims triage' linked over the "
+                                   'agent link → a task with two tool steps, one approval request '
+                                   'in the inbox, and token totals on the run.'}},
+    {   'id': 'tool-packages',
+        'version': 3,
+        'title': 'Tool packages',
+        'view': 'library',
+        'hash': 'connectors',
+        'target': '#integrations-panel',
+        'fallback_target': '#view-library',
+        'min_role': 'owner',
+        'summary': 'Add a tool package as a connection. Studio discovers its tools in a sandbox '
+                   'with no network, records a review of the package, and runs every call in the '
+                   'same sandbox, publishing outputs as artifacts.',
+        'branch_title': 'Read-only and write tools',
+        'branch_body': 'Only tools the package declares read-only run without approval. Any other '
+                       'tool counts as a write action and needs an approved workflow step or your '
+                       "confirmation. If the package's files change, it must be reviewed again.",
+        'practice': {   'label': 'Preview a tool package',
+                        'preview': 'Sample (local preview only): an SLA clock package → one '
+                                   'read-only tool discovered → computes a due time with no '
+                                   'network access.'}},
     {
         "id": "tools",
         "version": 1,
@@ -288,6 +328,64 @@ GUIDE_STEPS = (
             ),
         },
     },
+    {   'id': 'spend-limits',
+        'version': 3,
+        'title': 'Spending limits',
+        'view': 'workbench',
+        'hash': 'workbench/controls',
+        'target': '#wb-spend-form',
+        'fallback_target': '#view-workbench',
+        'min_role': 'operator',
+        'summary': 'Set a monthly spending limit for the workspace and, in shared Studio, a '
+                   'default limit per account. Studio warns at the percentage you choose. A '
+                   'reached limit stops new model calls and linked-agent tasks until the month '
+                   'ends (UTC); calls already running finish.',
+        'branch_title': 'Unknown cost and overrides',
+        'branch_body': "Costs come from the model router's tariffs. Calls with no tariff or no "
+                       'token counts are shown as unknown cost, never as zero. An owner can lift '
+                       'the limits for the rest of the month.',
+        'practice': {   'label': 'Preview a spending limit',
+                        'preview': 'Sample (local preview only): workspace limit $50, warning at '
+                                   '80% → a spending item appears in the inbox at $40, and new '
+                                   'model calls stop at $50.'}},
+    {   'id': 'api-tokens',
+        'version': 3,
+        'title': 'API tokens',
+        'view': 'workbench',
+        'hash': 'workbench/controls',
+        'target': '#wb-tokens',
+        'fallback_target': '#wb-spend-form',
+        'min_role': 'owner',
+        'summary': "In shared Studio, create API tokens so scripts and agents can call Studio's "
+                   'API without a browser sign-in. A token acts for you, with the role you choose '
+                   'but never more than yours.',
+        'branch_title': 'Expiry and revocation',
+        'branch_body': 'Tokens expire after 1 to 365 days and can be revoked at any time; they '
+                       'also stop working if you lose access. Studio stores only a hash and shows '
+                       'the token once. Runs started with a token record which token started them.',
+        'practice': {   'label': 'Preview an API token',
+                        'preview': "Sample (local preview only): 'Ops agent', operator role, 90 "
+                                   'days → a script sends Authorization: Bearer nxs_… and reads '
+                                   'the runtime status.'}},
+    {   'id': 'run-traces',
+        'version': 3,
+        'title': 'Run traces and export',
+        'view': 'workspace',
+        'target': '#workspace-runtime',
+        'fallback_target': '#view-workspace',
+        'min_role': 'operator',
+        'summary': 'Every run records its steps, model calls and tool calls. Export a run as '
+                   'OpenTelemetry, scrape Prometheus metrics (including estimated and unknown '
+                   "cost), or set NEXUS_OTLP_TRACES_ENDPOINT to send each finished run's trace to "
+                   'your collector.',
+        'branch_title': 'When an export fails',
+        'branch_body': 'Exports run in the background and never change a run. The runtime status '
+                       'reports the last trace-export failure.',
+        'practice': {   'label': 'Preview trace export',
+                        'preview': 'Sample (local preview only): '
+                                   'NEXUS_OTLP_TRACES_ENDPOINT=http://localhost:4318/v1/traces → '
+                                   'each finished run appears in your tracing tool with its model '
+                                   'and tool spans.'}},
     {
         "id": "workspace-runtime",
         "version": 1,
@@ -338,6 +436,25 @@ GUIDE_STEPS = (
             ),
         },
     },
+    {   'id': 'rerun-step',
+        'version': 3,
+        'title': 'Re-run a step',
+        'view': 'activity',
+        'target': '#view-activity',
+        'fallback_target': '#view-activity',
+        'min_role': 'operator',
+        'summary': 'Open a finished workflow run in Activity and choose Re-run a step. Studio '
+                   'starts a new run: the step you pick runs again, with any extra input you add, '
+                   'and other steps reuse the saved outputs.',
+        'branch_title': 'Later steps and external actions',
+        'branch_body': 'Choose whether the later steps (in a graph, the steps that depend on it) '
+                       'run again or keep their saved outputs. The source run never changes. If '
+                       'the run recorded external actions, you confirm that repeating them is '
+                       'safe.',
+        'practice': {   'label': 'Preview a step re-run',
+                        'preview': 'Sample (local preview only): Gather → Draft → Review; re-run '
+                                   "Draft with 'Use the calculation tool' → Draft and Review run "
+                                   'again, Gather reuses its output.'}},
     {
         "id": "studio-assistant",
         "version": 2,
@@ -363,6 +480,25 @@ GUIDE_STEPS = (
             ),
         },
     },
+    {   'id': 'coding-agent-skills',
+        'version': 3,
+        'title': 'Skills for coding agents',
+        'view': 'assistant',
+        'target': '#view-assistant',
+        'fallback_target': '#studio-help-form',
+        'min_role': 'viewer',
+        'summary': 'Let coding agents such as Claude Code or Codex write Studio resources '
+                   'correctly. Run nexus ai-assistance skill install in a project to add the seven '
+                   'Nexus authoring skills.',
+        'branch_title': 'What the skills cover',
+        'branch_body': 'They cover the configuration format, agents and workflows, tools and '
+                       'connectors, evaluations, operations and troubleshooting. The rules for '
+                       "each kind are generated from Studio's own validators. Installing works "
+                       'offline and needs no running Studio.',
+        'practice': {   'label': 'Preview skill install',
+                        'preview': 'Sample (local preview only): nexus ai-assistance skill install '
+                                   '--target claude → writes .claude/skills/ with nexus-studio as '
+                                   'the entry skill.'}},
     {
         "id": "help-reopen",
         "version": 1,

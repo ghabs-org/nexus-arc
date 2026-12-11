@@ -245,6 +245,9 @@ class StudioService:
         from nexus.core.studio_spend_limits import StudioSpendLimits
 
         self.spend_limits = StudioSpendLimits(self)
+        from nexus.core.studio_api_tokens import StudioApiTokens
+
+        self.api_tokens = StudioApiTokens(self)
         from nexus.core.studio_messaging import StudioMessaging
 
         self.messaging = StudioMessaging(self)
@@ -1084,6 +1087,7 @@ class StudioService:
             "id": run_id,
             "kind": kind,
             "requester_nexus_id": payload.get("requester_nexus_id"),
+            **({"api_token_id": payload["_api_token"]} if payload.get("_api_token") else {}),
             "status": "queued",
             "provider": {
                 "tool": "local-tool",

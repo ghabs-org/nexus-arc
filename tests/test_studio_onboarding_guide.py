@@ -35,10 +35,10 @@ def test_guide_state_lifecycle_and_privacy_guardrails(tmp_path):
     studio = StudioService(tmp_path, provider_factory=lambda _: UnexpectedProvider())
     try:
         initial = studio.workbench.get(["guide"], None)
-        assert initial["version"] == GUIDE_VERSION == 2
+        assert initial["version"] == GUIDE_VERSION == 3
         assert initial["status"] == "new"
         assert initial["seen_version"] == 0
-        assert len(initial["steps"]) == 15
+        assert len(initial["steps"]) == 22
         assert [step["id"] for step in initial["steps"]] == [s["id"] for s in GUIDE_STEPS]
         assert "no saved agents or workflows yet" in initial["steps"][0]["capability_note"]
 
@@ -107,7 +107,17 @@ def test_guide_version_upgrade_never_resets_dismissal_or_completion(tmp_path):
         upgraded = studio.workbench.get(["guide"], None)
         assert upgraded["status"] == "dismissed"
         assert upgraded["upgrade_available"] is True
-        assert upgraded["new_steps"] == ["workspace-files", "studio-assistant"]
+        assert upgraded["new_steps"] == [
+            "workspace-files",
+            "linked-agents",
+            "tool-packages",
+            "spend-limits",
+            "api-tokens",
+            "run-traces",
+            "rerun-step",
+            "studio-assistant",
+            "coding-agent-skills",
+        ]
 
         _, acknowledged = studio.workbench.post(
             ["guide"], {"action": "acknowledge_upgrade"}, None
@@ -219,4 +229,4 @@ def test_nexus_bot_example_consumes_interactive_guide_configuration(tmp_path):
         check=True,
         timeout=15,
     )
-    assert "Interactive guide: v2 (in_progress, 15 steps)" in result.stdout
+    assert "Interactive guide: v3 (in_progress, 22 steps)" in result.stdout

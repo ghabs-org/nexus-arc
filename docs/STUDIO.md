@@ -250,6 +250,22 @@ owner role checks and per-session CSRF. Private execution/history/artifacts stay
 owner-scoped, with explicit owner inspection privileges. Revocation is rechecked
 at execution, callbacks and credential resolution.
 
+**API tokens.** For scripts and agents that call the API without a browser,
+an owner creates a token in Workspace tools → Controls. Send it as
+`Authorization: Bearer nxs_…`. No cookie and no CSRF header are needed, because a
+browser never sends the token on its own.
+- A token acts for the owner who created it, with the role chosen at creation.
+  It never has more than that owner's current role.
+- It stops working when it expires (1 to 365 days), is revoked, or its owner loses
+  their role or Nexus project access.
+- Tokens cannot list, create or revoke tokens.
+- Studio stores only the secret's SHA-256 and shows the token once.
+- Runs a token starts record `api_token_id`.
+
+Roles stay the four fixed ones, bound to Nexus IDs in the team configuration.
+There are no per-resource grants, custom roles or identity-provider claim mapping:
+Nexus project access is the identity gate.
+
 Optional private `--runtime-config` configures SQL state, worker count, legacy
 memory mappings, model routing and Loki. PostgreSQL and SQLite share the state
 contract: project transactions, durable JSON jobs, exclusive worker claims,

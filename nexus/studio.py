@@ -132,6 +132,18 @@ def make_studio_handler(
                 f"localhost:{self.server.server_port}",
             }
 
+        def team_principal(self):
+            """A Nexus session, or a `Bearer nxs_…` API token acting for its creator."""
+            if not service.team:
+                return None
+            return service.api_tokens.principal(
+                self.headers.get("Authorization")
+            ) or service.team.principal(self.headers)
+
+        def bearer_request(self):
+            # Tokens are not sent by browsers on their own, so no cross-site token is needed.
+            return bool(self.actor and self.actor.get("token_id"))
+
         def desktop_session(self):
             return launch is None or launch.session_ok(self.headers.get("Cookie"))
 
@@ -317,7 +329,7 @@ def make_studio_handler(
                 from nexus.core.studio_agent_link import upgrade
 
                 return upgrade(self, service.external.link)
-            self.actor = service.team.principal(self.headers) if service.team else None
+            self.actor = self.team_principal()
             if route.startswith("/api/a2a/"):
                 if route.strip("/").split("/")[3:4] == ["rest"]:
                     return self.handle_a2a_rest(route)
@@ -655,9 +667,9 @@ def make_studio_handler(
             if len(parts) == 3 and parts[0] == "api" and parts[1] in {"agents", "workflows"}:
                 if not self.desktop_session():
                     return self.send_payload(401, _DESKTOP_SESSION_REQUIRED)
-                self.actor = service.team.principal(self.headers) if service.team else None
+                self.actor = self.team_principal()
                 try:
-                    authorized = secrets.compare_digest(
+                    authorized = self.bearer_request() or secrets.compare_digest(
                         self.headers.get("X-Nexus-Studio-Token", ""),
                         service.team.csrf(token, self.actor)
                         if service.team and self.actor
@@ -718,7 +730,7 @@ def make_studio_handler(
         def do_POST(self):
             if not self.trusted_host():
                 return self.send_payload(403, {"error": "Unrecognized host"})
-            self.actor = service.team.principal(self.headers) if service.team else None
+            self.actor = self.team_principal()
             route = urlparse(self.path).path
             parts = route.strip("/").split("/")
             if route.startswith("/api/a2a/"):
@@ -848,7 +860,7 @@ def make_studio_handler(
             if not self.desktop_session():
                 return self.send_payload(401, _DESKTOP_SESSION_REQUIRED)
             try:
-                authorized = secrets.compare_digest(
+                authorized = self.bearer_request() or secrets.compare_digest(
                     self.headers.get("X-Nexus-Studio-Token", ""),
                     service.team.csrf(token, self.actor)
                     if service.team and self.actor
@@ -895,9 +907,12 @@ def make_studio_handler(
                     payload.pop("requester_nexus_id", None)
                     payload.pop("_role", None)
                     payload.pop("owner_id", None)
+                    payload.pop("_api_token", None)
                     service.team.authorize(self.actor, route, payload)
                     payload["requester_nexus_id"] = self.actor["nexus_id"]
                     payload["_role"] = self.actor["role"]
+                    if self.actor.get("token_id"):
+                        payload["_api_token"] = self.actor["token_id"]
                     if len(parts) == 4 and parts[1] == "builds":
                         self.private_record(service.builder.get(parts[2]))
                     if len(parts) == 4 and parts[1] == "runs":
