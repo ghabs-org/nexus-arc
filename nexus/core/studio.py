@@ -492,13 +492,21 @@ class StudioService:
                 doc = yaml.safe_load(path.read_text(encoding="utf-8"))
                 if not isinstance(doc, dict):
                     raise ValueError("Definition must be a mapping")
-                records.append(
-                    {
-                        "id": path.stem,
-                        "document": doc,
-                        "revision": hashlib.sha256(path.read_bytes()).hexdigest(),
-                    }
-                )
+                record = {
+                    "id": path.stem,
+                    "document": doc,
+                    "revision": hashlib.sha256(path.read_bytes()).hexdigest(),
+                }
+                lifecycle = getattr(self, "resource_lifecycle", None)
+                if lifecycle is not None and not getattr(
+                    self, "_lifecycle_status_depth", 0
+                ):
+                    # Surface reviewed-activation state so list/UI consumers
+                    # can tell a Current version from a runnable resource.
+                    record["lifecycle"] = lifecycle.launch_status(
+                        f"{kind}:{path.stem}"
+                    )
+                records.append(record)
             except (ValueError, OSError, yaml.YAMLError) as exc:
                 records.append({"id": path.stem, "error": str(exc)})
         return records
