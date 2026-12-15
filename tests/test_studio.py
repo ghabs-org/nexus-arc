@@ -313,6 +313,9 @@ def test_every_provider_lists_default_model_suggestions(studio):
     assert {"claude-opus-5-5", "claude-sonnet-5-5"} <= set(claude_code)
     assert providers["claude"]["models"] == providers["claude-code"]["models"]
     assert providers["codex"]["models"][0] == {"id": "gpt-6.1-sol", "name": "GPT-6.1-Sol"}
+    for key in ("codex", "openai"):
+        suggestions = {m["id"] for m in providers[key]["models"]}
+        assert {"gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"} <= suggestions
     for provider in providers.values():
         ids = [m["id"] for m in provider["models"]]
         assert len(ids) == len(set(ids)) and all(m["name"] for m in provider["models"])
