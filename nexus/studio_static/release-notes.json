@@ -13,13 +13,21 @@
         "Automatic model selection for Quick Build, plus richer usage and cost reporting.",
         "Bundled release history available to Studio assistant and local help, with a release-notes requirement for future builds.",
         "Fallback notices say a provider answered only after the run completes.",
-        "Studio's model-router deadline is configurable from 1 to 120 seconds, with a 20-second default to accommodate classifier work before falling back."
+        "Studio's model-router deadline is configurable from 1 to 120 seconds, with a 20-second default to accommodate classifier work before falling back.",
+        "Workflow cards and the workflows API now surface reviewed lifecycle activation state: inactive or changed-since-activation workflows are badged and cannot be run or scheduled until their saved build is reviewed and activated in Quick Build. Restoring a saved version warns when lifecycle activation is still required, and launch errors name the blocking resource."
       ],
       "limitations": [
         "These changes are not evidence that an existing desktop build or hosted Studio includes them.",
         "The related disabled-provider routing fix belongs to the separate Nexus Router repository and requires its own deployment."
       ],
-      "evidence": ["git:643a726", "git:dfce427", "git:797dd81", "nexus/core/studio_release_notes.py", "nexus/studio_static/conversation-content.js", "nexus/core/studio_runtime.py"]
+      "evidence": [
+        "git:643a726",
+        "git:dfce427",
+        "git:797dd81",
+        "nexus/core/studio_release_notes.py",
+        "nexus/studio_static/conversation-content.js",
+        "nexus/core/studio_runtime.py"
+      ]
     },
     {
       "version": "1.0.6",
@@ -36,7 +44,12 @@
         "Later routing improvements remain under Unreleased; the version number alone does not prove they were packaged.",
         "Release files remain local; no public updater feed was published."
       ],
-      "evidence": ["git:ddc9c81", "git:43a26b7", "git:53d4db7", "releases/1.0.6/release.json (local artifact record)"]
+      "evidence": [
+        "git:ddc9c81",
+        "git:43a26b7",
+        "git:53d4db7",
+        "releases/1.0.6/release.json (local artifact record)"
+      ]
     },
     {
       "version": "1.0.5",
@@ -49,8 +62,14 @@
         "Antigravity model listing can confirm signed-in status without making a generation request.",
         "The Apple Silicon package includes the full SDK profile and signature-verified update support."
       ],
-      "limitations": ["Signed and notarized local DMG; public update feed is unpublished.", "Provider CLIs, accounts, Docker and voice model weights are separate prerequisites."],
-      "evidence": ["docs/STUDIO-DESKTOP-1.0.5-CHECKPOINT.json", "releases/1.0.5/Testing.md (local artifact record)"]
+      "limitations": [
+        "Signed and notarized local DMG; public update feed is unpublished.",
+        "Provider CLIs, accounts, Docker and voice model weights are separate prerequisites."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-1.0.5-CHECKPOINT.json",
+        "releases/1.0.5/Testing.md (local artifact record)"
+      ]
     },
     {
       "version": "1.0.4",
@@ -61,8 +80,14 @@
         "The installed Mac application adds provider Sign in and Reconnect actions and verified Codex and Claude Code status badges.",
         "Local update installation preserves the existing workspace and retains a verified backup of the previous application."
       ],
-      "limitations": ["This was a signed and notarized local application installation. No new DMG was produced.", "Later Antigravity status and conversation loader fixes are recorded under 1.0.5."],
-      "evidence": ["docs/STUDIO-DESKTOP-1.0.4-LOCAL-INSTALL.json", "docs/STUDIO-DESKTOP-ACCOUNTS.md"]
+      "limitations": [
+        "This was a signed and notarized local application installation. No new DMG was produced.",
+        "Later Antigravity status and conversation loader fixes are recorded under 1.0.5."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-1.0.4-LOCAL-INSTALL.json",
+        "docs/STUDIO-DESKTOP-ACCOUNTS.md"
+      ]
     },
     {
       "version": "1.0.3",
@@ -73,8 +98,15 @@
         "Native Account menu starts browser-based Nexus sign-in with a PKCE-protected return to the Mac and Keychain session storage.",
         "Account controls include device sign-out, cancellation of pending sign-in, and guided setup for installed Codex, Claude Code and Antigravity CLIs."
       ],
-      "limitations": ["Nexus sign-in requires compatible desktop authentication endpoints and a registered identity-provider callback on the chosen server.", "Local Studio remains usable without Nexus account sign-in. Nexus identity and provider subscription sign-in are separate.", "Signed and notarized local DMG; not a public updater release."],
-      "evidence": ["docs/STUDIO-DESKTOP-1.0.3-CHECKPOINT.json", "releases/1.0.3/Testing.md (local artifact record)"]
+      "limitations": [
+        "Nexus sign-in requires compatible desktop authentication endpoints and a registered identity-provider callback on the chosen server.",
+        "Local Studio remains usable without Nexus account sign-in. Nexus identity and provider subscription sign-in are separate.",
+        "Signed and notarized local DMG; not a public updater release."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-1.0.3-CHECKPOINT.json",
+        "releases/1.0.3/Testing.md (local artifact record)"
+      ]
     },
     {
       "version": "1.0.2",
@@ -86,8 +118,14 @@
         "Signature- and version-verified native updates preserve a stopped workspace and the previous app before installation.",
         "Full SDK packaging includes standalone PDF and MCP runtime checks, MCP cleanup fixes and evaluation report export."
       ],
-      "limitations": ["The public updater feed was not published. Earlier ad-hoc builds require manual replacement.", "Other physical devices and installed Windows/Linux acceptance were separate checks."],
-      "evidence": ["docs/STUDIO-DESKTOP-SIGNED-RELEASE-CHECKPOINT.json", "git:0313f7f"]
+      "limitations": [
+        "The public updater feed was not published. Earlier ad-hoc builds require manual replacement.",
+        "Other physical devices and installed Windows/Linux acceptance were separate checks."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-SIGNED-RELEASE-CHECKPOINT.json",
+        "git:0313f7f"
+      ]
     },
     {
       "version": "1.0.1",
@@ -95,8 +133,12 @@
       "status": "unverified",
       "title": "No independent release established",
       "changes": [],
-      "limitations": ["The archived update drill used 1.0.1 as synthetic previous-version metadata. It does not establish a separate shipped release or its features."],
-      "evidence": ["docs/STUDIO-DESKTOP-SIGNED-RELEASE-CHECKPOINT.json"]
+      "limitations": [
+        "The archived update drill used 1.0.1 as synthetic previous-version metadata. It does not establish a separate shipped release or its features."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-SIGNED-RELEASE-CHECKPOINT.json"
+      ]
     },
     {
       "version": "1.0.0",
@@ -107,8 +149,15 @@
         "A native desktop shell runs the Studio UI and a bundled local Python backend.",
         "Core and connected Apple Silicon packages were checked for standalone startup, workspace locking, backend shutdown and child-process cleanup."
       ],
-      "limitations": ["The date is the beta verification checkpoint, not an established public release date. Source configuration recorded version 1.0.0.", "These beta packages used ad-hoc signing; Developer ID signing and notarization were added later."],
-      "evidence": ["docs/STUDIO-DESKTOP-MACOS-RELEASE-CHECKPOINT.json", "git:2fe10b0", "git:4ce0ee3"]
+      "limitations": [
+        "The date is the beta verification checkpoint, not an established public release date. Source configuration recorded version 1.0.0.",
+        "These beta packages used ad-hoc signing; Developer ID signing and notarization were added later."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-MACOS-RELEASE-CHECKPOINT.json",
+        "git:2fe10b0",
+        "git:4ce0ee3"
+      ]
     }
   ]
 }
