@@ -529,6 +529,7 @@ def test_shared_agy_runs_with_its_own_home_and_stream_json_input(tmp_path):
         "stream-json",
     ]
     assert "--sandbox" in worker and "--disable-slash-commands" in worker
+    assert "--dangerously-skip-permissions" in worker
     assert worker[worker.index("--model") + 1] == "gemini-3-pro"
     assert worker[worker.index("--effort") + 1] == "high"
     assert worker.count("--model") == 1 and worker.count("--effort") == 1

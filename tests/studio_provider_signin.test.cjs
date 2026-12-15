@@ -52,3 +52,14 @@ test('chat does not repeat identical output and error text',()=>{
   assert.equal(status.hidden,false);
   assert.equal(status.textContent,'Separate failure');
 });
+
+test('team mode failed CLI authentication offers Nexus subscription reconnect link',()=>{
+  const context=renderer();
+  context.state.mode='team';
+  context.teamProviderSignin=p=>`<a class="button-link provider-signin" href="/auth/subscription?provider=claude&next=%2F%23providers">${p.configured?'Reconnect':'Sign in'}</a>`;
+  context.state.providers=[{id:'claude-code',name:'Claude Code',kind:'cli',configured:true}];
+  const html=context.providerSigninHelp({status:'failed',provider:'claude-code',error:'Not logged in · Please run /login'});
+  assert.match(html,/href="\/auth\/subscription\?provider=claude&next=%2F%23providers"/);
+  assert.match(html,/>Reconnect<\/a>/);
+  assert.doesNotMatch(html,/__nexus_desktop__|provider’s terminal/);
+});

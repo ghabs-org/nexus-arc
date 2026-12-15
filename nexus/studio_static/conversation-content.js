@@ -21,10 +21,15 @@ function renderStructuredContent(node,parts=[]){
   node.append(section);
 }
 function providerSigninHelp(run){
-  if(run.status!=="failed"||typeof state==="undefined"||state.mode==="team")return "";
+  if(run.status!=="failed"||typeof state==="undefined")return "";
   if(!/not logged in|not authenticated|please run \/login/i.test(String(run.error||"")))return "";
   const provider=(state.providers||[]).find(item=>item.id===run.provider);
   if(!provider||provider.kind!=="cli")return "";
+  if(state.mode==="team"){
+    const signin=typeof teamProviderSignin==="function"?teamProviderSignin(provider):"";
+    if(!signin)return "";
+    return `<p>${escapeHtml(provider.name)} needs its Nexus account connection refreshed. Reconnect it, then retry your message. Do not send /login as a Studio chat message.</p>${signin}`;
+  }
   const signin=typeof desktopProviderSignin==="function"?desktopProviderSignin(provider):"";
   return `<p>${escapeHtml(provider.name)} needs its own local sign-in. Complete it in the provider’s terminal and browser, then retry your message. Do not send /login as a Studio chat message.</p>${signin||'<a class="button-link" href="#providers">Open Providers & models</a>'}`;
 }

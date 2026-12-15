@@ -143,6 +143,9 @@ class StudioService:
             raise ValueError("SQL restore is incomplete; run stopped-workspace recover-sql first")
         self.provider_factory = provider_factory or AdapterRegistry().create_ai
         self._custom_provider_factory = provider_factory is not None
+        from nexus.core.studio_model_discovery import ModelDiscovery
+
+        self.model_discovery = ModelDiscovery(self)
         self.closing = False
         self.sql_state = None
         state_options = state_options or {}
@@ -478,7 +481,7 @@ class StudioService:
                     item["status"] = "Sign-in needed"
                 elif authentication["state"] == "unknown":
                     item["status"] = "Couldn’t verify sign-in"
-        return items
+        return self.model_discovery.apply(items)
 
     def definitions(self, kind: str) -> list[dict]:
         if kind not in {"agents", "workflows"}:
@@ -1372,6 +1375,14 @@ class StudioService:
                     if index + 1 < len(plan):
                         continue
                     raise
+                except Exception as exc:
+                    from nexus.core.studio_model_discovery import DENIED
+
+                    if candidate_model and DENIED.search(str(exc)):
+                        self.model_discovery.reject(
+                            payload.get("requester_nexus_id"), provider_name, candidate_model
+                        )
+                    raise
                 if attempts:
                     self._update_run(run_id, fallback_from=plan[0][0], attempts=attempts)
                 if decision and result.metadata is not None:
@@ -1408,7 +1419,7 @@ class StudioService:
         if not router:
             raise ValueError("Auto needs a model router in the Studio runtime configuration")
         identity = payload.get("requester_nexus_id")
-        inventory = self.team.providers(self.providers(), identity) if self.team else self.providers()
+        inventory = await asyncio.to_thread(self.model_discovery.inventory, identity, refresh=True)
         ready = [item["id"] for item in inventory if item.get("configured")]
         try:
             has_image = any(
@@ -1424,7 +1435,7 @@ class StudioService:
         except Exception:  # no profiles yet
             profiles = []
         fields = {
-            "available_models": studio_routing.caller_catalog(ready, profiles),
+            "available_models": studio_routing.caller_catalog(ready, profiles, inventory),
             "nexus_context": {
                 "nexus_project": self.root.name,
                 "nexus_workflow_id": payload.get("workflow_id") or run_id,
@@ -1455,7 +1466,7 @@ class StudioService:
                 key or run_id,
                 **fields,
             )
-            plan = studio_routing.candidates(decision, ready)
+            plan = studio_routing.candidates(decision, ready, inventory)
         except PermissionError:
             raise
         except Exception as exc:  # router down or no eligible model: still answer
@@ -1931,6 +1942,7 @@ class StudioService:
 
     def close(self) -> None:
         self.closing = True
+        self.model_discovery.stop.set()
         shutdown_deadline = time.monotonic() + 8
         for listener in list(self.a2a.grpc_servers.values()):
             listener.close()

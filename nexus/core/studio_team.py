@@ -276,7 +276,7 @@ class NexusTeamPolicy:
             provider not in keys
             and provider not in ACCOUNT_ONLY_PROVIDERS
             or not values.get(keys.get(provider, ""))
-            and account_name not in allowed_accounts
+            and (provider in {"claude", "openai"} or account_name not in allowed_accounts)
         ):
             raise TeamAccessError("Selected provider is not configured for this Nexus user")
         return dict(values)
@@ -288,6 +288,9 @@ class NexusTeamPolicy:
                 values = {}
         except Exception:
             values = {}
+        return self.configured_providers(records, values)
+
+    def configured_providers(self, records, values):
         accounts = set(values.get("NEXUS_ACCOUNT_AUTH_PROVIDERS", "").split(","))
         keys = {
             "codex": "OPENAI_API_KEY",
@@ -302,7 +305,9 @@ class NexusTeamPolicy:
             item = dict(original)
             name = item["id"]
             account = "claude" if name == "claude-code" else name
-            ready = bool(values.get(keys.get(name, "")) or account in accounts)
+            ready = bool(
+                values.get(keys.get(name, "")) or item["kind"] == "cli" and account in accounts
+            )
             if item["kind"] == "cli":
                 ready = (
                     ready
@@ -492,7 +497,15 @@ class ContainerCLIProvider:
     async def execute_agent_streaming(self, context, on_delta):
         return await self._run(context, on_delta)
 
-    async def _run(self, context, on_delta=None):
+    async def inspect_models(self, version=False):
+        """Use the same isolation, credentials and cleanup as generation."""
+        from types import SimpleNamespace
+        from nexus.core.studio_model_discovery import command
+
+        context = SimpleNamespace(metadata={}, model_override=None, effort=None, timeout=25)
+        return await self._run(context, probe=command(self.name, version))
+
+    async def _run(self, context, on_delta=None, *, probe=None):
         if not await self.check_availability():
             raise ValueError("Isolated worker is unavailable")
         if self.name not in WORKER_CLIS:
@@ -606,7 +619,9 @@ class ContainerCLIProvider:
                 *attachment_mount,
                 self.image,
             ]
-            if self.name == "codex":
+            if probe:
+                command += probe[0]
+            elif self.name == "codex":
                 command += [
                     "codex",
                     "exec",
@@ -661,7 +676,7 @@ class ContainerCLIProvider:
                     command += ["-c", f'model_reasoning_effort="{context.effort}"']
                 elif self.name == "claude-code":
                     command += ["--effort", context.effort]
-            if self.name == "codex":
+            if not probe and self.name == "codex":
                 command.append("-")
             process = None
             try:
@@ -673,7 +688,7 @@ class ContainerCLIProvider:
                     env=client_env,
                     limit=1 << 24,  # one stream event per line; the last repeats the reply
                 )
-                prompt_bytes = (
+                prompt_bytes = probe[1] if probe else (
                     agy_stream_input(context.prompt)
                     if self.name == "agy"
                     else context.prompt.encode()
@@ -687,6 +702,10 @@ class ContainerCLIProvider:
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(prompt_bytes), timeout=context.timeout
                 )
+                if probe:
+                    if process.returncode or len(stdout) > 4_000_000:
+                        raise ValueError("Worker catalog probe failed")
+                    return stdout.decode(errors="replace")
                 if self.name == "agy":
                     return parse_agy_stream_output(
                         stdout,
@@ -726,6 +745,8 @@ class ContainerCLIProvider:
                     provider_used=self.name,
                 )
             except TimeoutError:
+                if probe:
+                    raise
                 return AgentResult(
                     success=False,
                     output="",

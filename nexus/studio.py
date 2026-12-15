@@ -404,11 +404,9 @@ def make_studio_handler(
                                 "session_title": True,
                                 "model_router": service.workbench.router_client is not None,
                             },
-                            "providers": service.team.providers(
-                                service.providers(), self.actor["nexus_id"]
-                            )
-                            if service.team
-                            else service.providers(),
+                            "providers": service.model_discovery.inventory(
+                                self.actor["nexus_id"] if self.actor else None
+                            ),
                         },
                     )
                 if route.startswith("/api/studio/"):
@@ -949,6 +947,13 @@ def make_studio_handler(
                 if parts[:2] == ["api", "studio"]:
                     status, result = service.features.post(parts[2:], payload, self.actor)
                     return self.send_payload(status, result)
+                if route == "/api/providers/models":
+                    items = service.model_discovery.inventory(
+                        self.actor["nexus_id"] if self.actor else None,
+                        refresh=True,
+                        force=payload.get("force") is True,
+                    )
+                    return self.send_payload(200, {"items": items})
                 if route == "/api/providers/status":
                     return self.send_payload(200, {"items": service.provider_status()})
                 if parts[:2] == ["api", "workbench"]:
@@ -1110,6 +1115,7 @@ def serve_studio(
 
                 watch_parent_input(parent_input, server.shutdown)
             service.operations.start()
+            service.model_discovery.start()
             print(
                 f"Nexus Studio: {policy.public_url if policy else f'http://{host}:{server.server_port}'}"
             )

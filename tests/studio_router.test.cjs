@@ -134,7 +134,10 @@ test('run detail lists each routed step and providers show the router view', () 
   const html=ctx.runRouterStepsHtml({router_decisions:[{step:'draft',routed_model:'anthropic/claude-opus-5-5',provider:'claude-code',outcome:'success',explain:{task:'coding'}},{routed_model:'openai-codex/gpt-6.1-sol'}]});
   assert.match(html,/<strong>draft<\/strong>: anthropic\/claude-opus-5-5 via Claude Code · success · read as coding/);
   assert.match(html,/<li>openai-codex\/gpt-6.1-sol<\/li>/);
-  ctx.state.routerProviders={codex:{health_score:0.42,auth:'ok',quota:'low',cooldown_until:'2026-11-09T10:00:00Z'}};
+  ctx.state.routerProviders={codex:{health_score:0.42,auth:'ok',quota:'low',cooldown_until:'2026-11-09T10:00:00Z'},'claude-code':{enabled:false,health_score:0,auth:'ok',quota:'unknown'}};
   assert.match(ctx.routerViewText({id:'codex'}),/Router view · health 42% · signed in · quota low · cooling until 2026-11-09T10:00:00Z/);
+  const disabledText=ctx.routerViewText({id:'claude-code'});
+  assert.match(disabledText,/Router view · disabled in router · signed in/);
+  assert.doesNotMatch(disabledText,/health 0%/);
   assert.equal(ctx.routerViewText({id:'agy'}),'');
 });

@@ -728,6 +728,29 @@ function desktopProviderSignin(provider){
   const connected=provider.authentication?.state==="signed-in";
   return `<a class="button-link provider-signin" href="/__nexus_desktop__/provider-login/${nativeId}" aria-label="${connected?"Reconnect":"Sign in to"} ${escapeHtml(provider.name)} on this Mac">${connected?"Reconnect":"Sign in"}</a>`;
 }
+function teamProviderSignin(provider){
+  if(state.mode!=="team"||!provider||typeof provider.id!=="string")return "";
+  const subscription=({codex:"codex","claude-code":"claude",agy:"agy"})[provider.id];
+  if(typeof subscription==="string"){
+    const label=provider.configured?"Reconnect":"Sign in";
+    const href=`/auth/subscription?provider=${encodeURIComponent(subscription)}&next=%2F%23providers`;
+    return `<a class="button-link provider-signin" href="${href}" aria-label="${label} ${escapeHtml(provider.name)} on your Nexus account">${label}</a>`;
+  }
+  const setupAccount=({copilot:"copilot-h",opencode:"opencode-h"})[provider.id];
+  if(typeof setupAccount==="string"){
+    const label=provider.id==="opencode"?(provider.configured?"Update key":"Set up key"):(provider.configured?"Reconnect":"Connect");
+    const href=`/auth/setup?connection=${encodeURIComponent(provider.id)}&next=%2F%23providers#${setupAccount}`;
+    return `<a class="button-link provider-signin" href="${href}" aria-label="${label} for ${escapeHtml(provider.name)} on your Nexus account">${label}</a>`;
+  }
+  if(provider.kind==="api"&&(provider.id==="openai"||provider.id==="claude")){
+    const label=provider.configured?"Update key":"Set up key";
+    return `<a class="button-link provider-signin" href="/auth/setup#keys-h" aria-label="${label} for ${escapeHtml(provider.name)} on your Nexus account">${label}</a>`;
+  }
+  return "";
+}
+function providerSigninAction(provider){
+  return state.mode==="team"?teamProviderSignin(provider):desktopProviderSignin(provider);
+}
 function providerAuthenticationText(provider){
   const authentication=provider.authentication;
   if(!authentication)return "";
@@ -758,14 +781,49 @@ async function refreshProviderStatuses(force=false){
   });
   return providerStatusRefresh;
 }
+let modelRefresh=null;
+async function refreshProviderModels(force=false){
+  if(modelRefresh)return modelRefresh;
+  const button=$("refresh-models"),workspace=state.workspacePath,user=state.user?.nexus_id;
+  if(!button||state.user?.role==="viewer")return;
+  button.disabled=true;
+  button.textContent="Checking models…";
+  modelRefresh=api("/api/providers/models",{force}).then(({items})=>{
+    if(workspace!==state.workspacePath||user!==state.user?.nexus_id)return;
+    const existing=new Map(state.providers.map(p=>[p.id,p]));
+    state.providers=items.map(p=>{
+      const current=existing.get(p.id);
+      if(!current?.authentication||state.mode==="team")return p;
+      return {...current,models:p.models,catalog:p.catalog};
+    });
+    renderProviders();
+    if(force){
+      const failed=items.filter(p=>p.catalog?.failed).map(p=>p.name);
+      notify(failed.length?"Couldn’t refresh "+failed.join(", ")+". Previous suggestions kept.":"Model lists refreshed.");
+    }
+  }).catch(()=>{if(force)notify("Couldn’t refresh models. Previous suggestions kept.");})
+    .finally(()=>{modelRefresh=null;button.disabled=false;button.textContent="Refresh models";});
+  return modelRefresh;
+}
+function providerCatalogText(provider){
+  const c=provider.catalog;
+  if(!c)return "";
+  const parts=[c.updated?"Models checked "+new Date(c.updated*1000).toLocaleString():"Built-in suggestions"];
+  if(c.failed)parts.push("Refresh failed");
+  if(c.excluded?.length)parts.push(c.excluded.length+" temporarily excluded after access errors");
+  if(c.version)parts.push("CLI "+c.version);
+  if(c.outdated)parts.push("Update available "+c.latest);
+  return `<p class="provider-auth-detail" role="status">${escapeHtml(parts.join(" · "))}</p>`;
+}
 function routerViewText(provider){
   const view=state.routerProviders?.[provider.id];
   if(!view)return "";
-  const health=Number.isFinite(view.health_score)?` · health ${Math.round(view.health_score*100)}%`:"";
+  const disabled=view.enabled===false?" · disabled in router":"";
+  const health=view.enabled===false?"":(Number.isFinite(view.health_score)?` · health ${Math.round(view.health_score*100)}%`:"");
   const auth=view.auth&&view.auth!=="unknown"?` · ${view.auth==="ok"?"signed in":"sign-in "+escapeHtml(view.auth)}`:"";
   const quota=view.quota&&view.quota!=="unknown"?` · quota ${escapeHtml(view.quota)}`:"";
   const cooling=view.cooldown_until?` · cooling until ${escapeHtml(view.cooldown_until)}`:"";
-  return `<p class="provider-router-view">Router view${health}${auth}${quota}${cooling}</p>`;
+  return `<p class="provider-router-view">Router view${disabled}${health}${auth}${quota}${cooling}</p>`;
 }
 async function refreshRouterProviders(){
   if(!state.capabilities?.model_router)return;
@@ -775,7 +833,7 @@ async function refreshRouterProviders(){
 function renderProviders(){
   renderModelLists();
   if(state.capabilities?.model_router&&state.routerProviders===undefined){state.routerProviders=null;refreshRouterProviders();}
-  $("providers-content").innerHTML=state.providers.map(p=>`<article class="provider-row"><div><h2>${escapeHtml(p.name)}</h2><p>${state.mode==="team"?"Your Nexus account · shared worker execution":p.kind==="cli"?"Official CLI · local account configuration":"API provider · environment credentials"}</p>${p.models?.length?`<p class="provider-models">Models: ${p.models.map(m=>escapeHtml(m.name)).join(" · ")}</p>`:""}${providerAuthenticationText(p)}${routerViewText(p)}</div><div class="provider-side">${badge(p.status,(p.authentication?p.authentication.state==="signed-in":p.configured)?"ready":"")}${desktopProviderSignin(p)}<button class="secondary" data-provider="${escapeHtml(p.id)}">${p.configured?"Configuration":"Setup instructions"}</button></div></article>`).join("");
+  $("providers-content").innerHTML=state.providers.map(p=>`<article class="provider-row"><div><h2>${escapeHtml(p.name)}</h2><p>${state.mode==="team"?"Your Nexus account · shared worker execution":p.kind==="cli"?"Official CLI · local account configuration":"API provider · environment credentials"}</p>${p.models?.length?`<p class="provider-models">Models: ${p.models.map(m=>escapeHtml(m.name)).join(" · ")}</p>`:""}${providerCatalogText(p)}${providerAuthenticationText(p)}${routerViewText(p)}</div><div class="provider-side">${badge(p.status,(p.authentication?p.authentication.state==="signed-in":p.configured)?"ready":"")}${providerSigninAction(p)}<button class="secondary" data-provider="${escapeHtml(p.id)}">${p.configured?"Configuration":"Setup instructions"}</button></div></article>`).join("");
 }
 function renderTools(){
   $("tools-content").innerHTML=state.tools.length?`<div class="resource-grid">${state.tools.map(t=>`<article class="resource-card"><div class="card-meta">${badge(t.category||"TOOL")}</div><h2 class="tool-name">${escapeHtml(t.id)}</h2><p>${escapeHtml(t.description||"Registered Nexus tool")}</p><div class="card-actions"><button class="secondary" data-tool="${escapeHtml(t.id)}">Run tool</button></div></article>`).join("")}</div>`:empty("No tools registered","Register tools with the Nexus tool registry to make them available here.");
@@ -1292,8 +1350,11 @@ document.addEventListener("click",async event=>{
           : provider.kind==="cli"
             ? "Sign in through the provider’s official CLI. Nexus uses that executable and does not collect or copy its account tokens."
             : "Configure the API key in the environment before starting Nexus Studio. It will be read by the existing provider adapter.";
-      const signin=desktopProviderSignin(provider);
-      showDetail(provider.name,`<p class="callout">${calloutText}</p>${signin?`<div class="card-actions">${signin}</div><p>Complete sign-in in Terminal and your browser. Return here, refresh status, then retry your message.</p>`:""}<pre>${escapeHtml(provider.setup)}</pre><p class="card-meta">Account authorization and usage limits are verified by the provider when you run a task.</p>`);
+      const signin=providerSigninAction(provider);
+      const signinHint=state.mode==="team"
+        ? "Sign in or reconnect your Nexus account on the provider setup page, then return here."
+        : "Complete sign-in in Terminal and your browser. Return here, refresh status, then retry your message.";
+      showDetail(provider.name,`<p class="callout">${calloutText}</p>${signin?`<div class="card-actions">${signin}</div><p>${signinHint}</p>`:""}<pre>${escapeHtml(provider.setup)}</pre><p class="card-meta">Account authorization and usage limits are verified by the provider when you run a task.</p>`);
     }
     if(button.dataset.workflow){const item=state.workflows.find(w=>w.id===button.dataset.workflow);const validation=await api(`/api/workflows/${encodeURIComponent(item.id)}/validate`);showDetail(item.document?.metadata?.name||item.id,`${badge(validation.valid?"Valid workflow":"Needs attention",validation.valid?"ready":"failed")}${(item.document?.steps||[]).map((s,i)=>`<div class="flow-step"><b>${i+1}</b><div>${escapeHtml(s.name||s.id)}<small>${escapeHtml(s.agent_type)}</small></div></div>`).join("")}<pre>${escapeHtml([...validation.errors,...validation.warnings,...validation.flow].join("\n"))}</pre>`);}
     if(button.dataset.workflowHistory){
@@ -1382,6 +1443,7 @@ document.addEventListener("click",async event=>{
     if(button.dataset.tool)openEditor("tool",button.dataset.tool);
     if(button.dataset.run)showRun(await api(`/api/runs/${encodeURIComponent(button.dataset.run)}`));
     if(button.id==="refresh-activity")await refreshRuns();
+    if(button.id==="refresh-models")await refreshProviderModels(true);
     if(button.id==="refresh-providers"){if(state.mode==="team"){state.providers=(await api("/api/bootstrap")).providers;renderProviders();notify("Provider configuration refreshed.");}else await refreshProviderStatuses(true);}
   }catch(error){notify(error.message);}
 });
@@ -1405,6 +1467,15 @@ function refreshVisibleProviderStatuses(){if(state.ready&&state.mode!=="team"&&v
 window.addEventListener("focus",refreshVisibleProviderStatuses);
 window.addEventListener("hashchange",refreshVisibleProviderStatuses);
 window.addEventListener("studio-ready",refreshVisibleProviderStatuses);
+function syncProviderModels(){
+  if(!state.ready||document.hidden)return;
+  const button=$("refresh-models");
+  if(button)button.hidden=state.user?.role==="viewer";
+  refreshProviderModels();
+}
+window.addEventListener("studio-ready",syncProviderModels);
+window.addEventListener("focus",()=>{if(view()==="providers")syncProviderModels();});
+window.addEventListener("hashchange",()=>{if(view()==="providers")syncProviderModels();});
 document.addEventListener("visibilitychange",refreshVisibleProviderStatuses);
 $("retry-login").addEventListener("click",bootstrap);
 bootstrap();

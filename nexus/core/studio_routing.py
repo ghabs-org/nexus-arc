@@ -17,12 +17,15 @@ ROUTER_TO_STUDIO = {
     "anthropic": ("claude-code", "claude"),
     "github-copilot": ("copilot",),
     "google-antigravity": ("agy",),
+    "opencode-go": ("opencode",),
     "opencode": ("opencode",),
     "openai": ("openai",),
 }
 STUDIO_TO_ROUTER = {
     studio: router for router, studios in ROUTER_TO_STUDIO.items() for studio in studios
 }
+
+_CLAUDE_ALIAS_NAME = re.compile(r"^(?:claude\s+)?(opus|sonnet|haiku|fable)\s+(\d+(?:\.\d+)*)\b", re.I)
 
 # Provider output that means "this account is out of quota / throttled": worth
 # trying the next provider. Same wording llm-cli-proxy treats as a 429.
@@ -34,10 +37,80 @@ LIMIT = re.compile(
 
 def allowed_router_providers(ready: list[str]) -> list[str]:
     """Router provider ids for the Studio providers this user can run."""
-    return sorted({STUDIO_TO_ROUTER[name] for name in ready if name in STUDIO_TO_ROUTER})
+    ready_set = set(ready)
+    return sorted({
+        router for router, studios in ROUTER_TO_STUDIO.items()
+        if any(studio in ready_set for studio in studios)
+    })
 
 
-def candidates(decision: dict, ready: list[str]) -> list[tuple[str, str | None]]:
+def _claude_canonical_model(row: dict) -> str | None:
+    """Map Claude CLI short alias + display name (e.g. opus + Opus 5.5) to claude-opus-5-5."""
+    if row.get("id") not in {"opus", "sonnet", "haiku", "fable"}:
+        return None
+    match = _CLAUDE_ALIAS_NAME.match(str(row.get("name") or "").strip())
+    if not match:
+        return None
+    family, version = match.groups()
+    return f"claude-{family.lower()}-{version.replace('.', '-')}"
+
+
+def _to_router_model_id(provider: str, model: str | None, inventory=()) -> str | None:
+    if not model:
+        return None
+    if provider == "opencode" and model.startswith(("opencode/", "opencode-go/")):
+        return model
+    if provider == "claude-code":
+        for item in inventory:
+            if item["id"] != "claude-code":
+                continue
+            row = next((entry for entry in item.get("models", ()) if entry.get("id") == model), None)
+            canonical = _claude_canonical_model(row) if row else None
+            if canonical:
+                model = canonical
+            break
+    router_provider = STUDIO_TO_ROUTER.get(provider)
+    return f"{router_provider}/{model}" if router_provider else None
+
+
+def _eligible(provider, model, inventory):
+    for item in inventory:
+        if item["id"] != provider:
+            continue
+        catalog = item.get("catalog", {})
+        if model in catalog.get("excluded", ()):
+            return False
+        if catalog.get("source") == "discovered":
+            return any(row["id"] == model for row in item["models"])
+    return True
+
+
+def _resolve_candidate_model(studio: str, router_provider: str, model: str, inventory) -> str | None:
+    if studio == "opencode" and router_provider in ("opencode", "opencode-go"):
+        full_id = f"{router_provider}/{model}"
+        if _eligible("opencode", full_id, inventory):
+            return full_id
+        return model if _eligible("opencode", model, inventory) else None
+    if studio == "claude-code" and router_provider == "anthropic":
+        for item in inventory:
+            if item["id"] != "claude-code":
+                continue
+            catalog = item.get("catalog", {})
+            excluded = catalog.get("excluded", ())
+            if model in excluded:
+                return None
+            if catalog.get("source") == "discovered":
+                if any(row["id"] == model for row in item["models"]) and model not in excluded:
+                    return model
+                for row in item["models"]:
+                    if _claude_canonical_model(row) == model and row["id"] not in excluded:
+                        return row["id"]
+                return None
+        return model
+    return model if _eligible(studio, model, inventory) else None
+
+
+def candidates(decision: dict, ready: list[str], inventory=()) -> list[tuple[str, str | None]]:
     """Ordered (studio_provider, model) pairs from a router decision.
 
     The selected model first, then the router's fallbacks; each mapped to the
@@ -49,18 +122,23 @@ def candidates(decision: dict, ready: list[str]) -> list[tuple[str, str | None]]
         if not isinstance(model_id, str) or "/" not in model_id:
             continue
         router_provider, model = model_id.split("/", 1)
-        studio = next(
-            (s for s in ROUTER_TO_STUDIO.get(router_provider, ()) if s in ready_set), None
-        )
-        if studio and (studio, model) not in pairs:
-            pairs.append((studio, model))
+        resolved = None
+        studio = None
+        for candidate_studio in ROUTER_TO_STUDIO.get(router_provider, ()):
+            if candidate_studio not in ready_set:
+                continue
+            candidate_model = _resolve_candidate_model(candidate_studio, router_provider, model, inventory)
+            if candidate_model is not None:
+                studio, resolved = candidate_studio, candidate_model
+                break
+        if studio and (studio, resolved) not in pairs:
+            pairs.append((studio, resolved))
     return pairs
 
 
-def router_model_id(provider: str, model: str | None) -> str | None:
+def router_model_id(provider: str, model: str | None, inventory=()) -> str | None:
     """Studio (provider, model) back to the router's provider/model id, for /outcome."""
-    router_provider = STUDIO_TO_ROUTER.get(provider)
-    return f"{router_provider}/{model}" if router_provider and model else None
+    return _to_router_model_id(provider, model, inventory)
 
 
 def is_limit_error(text: str | None) -> bool:
@@ -71,22 +149,29 @@ def is_limit_error(text: str | None) -> bool:
 _TEXT_ONLY = ("gpt-oss", "glm-", "/auto")
 
 
-def caller_catalog(ready: list[str], profiles=()) -> list[dict]:
+def caller_catalog(ready: list[str], profiles=(), inventory=()) -> list[dict]:
     """The models ready providers run today, as router ids, for /route ``available_models``.
 
     Saved model profiles (``(provider, model)`` pairs) come first, then Studio's
-    default suggestions. Both are newer than any router registry snapshot, so the
-    router scores exactly these (unknown ids from family priors) instead of stale entries.
+    discovered models or built-in suggestions when discovery has never succeeded.
+    Account exclusions apply to saved profiles and router responses too.
     """
     from nexus.core.studio_models import DEFAULT_MODELS
 
     ready_set = set(ready)
     pairs = [(p, m) for p, m in profiles if p in ready_set and isinstance(m, str) and m.strip()]
-    pairs += [(p, m) for p in ready for m, _label in DEFAULT_MODELS.get(p, ())]
+    discovered = {
+        item["id"]: [row["id"] for row in item["models"]]
+        for item in inventory if item.get("catalog", {}).get("source") == "discovered"
+    }
+    for p in ready:
+        models = discovered.get(p, [m for m, _label in DEFAULT_MODELS.get(p, ())])
+        pairs.extend((p, m) for m in models)
     seen, catalog = set(), []
     for provider, model in pairs:
-        router_provider = STUDIO_TO_ROUTER.get(provider)
-        model_id = f"{router_provider}/{model.strip()}" if router_provider else None
+        if not _eligible(provider, model.strip(), inventory):
+            continue
+        model_id = _to_router_model_id(provider, model.strip(), inventory)
         if model_id and model_id not in seen:
             seen.add(model_id)
             catalog.append({"id": model_id, "vision": not any(t in model_id for t in _TEXT_ONLY)})
@@ -187,7 +272,7 @@ if __name__ == "__main__":
     catalog = caller_catalog(["claude-code", "copilot", "agy"])
     assert {"id": "anthropic/claude-opus-5-5", "vision": True} in catalog
     assert {"id": "github-copilot/auto", "vision": False} in catalog
-    assert {"id": "google-antigravity/gpt-oss-120b-medium", "vision": False} in catalog
+    assert {"id": "google-antigravity/gemini-4-neon-xhigh", "vision": True} in catalog
     history = [{"role": "user", "content": "x" * 900}] * 20
     assert len(conversation_context(history)) <= 2000 and conversation_context([]) is None
     trimmed = trim_explain(

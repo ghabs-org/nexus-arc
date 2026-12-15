@@ -1,9 +1,7 @@
-"""Default model suggestions for each Studio provider.
+"""Fallback suggestions until account discovery succeeds.
 
-These are suggestions, not an allow-list: any model ID the provider accepts can
-still be typed or saved as a model profile. Lists come from each provider's own
-listing (Codex models cache, ``agy models``, ``opencode models``) or published
-model IDs, and should be refreshed when providers ship new models.
+Manual model IDs and saved profiles remain editable. The picker and Auto use
+the per-account inventory maintained by studio_model_discovery.
 """
 
 from __future__ import annotations
@@ -34,19 +32,23 @@ DEFAULT_MODELS: dict[str, tuple[tuple[str, str], ...]] = {
     "claude": _CLAUDE,
     # Antigravity model IDs carry their effort level.
     "agy": (
-        ("gemini-4-argon-high", "Gemini 4 Argon (High)"),
-        ("gemini-4-argon-medium", "Gemini 4 Argon (Medium)"),
-        ("gemini-4-argon-low", "Gemini 4 Argon (Low)"),
-        ("gemini-3.8-flash-high", "Gemini 3.8 Flash (High)"),
-        ("gemini-3.8-flash-medium", "Gemini 3.8 Flash (Medium)"),
-        ("gemini-3.8-flash-low", "Gemini 3.8 Flash (Low)"),
-        ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
-        ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+        ("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+        ("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+        ("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+        ("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+        ("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+        ("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+        ("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+        ("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+        ("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+        ("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+        ("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
         ("claude-opus-5-5-low", "Claude Opus 5.5 (Low)"),
-        ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
-        ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+        ("claude-opus-5-5-medium", "Claude Opus 5.5 (Medium)"),
+        ("claude-opus-5-5-high", "Claude Opus 5.5 (High)"),
         ("claude-sonnet-5-5-low", "Claude Sonnet 5.5 (Low)"),
-        ("gpt-oss-120b-medium", "GPT-OSS 120B (Medium)"),
+        ("claude-sonnet-5-5-medium", "Claude Sonnet 5.5 (Medium)"),
+        ("claude-sonnet-5-5-high", "Claude Sonnet 5.5 (High)"),
     ),
     # Copilot has no listing command; "auto" lets it choose per request.
     "copilot": (("auto", "Auto"),),

@@ -26,6 +26,7 @@ def agy_print_args(timeout: int, model: str | None = None, effort: str | None = 
         "--output-format",
         "stream-json",
         "--disable-slash-commands",
+        "--dangerously-skip-permissions",
         "--print-timeout",
         f"{timeout}s",
     ]

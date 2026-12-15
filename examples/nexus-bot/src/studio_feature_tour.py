@@ -24,6 +24,9 @@ def run_example():
     with tempfile.TemporaryDirectory(prefix="nexus-feature-tour-") as root:
         studio = StudioService(root, provider_factory=lambda _: ExampleProvider())
         try:
+            # Custom providers can inspect the fallback catalog without starting a CLI.
+            providers = studio.model_discovery.inventory()
+            assert any(item["id"] == "codex" and item["models"] for item in providers)
             project = studio.knowledge.save(
                 {"name": "Customer policies", "instructions": "Cite sources"}, None
             )

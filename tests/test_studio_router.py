@@ -1,5 +1,6 @@
 """Studio + nexus-router: Auto routing, outcomes, feedback, fallback, usage, router and OpenClaw views."""
 
+import asyncio
 import time
 from types import SimpleNamespace
 
@@ -717,3 +718,32 @@ def test_studio_cost_applies_long_context_tiers():
         "long_context": {"above_input_tokens": 100000, "input_per_mtok": 0.5, "output_per_mtok": 2.5}}}}
     assert estimate_cost(table, "claude", "claude-haiku-5-5", 100_000, 0) == (0.01, "tariff")
     assert estimate_cost(table, "claude", "claude-haiku-5-5", 200_000, 1_000_000) == (2.6, "tariff")
+
+
+def test_antigravity_catalog_preserves_model_effort_in_auto():
+    from nexus.core.studio_models import default_models
+    from nexus.core.studio_routing import caller_catalog, candidates
+
+    ids = {row["id"] for row in default_models("agy")}
+    assert {"gemini-4-neon-xhigh", "gemini-4-carbon-medium", "gemini-4-hydrogen-xhigh",
+            "claude-opus-5-5-high", "claude-sonnet-5-5-low"} <= ids
+    assert not any(m.startswith(("gemini-4-argon", "gemini-3.8-flash", "gpt-oss")) for m in ids)
+    routed = {row["id"] for row in caller_catalog(["agy"])}
+    assert routed == {f"google-antigravity/{model}" for model in ids}
+    for model in ids:
+        decision = {"selected_model": f"google-antigravity/{model}"}
+        assert candidates(decision, ["agy"]) == [("agy", model)]
+
+
+def test_rejected_model_is_excluded_from_next_auto_plan(tmp_path):
+    router = FakeRouter(decision={**DECISION, "selected_model": "openai-codex/gpt-6.1-sol"})
+    service, calls = make(tmp_path, router=router, behavior={"codex": {"fail": "model_not_in_accessible_catalog"}})
+    try:
+        run = wait_run(service, service.start_run({"provider": "auto", "task": "question"})["id"])
+        assert run["status"] == "failed"
+        _, plan, _, _ = asyncio.run(service._resolve_auto({}, "next", "test"))
+        assert not plan
+        assert "openai-codex/gpt-6.1-sol" not in {m["id"] for m in router.fields[-1]["available_models"]}
+        assert len(calls) == 1
+    finally:
+        service.close()
