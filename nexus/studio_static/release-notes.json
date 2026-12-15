@@ -9,6 +9,7 @@
       "status": "unreleased",
       "title": "Changes awaiting a new release",
       "changes": [
+        "OpenAI and Codex now suggest GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol without changing the default selection.",
         "Expanded automatic routing: model explanations, model-choice feedback, route previews, model-profile catalogs and per-step routing history.",
         "Automatic model selection for Quick Build, plus richer usage and cost reporting.",
         "Bundled release history available to Studio assistant and local help, with a release-notes requirement for future builds.",
