@@ -95,6 +95,20 @@ class StudioVersions:
                 "revision": hashlib.sha256(path.read_bytes()).hexdigest(),
             }
             self.remember(kind, result)
+            # Restoring a version only swaps the definition file; it does not
+            # flip resource-lifecycle markers. Say so when reviewed lifecycle
+            # activation is still required before the resource can run.
+            lifecycle = self.studio.resource_lifecycle.launch_status(
+                f"{kind}:{identity}"
+            )
+            result["lifecycle"] = lifecycle
+            if not lifecycle["active"]:
+                blockers = ", ".join(lifecycle["inactive"] + lifecycle["changed"])
+                result["warning"] = (
+                    "Version restored, but lifecycle activation is still "
+                    f"required before running (blocked by: {blockers}). "
+                    "Review and activate the saved build in Quick Build."
+                )
             from nexus.core.studio import _now
 
             self.studio._write(
