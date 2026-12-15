@@ -595,3 +595,48 @@ def test_every_configuration_resource_can_be_authored_refined_and_activated(stud
     )
     # Configuration readiness is not proof that the remote example.invalid services are live.
     assert studio.resource_lifecycle.inspect_build(build["id"])["live_health"] == "not_checked"
+
+
+def test_definitions_surface_inactive_lifecycle_and_version_restore_warns(studio):
+    """Regression: Current version + Run enabled hid inactive lifecycle markers."""
+    build = seed(studio)
+    workflow_id = build["proposal"]["workflow"]["id"]
+    record = next(
+        item for item in studio.definitions("workflows") if item["id"] == workflow_id
+    )
+    assert record["lifecycle"]["status"] == "inactive"
+    assert record["lifecycle"]["active"] is False
+    assert f"workflows:{workflow_id}" in record["lifecycle"]["inactive"]
+    with pytest.raises(ValueError, match=f"inactive: workflows:{workflow_id}"):
+        studio.resource_lifecycle.assert_launch(f"workflows:{workflow_id}")
+    versions = studio.versions.list("workflows", workflow_id)
+    result = studio.versions.activate(
+        "workflows",
+        workflow_id,
+        {
+            "version": versions["current_revision"],
+            "revision": versions["current_revision"],
+        },
+        None,
+    )
+    assert result["lifecycle"]["active"] is False
+    assert "lifecycle activation is still required" in result["warning"]
+    # Restoring a version must not bypass reviewed lifecycle activation.
+    with pytest.raises(ValueError, match="inactive"):
+        studio.resource_lifecycle.assert_launch(f"workflows:{workflow_id}")
+
+
+def test_unmanaged_definition_lifecycle_is_runnable(studio):
+    studio.save_definition(
+        "agents", {"name": "Plain", "instructions": "No lifecycle marker"}
+    )
+    record = next(
+        item for item in studio.definitions("agents") if item["id"] == "plain"
+    )
+    assert record["lifecycle"] == {
+        "status": "unmanaged",
+        "managed": False,
+        "active": True,
+        "inactive": [],
+        "changed": [],
+    }
