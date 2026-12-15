@@ -623,6 +623,60 @@ class StudioResourceLifecycle:
             self.studio.configuration._apply(configuration["id"], configuration["digest"], actor)
             return result
 
+    def launch_status(self, key):
+        """Lifecycle state for display: mirrors assert_launch without raising.
+
+        "unmanaged" means no lifecycle marker exists anywhere in the
+        dependency graph, so the resource runs without reviewed activation.
+        Otherwise status is "inactive" when any marker is inactive,
+        "changed" when an active marker no longer matches its content, and
+        "active" when every managed dependency may launch.
+        """
+        seen, inactive, changed, managed = set(), [], [], False
+        # definitions() enriches records with this status; guard the nested
+        # definitions() calls made while resolving dependencies.
+        depth = getattr(self.studio, "_lifecycle_status_depth", 0)
+        self.studio._lifecycle_status_depth = depth + 1
+        try:
+            def visit(current):
+                nonlocal managed
+                if current in seen:
+                    return
+                seen.add(current)
+                marker = self.marker(current)
+                if marker:
+                    managed = True
+                    if not marker.get("active"):
+                        inactive.append(current)
+                try:
+                    value = self.current(current)
+                except (FileNotFoundError, ValueError):
+                    return
+                if (
+                    marker
+                    and marker.get("active")
+                    and marker.get("content_digest")
+                    and marker["content_digest"]
+                    != content_digest(current.split(":", 1)[0], value)
+                ):
+                    changed.append(current)
+                for child in dependencies(current.split(":", 1)[0], value):
+                    visit(child)
+
+            visit(key)
+        finally:
+            self.studio._lifecycle_status_depth = depth
+        status = (
+            "inactive" if inactive else "changed" if changed else "active" if managed else "unmanaged"
+        )
+        return {
+            "status": status,
+            "managed": managed,
+            "active": status in {"active", "unmanaged"},
+            "inactive": sorted(inactive),
+            "changed": sorted(changed),
+        }
+
     def assert_launch(self, key):
         seen = set()
         revisions = {}
@@ -634,7 +688,8 @@ class StudioResourceLifecycle:
             marker = self.marker(current)
             if marker and not marker.get("active"):
                 raise ValueError(
-                    "Resource is inactive. Review and activate its saved build before running"
+                    f"Resource is inactive: {current}. Review and activate its "
+                    "saved build before running"
                 )
             value = self.current(current)
             revisions[current] = {"value": digest(value), "lifecycle": marker}
@@ -644,7 +699,8 @@ class StudioResourceLifecycle:
                 and marker["content_digest"] != content_digest(current.split(":", 1)[0], value)
             ):
                 raise ValueError(
-                    "Resource changed since activation. Review and activate its current revision"
+                    f"Resource changed since activation: {current}. Review and "
+                    "activate its current revision"
                 )
             for child in dependencies(current.split(":", 1)[0], value):
                 visit(child)
