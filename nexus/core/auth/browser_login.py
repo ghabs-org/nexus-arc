@@ -110,7 +110,7 @@ def start_browser_login(*, provider: str, next_path: str = "/") -> dict[str, str
     return _start_attempt(provider=provider, next_path=next_path, nexus_id=str(uuid4()), intent="login")
 
 
-def start_browser_connection(*, session_id: str, provider: str, next_path: str) -> dict[str, str | int]:
+def connection_owner(session_id: str) -> str:
     """Connect from a verified browser account using a separate protected attempt."""
     record = onboarding.get_auth_session(onboarding.resolve_login_session_id(session_id))
     if (not record or record.chat_platform not in {"web-login", "web-connect"}
@@ -120,10 +120,20 @@ def start_browser_connection(*, session_id: str, provider: str, next_path: str) 
     credentials = onboarding.get_user_credentials(record.nexus_id)
     if not credentials or not (credentials.github_user_id or credentials.gitlab_user_id):
         raise ValueError("A Git identity is required before connecting another account.")
-    return _start_attempt(provider=provider, next_path=next_path, nexus_id=record.nexus_id, intent="connect")
+    return record.nexus_id
 
 
-def _start_attempt(*, provider: str, next_path: str, nexus_id: str, intent: str) -> dict[str, str | int]:
+def start_browser_connection(*, session_id: str, provider: str, next_path: str) -> dict[str, str | int]:
+    return _start_attempt(provider=provider, next_path=next_path, nexus_id=connection_owner(session_id), intent="connect")
+
+
+def start_linkedin_organization_connection(session_id: str) -> dict[str, str | int]:
+    return _start_attempt(provider="linkedin", next_path="/#connectors", nexus_id=connection_owner(session_id),
+                          intent="connect", organization_consent=True)
+
+
+def _start_attempt(*, provider: str, next_path: str, nexus_id: str, intent: str,
+                   organization_consent: bool = False) -> dict[str, str | int]:
     if provider not in {item["id"] for item in configured_identity_providers()}:
         raise ValueError("This identity provider is not configured.")
     session_id = onboarding.create_login_session_for_user(
@@ -131,7 +141,12 @@ def _start_attempt(*, provider: str, next_path: str, nexus_id: str, intent: str)
         chat_platform=f"web-{intent}",
     )
     try:
-        url, state = onboarding.start_oauth_flow(session_id, provider=provider)
+        if organization_consent:
+            if provider != "linkedin" or intent != "connect":
+                raise ValueError("Invalid organization connection")
+            url, state = onboarding.start_linkedin_oauth(session_id, organization_consent=True)
+        else:
+            url, state = onboarding.start_oauth_flow(session_id, provider=provider)
         payload = json.dumps({
             "purpose": "nexus-browser-login-v1", "session_id": session_id,
             "provider": provider, "state": state, "intent": intent,

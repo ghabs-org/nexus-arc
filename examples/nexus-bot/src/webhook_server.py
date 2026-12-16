@@ -1080,6 +1080,59 @@ def _clear_browser_login_cookie(response):
     return response
 
 
+@app.route("/auth/studio/linkedin", methods=["GET", "POST"])
+def studio_linkedin():
+    """Cookie-bound status, explicit organization consent, or one read-only page check."""
+    from nexus.connectors.linkedin import linkedin_connector_service as service
+    from nexus.connectors.linkedin_targets import routes, target_for, verify_organization
+
+    def reply(status, code=200, **details):
+        return jsonify(status=status, **details), code, {"Cache-Control": "no-store"}
+
+    sid = request.cookies.get(_WEB_SESSION_COOKIE_NAME)
+    if not NEXUS_AUTH_ENABLED or not sid:
+        return reply("sign_in_required", 401)
+    try:
+        owner = _browser_login.connection_owner(sid)
+    except Exception:
+        return reply("sign_in_required", 401)
+    try:
+        if not any(p["id"] == "linkedin" for p in _browser_login.configured_identity_providers()):
+            return reply("not_configured")
+        if request.method == "GET":
+            account = service.get_auth_status(nexus_id=owner)
+            status = "expired" if account.is_expired else "connected" if account.connected else "disconnected"
+            return reply(status, targets=list(routes().values()))
+        origin = request.headers.get("Origin")
+        if not origin or not _browser_login.browser_login_origin_allowed(
+            provider="linkedin", origin=origin, fetch_site=request.headers.get("Sec-Fetch-Site"),
+        ):
+            return reply("invalid_origin", 403)
+        action = request.form.get("action")
+        if action == "connect" and request.form.get("organization_consent") == "yes":
+            result = _browser_login.start_linkedin_organization_connection(sid)
+            response = jsonify(authorization_url=result["authorization_url"])
+            response.set_cookie(_browser_login.COOKIE_NAME, str(result["context"]),
+                                max_age=int(result["max_age"]), path="/auth", httponly=True,
+                                secure=_WEB_SESSION_COOKIE_SECURE or request.is_secure or
+                                _browser_login.browser_callback_origin("linkedin")[0] == "https", samesite="Lax")
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            return response
+        if action == "verify":
+            target = target_for(request.form.get("workflow_id"))
+            if target["urn"] != request.form.get("urn"):
+                return reply("route_changed", 409)
+            connection = service.get_connection(nexus_id=owner)
+            if connection.is_expired:
+                return reply("expired", 403)
+            verify_organization(connection.access_token, target)
+            return reply("verified", target=target)
+        return reply("consent_or_action_required", 400)
+    except Exception:
+        return reply("unavailable", 503)
+
+
 @app.route("/auth/browser/start", methods=["POST"])
 def browser_login_start():
     """Start identity login without a chat account or a pasted session reference."""

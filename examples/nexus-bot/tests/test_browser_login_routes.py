@@ -73,6 +73,73 @@ def test_login_page_shows_all_configured_identity_providers(browser_routes):
     assert b'action="/login"' in response.data
 
 
+def test_studio_linkedin_consent(browser_routes, monkeypatch):
+    from nexus.core.auth import oauth_onboarding_domain as auth
+
+    web, exchanges = browser_routes
+    client = web.app.test_client()
+    endpoint = '/auth/studio/linkedin'
+    assert client.get(endpoint + '?session=ignored').status_code == 401
+    client.set_cookie(web._WEB_SESSION_COOKIE_NAME, 'browser')
+    monkeypatch.setattr(web._browser_login, 'connection_owner', lambda sid: 'canonical' if sid == 'browser' else pytest.fail())
+    monkeypatch.setenv('NEXUS_LINKEDIN_SCOPES', 'openid profile')
+    headers = {'Origin': 'http://localhost'}
+    form = {'action': 'connect'}
+    assert client.post(endpoint, data=form, headers=headers).status_code == 400
+    form['organization_consent'] = 'yes'
+    assert client.post(endpoint, data=form, headers={'Origin': 'https://other.invalid'}).status_code == 403
+    response = client.post(endpoint, data=form, headers=headers)
+    assert response.status_code == 200 and 'HttpOnly' in response.headers['Set-Cookie']
+    assert set(response.json) == {'authorization_url'}
+    query = parse_qs(urlsplit(response.json['authorization_url']).query)
+    assert set(query['scope'][0].split()) == {'openid', 'profile', 'r_organization_admin', 'w_organization_social'}
+    state = query['state'][0]
+    assert auth._assert_valid_callback_session(state, 'linkedin').nexus_id == 'canonical'
+    callback = '/auth/linkedin/callback?code=mock&state=' + state
+    assert web.app.test_client().get(callback).status_code == 400
+    result = client.get(callback)
+    assert result.status_code == 303 and result.location == '/#connectors'
+    assert exchanges == [('linkedin', 'mock')]
+
+
+def test_studio_linkedin_status_and_verification(browser_routes, monkeypatch):
+    from types import SimpleNamespace
+
+    from nexus.connectors import linkedin_targets
+    from nexus.connectors.linkedin import linkedin_connector_service as service
+
+    web, _ = browser_routes
+    client = web.app.test_client()
+    client.set_cookie(web._WEB_SESSION_COOKIE_NAME, 'browser')
+    endpoint = '/auth/studio/linkedin'
+    assert client.get(endpoint).status_code == 401
+    monkeypatch.setattr(web._browser_login, 'connection_owner', lambda sid: 'canonical')
+    monkeypatch.setenv('NEXUS_LINKEDIN_TARGETS', '{"A":{"organization":"Page","urn":"urn:li:organization:11"}}')
+    account = SimpleNamespace(connected=True, is_expired=False, access_token='synthetic-private')
+    def lookup(*, nexus_id):
+        assert nexus_id == 'canonical'
+        return account
+    monkeypatch.setattr(service, 'get_auth_status', lookup)
+    monkeypatch.setattr(service, 'get_connection', lookup)
+    calls = []
+    monkeypatch.setattr(linkedin_targets, 'verify_organization', lambda token, target: calls.append(target['urn']))
+    response = client.get(endpoint)
+    assert response.json['status'] == 'connected' and 'no-store' in response.headers['Cache-Control']
+    assert b'synthetic-private' not in response.data and not calls
+    headers = {'Origin': 'http://localhost'}
+    form = {'action': 'verify', 'workflow_id': 'A', 'urn': 'urn:li:organization:12'}
+    assert client.post(endpoint, data=form, headers=headers).status_code == 409 and not calls
+    form['urn'] = 'urn:li:organization:11'
+    response = client.post(endpoint, data=form, headers=headers)
+    assert response.json['status'] == 'verified' and calls == [form['urn']]
+    assert b'synthetic-private' not in response.data
+    account.is_expired = True
+    assert client.get(endpoint).json['status'] == 'expired'
+    assert client.post(endpoint, data=form, headers=headers).status_code == 403
+    monkeypatch.delenv('NEXUS_LINKEDIN_CLIENT_SECRET')
+    assert client.get(endpoint).json['status'] == 'not_configured'
+
+
 def test_browser_service_stores_real_attempt(browser_routes):
     web, _ = browser_routes
     result = web._browser_login.start_browser_login(provider="github")
