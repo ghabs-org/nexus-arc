@@ -1281,7 +1281,7 @@ def _linkedin_oauth_scopes() -> str:
     return " ".join(deduped)
 
 
-def start_linkedin_oauth(session_id: str) -> tuple[str, str]:
+def start_linkedin_oauth(session_id: str, *, organization_consent: bool = False) -> tuple[str, str]:
     """Start LinkedIn OAuth 2.0 PKCE flow. Returns (auth_url, state)."""
     client_id = _required_env("NEXUS_LINKEDIN_CLIENT_ID")
     _required_env("NEXUS_LINKEDIN_CLIENT_SECRET")
@@ -1302,12 +1302,20 @@ def start_linkedin_oauth(session_id: str) -> tuple[str, str]:
         last_error="",
     )
     callback_url = _oauth_callback_url("linkedin")
+    scopes = "openid profile" if getattr(record, "chat_platform", None) == "web-login" else _linkedin_oauth_scopes()
+    if organization_consent:
+        if record.chat_platform != "web-connect":
+            raise ValueError("Organization permissions require a browser connection")
+        grants = dict.fromkeys(scopes.split() + ["openid", "profile", "w_organization_social"])
+        if "rw_organization_admin" not in grants:
+            grants["r_organization_admin"] = None
+        scopes = " ".join(grants)
     query = urlencode({
         "response_type": "code",
         "client_id": client_id,
         "redirect_uri": callback_url,
         "state": state,
-        "scope": "openid profile" if getattr(record, "chat_platform", None) == "web-login" else _linkedin_oauth_scopes(),
+        "scope": scopes,
     })
     return f"https://www.linkedin.com/oauth/v2/authorization?{query}", state
 

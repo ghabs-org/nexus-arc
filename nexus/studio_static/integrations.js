@@ -10,11 +10,61 @@ function updateIntegrationVisibility(){
   $("integration-saved-count").textContent=library.items.filter(item=>!item.archived).length;
   document.querySelectorAll("[data-integration-pane]").forEach(button=>button.setAttribute("aria-pressed",String(button.dataset.integrationPane===integrations.pane)));
 }
+async function renderLinkedInConnection(){
+  const row=document.querySelector('[data-integration-details="linkedin"]')?.parentElement;
+  if(!row)return;
+  const endpoint='/auth/studio/linkedin', panel=document.createElement('div');
+  row.prepend(panel);panel.setAttribute('aria-live','polite');panel.textContent='Checking LinkedIn…';
+  try{
+    const response=await fetch(endpoint,{credentials:'same-origin',cache:'no-store',redirect:'error'});
+    const data=await response.json();
+    const labels={sign_in_required:'Sign in to Nexus with GitHub or GitLab in this browser.',not_configured:'LinkedIn OAuth app not configured.',disconnected:'Not connected',expired:'Authorization expired',connected:'Account connected. Page access requires verification.'};
+    panel.textContent=labels[data.status]||'LinkedIn status unavailable.';
+    if(!response.ok||!['connected','expired','disconnected'].includes(data.status))return;
+    const form=document.createElement('form');form.method='post';form.action=endpoint;
+    form.innerHTML='<input type="hidden" name="action" value="connect"><label><input required type="checkbox" name="organization_consent" value="yes"> Request profile, organization access and permission to post for managed pages. Review all permissions on LinkedIn. Nothing will be posted now.</label><button type="submit"></button>';
+    form.querySelector('button').textContent=data.status==='disconnected'?'Connect LinkedIn':'Reconnect LinkedIn';
+    const post=body=>fetch(endpoint,{method:'POST',body,credentials:'same-origin',mode:'same-origin',referrerPolicy:'same-origin',redirect:'error'});
+    const notice=document.createElement('span');
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const button=form.querySelector('button');button.disabled=true;
+      try{
+        const start=await post(new FormData(form));
+        if(!start.ok)throw new Error();
+        const url=new URL((await start.json()).authorization_url);
+        if(url.origin!=='https://www.linkedin.com'||url.pathname!=='/oauth/v2/authorization')throw new Error();
+        location.assign(url.href);
+      }catch{notice.textContent='Cannot start LinkedIn consent. Check sign-in and app settings.';button.disabled=false;}
+    };
+    panel.append(form,notice);
+    if(!data.targets.length)panel.append('No organization routes configured.');
+    if(data.status!=='connected')return;
+    for(const target of data.targets){
+      const button=document.createElement('button'), result=document.createElement('span');
+      button.type='button';button.className='secondary';
+      button.textContent=`Verify ${target.workflow_id} → ${target.organization} (${target.urn})`;
+      button.onclick=async()=>{
+        button.disabled=true;result.textContent='Checking page…';
+        try{
+          const body=new URLSearchParams({action:'verify',workflow_id:target.workflow_id,urn:target.urn});
+          const check=await post(body);
+          const answer=await check.json();
+          if(!check.ok||answer.status!=='verified'||!Object.keys(target).every(k=>target[k]===answer.target[k]))throw new Error();
+          result.textContent='Page access verified. Validate the campaign separately.';
+        }catch{result.textContent='Not verified. Check page mapping, grants and role, then refresh.';}
+        finally{button.disabled=false;}
+      };
+      panel.append(button,result);
+    }
+  }catch{panel.textContent='LinkedIn status unavailable. Check the Nexus auth service.';}
+}
 function renderIntegrationCatalog(){
   const query=$("integration-search").value.trim().toLocaleLowerCase(),category=$("integration-category").value;
   const items=integrations.items.filter(item=>(!category||item.category===category)&&[item.name,item.summary,...item.capabilities].join(" ").toLocaleLowerCase().includes(query));
   $("integration-count").textContent=`${items.length} of ${integrations.items.length} integrations`;
   $("integration-list").innerHTML=items.length?items.map(item=>`<article class="integration-row"><div class="integration-copy"><h3>${escapeHtml(item.name)}<span>${escapeHtml(item.category)}</span></h3><p>${escapeHtml(item.summary)}</p></div><div class="integration-actions">${badge(item.status,item.studio_support==="studio"||item.active_transport?"ready":"")}${item.connection_count?`<small>${item.connection_count} saved · ${item.enabled_count} enabled</small>`:""}<button class="secondary" data-integration-details="${escapeHtml(item.id)}">View capabilities</button>${item.studio_area?`<button class="secondary" data-wb-area="${escapeHtml(item.studio_area)}">${item.studio_area==="storage"?"Open file storage":"Open campaigns"}</button>`:""}${item.studio_support==="studio"?`<button class="secondary" ${item.id==="teams"?"data-integration-create":"data-guide-create"}="${escapeHtml(item.id)}">Set up connection</button>`:""}</div></article>`).join(""):'<p class="integration-empty">No matching integrations. Try another name or category.</p>';
+  void renderLinkedInConnection();
 }
 async function refreshIntegrationCatalog(){
   updateIntegrationVisibility();
