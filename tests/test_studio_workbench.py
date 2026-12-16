@@ -209,6 +209,81 @@ def test_campaign_review_is_revision_bound_and_publish_requires_confirmation_onc
     assert len(publishes) == 1
 
 
+def test_linkedin_workflow_review_is_bound_to_page_and_revision(app, monkeypatch):
+    service, _, publishes, *_ = app
+    svc = service.workbench.campaigns
+    cfg = {
+        "ArchiTech": {"organization": "Ghabs Org", "urn": "urn:li:organization:11"},
+        "BioMe": {"organization": "BioSensAI", "urn": "urn:li:organization:22"},
+    }
+    monkeypatch.setenv("NEXUS_LINKEDIN_TARGETS", json.dumps(cfg))
+    monkeypatch.setenv("NEXUS_LINKEDIN_ACCESS_TOKEN", "dummy-token")
+    verified = []
+
+    def verify(token, target):
+        assert token == "dummy-token"
+        verified.append(target["urn"])
+
+    monkeypatch.setattr("nexus.core.studio_campaigns.verify_organization", verify)
+    svc.factory = svc.default_adapter
+    targets = service.workbench.get(["campaigns"], None)["linkedin_targets"]
+    assert [t["organization"] for t in targets] == ["Ghabs Org", "BioSensAI"]
+    body = {
+        "name": "Launch",
+        "channels": {"linkedin": {"content": "Reviewed draft"}},
+        "workflow_id": "ArchiTech",
+        "linkedin_urn": targets[0]["urn"],
+    }
+    for wrong in [dict(body, linkedin_urn=targets[1]["urn"]), dict(body, workflow_id="other")]:
+        with pytest.raises(ValueError):
+            svc.save(wrong, None)
+    unbound = campaign(service)
+    with pytest.raises(ValueError, match="destination"):
+        svc.prepare({"campaign_action": "validate", "campaign_id": unbound["id"], "revision": 1})
+    run = {
+        "id": "saved",
+        "kind": "workflow",
+        "status": "completed",
+        "workflow_definition_id": "ArchiTech",
+        "output": "Intro: Reviewed draft",
+    }
+    service._write(service._path("runs", "saved"), run)
+    source = dict(body, source_run_id="saved")
+    for wrong in [
+        dict(source, workflow_id="BioMe", linkedin_urn=targets[1]["urn"]),
+        dict(source, channels={"linkedin": {"content": "not in run"}}),
+    ]:
+        with pytest.raises(ValueError, match="saved run"):
+            svc.save(wrong, None)
+    record = validate(service, svc.save(source, None))
+    assert record["source_run_id"] == "saved"
+    assert record["validation"]["linkedin_target"] == targets[0]
+    assert verified == [targets[0]["urn"]]
+    review = {"revision": 1, "linkedin_target": targets[0]}
+    with pytest.raises(ValueError, match="destination"):
+        svc.approve(record["id"], dict(review, linkedin_target=targets[1]), None, True)
+    svc.approve(record["id"], review, None, True)
+    attempt = dict(
+        review, campaign_action="publish", campaign_id=record["id"], confirm_publish=True
+    )
+    with pytest.raises(ValueError, match="destination"):
+        svc.prepare(dict(attempt, linkedin_target=targets[1]))
+    svc.prepare(attempt)  # preparation only, no publish
+    cfg["ArchiTech"]["urn"] = "urn:li:organization:33"
+    monkeypatch.setenv("NEXUS_LINKEDIN_TARGETS", json.dumps(cfg))
+    with pytest.raises(ValueError, match="destination"):
+        svc.prepare(attempt)
+    changed = svc.save(
+        dict(
+            body, id=record["id"], revision=1, workflow_id="BioMe", linkedin_urn=targets[1]["urn"]
+        ),
+        None,
+    )
+    assert changed["status"] == "draft" and "validation" not in changed
+    assert validate(service, changed)["validation"]["linkedin_target"] == targets[1]
+    assert verified == [targets[0]["urn"], targets[1]["urn"]] and not publishes
+
+
 def test_campaign_edits_invalidate_validation_and_approval(app):
     service, *_ = app
     record = validate(service, campaign(service))

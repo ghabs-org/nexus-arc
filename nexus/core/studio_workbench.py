@@ -647,7 +647,7 @@ class StudioWorkbench:
             }
         if area == "campaigns":
             return (
-                {"items": self.records("campaigns", actor)}
+                {"items": self.records("campaigns", actor), "linkedin_targets": self.campaigns.linkedin_options()}
                 if len(parts) == 1
                 else self.visible(
                     self.studio._read(self.studio._path("campaigns", parts[1])), actor

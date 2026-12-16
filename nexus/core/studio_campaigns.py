@@ -11,6 +11,7 @@ from dataclasses import asdict
 from urllib.parse import urlparse
 
 from nexus.adapters.social.base import SocialPost, derive_idempotency_key
+from nexus.connectors.linkedin_targets import routes, target_for, verify_organization
 from nexus.core.campaign import (
     ApprovalDecision,
     CampaignContext,
@@ -51,7 +52,30 @@ class StudioCampaigns:
             record.pop("active_run", None)
             self.write(record)
 
+    def linkedin_options(self):
+        try:
+            return list(routes().values())
+        except ValueError:
+            return []  # invalid configuration must never allow an implicit author
+
+    def linkedin_adapter(self, identity, target):
+        from nexus.adapters.social.linkedin_publisher import LinkedInSocialAdapter
+        from nexus.connectors.linkedin import linkedin_connector_service
+
+        if self.studio.team:
+            self.studio.team.assert_execution(identity)
+            connection = linkedin_connector_service.get_connection(nexus_id=identity)
+            if connection.is_expired:
+                raise ValueError("LinkedIn account authorization expired")
+            token = connection.access_token
+        else:
+            token = os.getenv("NEXUS_LINKEDIN_ACCESS_TOKEN", "")
+        verify_organization(token, target)
+        return LinkedInSocialAdapter(access_token=token, author_urn=target["urn"])
+
     def default_adapter(self, platform, identity):
+        if platform == "linkedin":
+            raise ValueError("Select a LinkedIn organization and validate the draft")
         values = {}
         if self.studio.team:
             self.studio.team.assert_execution(identity)
@@ -64,14 +88,7 @@ class StudioCampaigns:
                 encrypted = getattr(record, name, None)
                 return decrypt_secret(encrypted) if encrypted else ""
 
-            if platform == "linkedin":
-                from nexus.connectors.linkedin import linkedin_connector_service
-
-                connection = linkedin_connector_service.get_connection(nexus_id=identity)
-                if connection.is_expired:
-                    raise ValueError("LinkedIn account authorization expired")
-                values = {"token": connection.access_token, "author": connection.author_urn}
-            elif platform == "x":
+            if platform == "x":
                 values = {
                     "token": secret("x_oauth_token_enc"),
                     "secret": secret("x_oauth_secret_enc"),
@@ -85,12 +102,7 @@ class StudioCampaigns:
             else:
                 raise ValueError("Configure a per-user Discord publisher through the embedding API")
         else:
-            if platform == "linkedin":
-                values = {
-                    "token": os.getenv("NEXUS_LINKEDIN_ACCESS_TOKEN"),
-                    "author": os.getenv("NEXUS_LINKEDIN_AUTHOR_URN"),
-                }
-            elif platform == "discord":
+            if platform == "discord":
                 values = {"webhook": os.getenv("NEXUS_DISCORD_SOCIAL_WEBHOOK_URL")}
             elif platform == "x":
                 values = {
@@ -105,10 +117,6 @@ class StudioCampaigns:
                 }
         if not any(values.values()):
             raise ValueError("Publishing account is not configured")
-        if platform == "linkedin":
-            from nexus.adapters.social.linkedin_publisher import LinkedInSocialAdapter
-
-            return LinkedInSocialAdapter(access_token=values["token"], author_urn=values["author"])
         if platform == "discord":
             from nexus.adapters.social.discord_publisher import DiscordSocialAdapter
 
@@ -163,11 +171,40 @@ class StudioCampaigns:
             or set(channels) - PLATFORMS
         ):
             raise ValueError("Choose 1–5 supported publishing channels")
+        target = None
+        source_id = payload.get("source_run_id")
+        if "linkedin" in channels and (
+            "workflow_id" in payload or "linkedin_urn" in payload or source_id
+        ):
+            if self.factory != self.default_adapter:
+                raise ValueError("Embedded publisher does not support organization selection")
+            target = target_for(payload.get("workflow_id"))
+            if payload.get("linkedin_urn") != target["urn"]:
+                raise ValueError("LinkedIn destination changed; refresh the workflow selection")
+        elif "linkedin_urn" in payload or "workflow_id" in payload or source_id:
+            raise ValueError("LinkedIn routes require a LinkedIn channel")
         content = []
         for platform, item in channels.items():
             if not isinstance(item, dict):
                 raise ValueError("Each channel needs content")
             text = _text(item.get("content"), "Post content", 65000)
+            if platform == "linkedin" and source_id:
+                source_id = _text(source_id, "Source run", 128)
+                source = self.workbench.visible(self.studio.run(source_id), actor, own=True)
+                if source.get("kind") != "workflow" or source.get("status") != "completed":
+                    raise ValueError("Select a completed workflow run")
+                definition = source.get("workflow_definition_id")
+                if not definition:
+                    path = self.studio._path("graph-runs", source_id)
+                    definition = (
+                        self.studio._read(path).get("workflow_id") if path.exists() else None
+                    )
+                if definition != target["source_workflow_id"] or text not in (
+                    source.get("output") or ""
+                ):
+                    raise ValueError(
+                        "Workflow or selected LinkedIn copy does not match the saved run"
+                    )
             metadata = item.get("metadata", {})
             if not isinstance(metadata, dict) or set(metadata) - {
                 "link_url",
@@ -233,8 +270,30 @@ class StudioCampaigns:
                 "status": "draft",
                 "state": state.to_dict(),
             }
+            if target:
+                record["linkedin_target"] = target
+                if source_id:
+                    record["source_run_id"] = source_id
             self.write(record)
             return record
+
+    def check_target(self, record, payload, *, review=False):
+        if "linkedin" not in record["state"]["campaign"]["channels"]:
+            return
+        target = record.get("linkedin_target")
+        if not target and self.factory != self.default_adapter and not routes():
+            return  # legacy embedded publisher owns its own account policy
+        if (
+            self.factory != self.default_adapter
+            or not target
+            or target_for(target["workflow_id"]) != target
+        ):
+            raise ValueError("Choose the LinkedIn destination again and save a new revision")
+        if review and (
+            payload.get("linkedin_target") != target
+            or record.get("validation", {}).get("linkedin_target") != target
+        ):
+            raise ValueError("Review the exact validated LinkedIn destination")
 
     def approve(self, identity, payload, actor, approved):
         with self.studio.lock:
@@ -249,6 +308,8 @@ class StudioCampaigns:
                 raise ValueError("Validate this exact revision before approving it")
             if approved and not record.get("validation", {}).get("passed"):
                 raise ValueError("Resolve content or account validation errors before approving")
+            if approved:
+                self.check_target(record, payload, review=True)
             state = self.state(record)
             state.add_approval(
                 ApprovalDecision(
@@ -275,6 +336,7 @@ class StudioCampaigns:
             raise ValueError(
                 "Review and approve the current revision, then explicitly confirm publishing"
             )
+        self.check_target(record, payload, review=action == "publish")
         payload["task"] = ("Publish " if action == "publish" else "Validate ") + record["name"]
 
     async def execute(self, run_id, payload):
@@ -297,7 +359,13 @@ class StudioCampaigns:
             adapters = {}
             for item in state.content_bundle.platforms:
                 try:
-                    adapter = self.factory(item.platform, self.workbench.owner(actor))
+                    owner = self.workbench.owner(actor)
+                    if item.platform == "linkedin" and record.get("linkedin_target"):
+                        adapter = await asyncio.to_thread(
+                            self.linkedin_adapter, owner, record["linkedin_target"]
+                        )
+                    else:
+                        adapter = self.factory(item.platform, owner)
                     adapters[item.platform] = (
                         await adapter if inspect.isawaitable(adapter) else adapter
                     )
@@ -355,6 +423,11 @@ class StudioCampaigns:
                     validation={
                         "revision": record["revision"],
                         "passed": passed,
+                        **(
+                            {"linkedin_target": record["linkedin_target"]}
+                            if passed and record.get("linkedin_target")
+                            else {}
+                        ),
                         "outcomes": outcomes,
                     },
                 )

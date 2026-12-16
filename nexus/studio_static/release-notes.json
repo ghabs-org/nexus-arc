@@ -9,6 +9,7 @@
       "status": "unreleased",
       "title": "Changes awaiting a new release",
       "changes": [
+        "LinkedIn campaigns can select a configured workflow and organization. Validation checks OAuth, page role and identity. Review shows the page URN alongside the exact copy, and a changed mapping requires a new revision.",
         "Studio refreshes model lists daily and checks for account changes. Providers & models shows CLI updates and a manual refresh button. Auto and model suggestions skip models rejected by your account for 24 hours.",
         "Antigravity suggestions and Auto routing now include Gemini 4 Neon, Carbon and Hydrogen. Removed Argon, Gemini 3.8 Flash and GPT-OSS from Antigravity defaults.",
         "OpenAI and Codex now suggest GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol without changing the default selection.",
