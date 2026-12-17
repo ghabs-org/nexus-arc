@@ -517,8 +517,7 @@ Apache License 2.0 - see [LICENSE](LICENSE) for details.
 - **Documentation**: https://nexus-arc.readthedocs.io *(Coming Soon! For now, see the `docs/` directory)*
 - **Comparison Guide**: [vs Google ADK, LangChain, CrewAI](docs/COMPARISON.md)
 - **Issues**: https://github.com/ghabs-org/nexus-arc/issues
-- **Discord**: https://discord.gg/nexus-arc
-- **Email**: support@nexus-arc.dev
+- **Email**: info@ghabs.me
 
 ---
 
