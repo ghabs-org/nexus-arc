@@ -92,6 +92,9 @@ def test_studio_linkedin_consent(browser_routes, monkeypatch):
     assert response.status_code == 200 and 'HttpOnly' in response.headers['Set-Cookie']
     assert set(response.json) == {'authorization_url'}
     query = parse_qs(urlsplit(response.json['authorization_url']).query)
+    settings = client.get('/auth/studio/apps/linkedin').json
+    assert settings['client_id'] is None
+    assert query['redirect_uri'] == [settings['callback']]
     assert set(query['scope'][0].split()) == {'openid', 'profile', 'r_organization_admin', 'w_organization_social'}
     state = query['state'][0]
     assert auth._assert_valid_callback_session(state, 'linkedin').nexus_id == 'canonical'
@@ -489,3 +492,54 @@ def test_login_exposes_copilot_and_explicit_opencode_api_key_shortcuts(browser_r
     assert b"Connect Copilot" in response.data
     assert b"Set up OpenCode API key" in response.data
     assert b"OpenCode requires its own API key" in response.data
+
+
+@pytest.mark.parametrize("provider", ["linkedin", "meta", "x"])
+def test_studio_app_registration(browser_routes, monkeypatch, tmp_path, provider):
+    from nexus.core.auth import social_apps
+    web, _ = browser_routes
+    client = web.app.test_client()
+    client.set_cookie(web._WEB_SESSION_COOKIE_NAME, 'browser')
+    monkeypatch.setattr(web._browser_login, 'connection_owner', lambda sid: 'canonical')
+    monkeypatch.setenv("NEXUS_OAUTH_APP_DIR", str(tmp_path))
+    monkeypatch.setenv("NEXUS_OAUTH_APP_ADMINS", "other")
+    endpoint = '/auth/studio/apps/' + provider
+    headers = {'Origin': 'http://localhost'}
+    form = dict(client_id='test-app', secret='private-value')
+    assert client.get(endpoint).json['managed']
+    for suffix in ('_ID', '_SECRET'):
+        monkeypatch.delenv(social_apps.PREFIXES[provider] + suffix)
+    assert client.post(endpoint, data=form, headers=headers).status_code == 403
+    monkeypatch.setenv("NEXUS_OAUTH_APP_ADMINS", "canonical")
+    assert client.post(endpoint, data=form).status_code == 403
+    result = client.post(endpoint, data=form, headers=headers)
+    assert result.json['client_id'] == 'test-app'
+    assert result.json['configured'] and b'private-value' not in result.data
+    assert b'private-value' not in next(tmp_path.glob('*.enc')).read_bytes()
+    assert web._browser_login.onboarding._social_app(provider) == ('test-app', 'private-value')
+    assert web._browser_login.provider_client_id(provider) == 'test-app'
+
+
+def test_studio_linkedin_retry_profile_after_scope_denial(browser_routes, monkeypatch):
+    web, exchanges = browser_routes
+    client = web.app.test_client()
+    client.set_cookie(web._WEB_SESSION_COOKIE_NAME, 'browser')
+    monkeypatch.setattr(web._browser_login, 'connection_owner', lambda sid: 'canonical')
+    monkeypatch.setenv('NEXUS_LINKEDIN_SCOPES', 'openid profile email w_member_social r_verify')
+
+    def start(choice):
+        response = client.post('/auth/studio/linkedin', headers={'Origin': 'http://localhost'},
+                               data={'action': 'connect', 'organization_consent': choice})
+        return parse_qs(urlsplit(response.json['authorization_url']).query)
+
+    query = start('yes')
+    assert set(query['scope'][0].split()) == {'openid', 'profile', 'r_organization_admin', 'w_organization_social'}
+    callback = '/auth/linkedin/callback'
+    denied = client.get(callback, query_string={'error': 'unauthorized_scope_error', 'state': query['state'][0]})
+    assert denied.status_code == 400 and b'Profile only' in denied.data and not exchanges
+    retry = start('no')
+    assert retry['scope'] == ['openid profile']
+    assert retry['state'] != query['state']
+    done = client.get(callback, query_string={'state': retry['state'][0], 'code': 'fixture'})
+    assert done.status_code == 303 and done.location == '/#connectors'
+    assert exchanges == [('linkedin', 'fixture')]

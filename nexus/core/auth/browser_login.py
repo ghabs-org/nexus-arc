@@ -16,7 +16,7 @@ import time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from nexus.core.auth import oauth_onboarding_domain as onboarding
+from nexus.core.auth import oauth_onboarding_domain as onboarding, social_apps
 from nexus.core.auth.credential_crypto import decrypt_secret, encrypt_secret
 
 COOKIE_NAME = "nexus_browser_login"
@@ -77,19 +77,19 @@ def browser_cookie_requires_https(host: str) -> bool:
 
 
 def provider_client_id(provider: str) -> str:
-    key = "NEXUS_META_APP_ID" if provider == "meta" else f"NEXUS_{provider.upper()}_CLIENT_ID"
-    return str(os.getenv(key, "")).strip()
+    if provider in social_apps.PREFIXES:
+        return social_apps.credentials(provider)[0]
+    return os.getenv(f"NEXUS_{provider.upper()}_CLIENT_ID", "").strip()
 
 
 def configured_identity_providers() -> list[dict[str, str]]:
     """Return configured identity providers without exposing client credentials."""
-    return [
-        {"id": provider, "label": label}
-        for provider, label in PROVIDERS.items()
-        if provider_client_id(provider) and str(os.getenv(
-            "NEXUS_META_APP_SECRET" if provider == "meta" else f"NEXUS_{provider.upper()}_CLIENT_SECRET", ""
-        )).strip()
-    ]
+    def ready(provider):
+        if provider in social_apps.PREFIXES:
+            return social_apps.configured(provider)
+        return provider_client_id(provider) and os.getenv(f"NEXUS_{provider.upper()}_CLIENT_SECRET", "").strip()
+
+    return [{"id": provider, "label": label} for provider, label in PROVIDERS.items() if ready(provider)]
 
 
 def safe_return_path(value: str | None, default: str = "/") -> str:
@@ -127,13 +127,13 @@ def start_browser_connection(*, session_id: str, provider: str, next_path: str) 
     return _start_attempt(provider=provider, next_path=next_path, nexus_id=connection_owner(session_id), intent="connect")
 
 
-def start_linkedin_organization_connection(session_id: str) -> dict[str, str | int]:
+def start_studio_linkedin_connection(session_id: str, *, organization_consent: bool) -> dict[str, str | int]:
     return _start_attempt(provider="linkedin", next_path="/#connectors", nexus_id=connection_owner(session_id),
-                          intent="connect", organization_consent=True)
+                          intent="connect", organization_consent=organization_consent)
 
 
 def _start_attempt(*, provider: str, next_path: str, nexus_id: str, intent: str,
-                   organization_consent: bool = False) -> dict[str, str | int]:
+                   organization_consent: bool | None = None) -> dict[str, str | int]:
     if provider not in {item["id"] for item in configured_identity_providers()}:
         raise ValueError("This identity provider is not configured.")
     session_id = onboarding.create_login_session_for_user(
@@ -141,10 +141,12 @@ def _start_attempt(*, provider: str, next_path: str, nexus_id: str, intent: str,
         chat_platform=f"web-{intent}",
     )
     try:
-        if organization_consent:
+        if organization_consent is not None:
             if provider != "linkedin" or intent != "connect":
                 raise ValueError("Invalid organization connection")
-            url, state = onboarding.start_linkedin_oauth(session_id, organization_consent=True)
+            url, state = onboarding.start_linkedin_oauth(
+                session_id, organization_consent=organization_consent, profile_only=not organization_consent,
+            )
         else:
             url, state = onboarding.start_oauth_flow(session_id, provider=provider)
         payload = json.dumps({

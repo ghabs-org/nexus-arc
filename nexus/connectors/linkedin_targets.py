@@ -60,8 +60,8 @@ def verify_organization(token: str, target: dict[str, str]) -> None:
     """Verify app, grant, member role, and exact page identity; reject redirects and stale bindings."""
     if target_for(target["workflow_id"]) != target:
         raise LinkedInConnectorError("LinkedIn route changed; revise and validate the draft")
-    client_id = os.getenv("NEXUS_LINKEDIN_CLIENT_ID")
-    secret = os.getenv("NEXUS_LINKEDIN_CLIENT_SECRET")
+    from nexus.core.auth.social_apps import credentials
+    client_id, secret = credentials("linkedin")
     if not token or not client_id or not secret:
         raise LinkedInConnectorError("LinkedIn OAuth credentials are missing")
     try:

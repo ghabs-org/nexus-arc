@@ -213,21 +213,9 @@ def _oauth_provider_configured(provider: str) -> bool:
             str(os.getenv("NEXUS_GITLAB_CLIENT_ID", "")).strip()
             and str(os.getenv("NEXUS_GITLAB_CLIENT_SECRET", "")).strip()
         )
-    if normalized == "linkedin":
-        return bool(
-            str(os.getenv("NEXUS_LINKEDIN_CLIENT_ID", "")).strip()
-            and str(os.getenv("NEXUS_LINKEDIN_CLIENT_SECRET", "")).strip()
-        )
-    if normalized == "x":
-        return bool(
-            str(os.getenv("NEXUS_X_CLIENT_ID", "")).strip()
-            and str(os.getenv("NEXUS_X_CLIENT_SECRET", "")).strip()
-        )
-    if normalized == "meta":
-        return bool(
-            str(os.getenv("NEXUS_META_APP_ID", "")).strip()
-            and str(os.getenv("NEXUS_META_APP_SECRET", "")).strip()
-        )
+    from nexus.core.auth.social_apps import PREFIXES, configured
+    if normalized in PREFIXES:
+        return configured(normalized)
     return False
 
 
@@ -1080,9 +1068,48 @@ def _clear_browser_login_cookie(response):
     return response
 
 
+@app.route("/auth/studio/apps/<provider>", methods=["GET", "POST"])
+def studio_social_app(provider):
+    from nexus.core.auth import social_apps
+
+    def reply(code, **data):
+        return jsonify(data), code, {"Cache-Control": "no-store"}
+
+    if provider not in social_apps.PREFIXES:
+        return reply(404)
+    sid = request.cookies.get(_WEB_SESSION_COOKIE_NAME)
+    if not NEXUS_AUTH_ENABLED or not sid:
+        return reply(401)
+    try:
+        owner = _browser_login.connection_owner(sid)
+    except Exception:
+        return reply(401)
+    admins = os.getenv("NEXUS_OAUTH_APP_ADMINS", "").split(",")
+    allowed = bool(owner) and owner in {value.strip() for value in admins}
+    try:
+        managed = social_apps.managed(provider)
+        if request.method == "POST":
+            origin = request.headers.get("Origin")
+            if not allowed or managed or not origin or not _browser_login.browser_login_origin_allowed(
+                provider=provider, origin=origin, fetch_site=request.headers.get("Sec-Fetch-Site"),
+            ):
+                return reply(403)
+            social_apps.save(provider, request.form.get("client_id", "").strip(),
+                             request.form.get("secret", "").strip())
+        registration = social_apps.credentials(provider)
+        return reply(200, configured=all(registration), managed=managed,
+                     client_id=registration[0] if allowed else None,
+                     editable=allowed and not managed,
+                     callback=_browser_login.onboarding._oauth_callback_url(provider))
+    except ValueError:
+        return reply(400)
+    except Exception:
+        return reply(503)
+
+
 @app.route("/auth/studio/linkedin", methods=["GET", "POST"])
 def studio_linkedin():
-    """Cookie-bound status, explicit organization consent, or one read-only page check."""
+    """Cookie-bound status, explicit LinkedIn consent, or one read-only page check."""
     from nexus.connectors.linkedin import linkedin_connector_service as service
     from nexus.connectors.linkedin_targets import routes, target_for, verify_organization
 
@@ -1109,8 +1136,9 @@ def studio_linkedin():
         ):
             return reply("invalid_origin", 403)
         action = request.form.get("action")
-        if action == "connect" and request.form.get("organization_consent") == "yes":
-            result = _browser_login.start_linkedin_organization_connection(sid)
+        consent = request.form.get("organization_consent")
+        if action == "connect" and consent in {"yes", "no"}:
+            result = _browser_login.start_studio_linkedin_connection(sid, organization_consent=consent == "yes")
             response = jsonify(authorization_url=result["authorization_url"])
             response.set_cookie(_browser_login.COOKIE_NAME, str(result["context"]),
                                 max_age=int(result["max_age"]), path="/auth", httponly=True,
@@ -1181,6 +1209,11 @@ def _handle_browser_login_callback(provider: str):
             _browser_login.onboarding.update_auth_session(
                 session_id=record.session_id, status="expired", oauth_state_hash="",
             )
+            if provider == "linkedin" and request.args.get("error") == "unauthorized_scope_error":
+                raise ValueError(
+                    "LinkedIn has not granted this app a requested permission. "
+                    "In Connectors, try Profile only. For page publishing, check the app’s Community Management API access."
+                )
             raise ValueError("Sign-in was cancelled. Please start again.")
         result = _browser_login.complete_browser_login(
             context=context, provider=provider, state=state,
@@ -1189,7 +1222,11 @@ def _handle_browser_login_callback(provider: str):
     except Exception as exc:
         detail = str(exc) if isinstance(exc, ValueError) else "Sign-in could not complete. Please try again."
         response = make_response(_render_auth_message(
-            "Sign-in error", html.escape(detail) + ' <a href="/login">Return to sign in</a>.', status_code=400,
+            "Sign-in error", html.escape(detail) + (
+                ' <a href="/#connectors">Return to Connectors</a>.'
+                if provider == "linkedin" and getattr(record, "chat_platform", None) == "web-connect"
+                else ' <a href="/login">Return to sign in</a>.'
+            ), status_code=400,
         ))
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"

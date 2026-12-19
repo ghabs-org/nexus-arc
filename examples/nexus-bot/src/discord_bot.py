@@ -2333,12 +2333,8 @@ async def login_command(
         available_providers.append("github")
     if gitlab_oauth_ready:
         available_providers.append("gitlab")
-    if bool(os.getenv("NEXUS_LINKEDIN_CLIENT_ID") and os.getenv("NEXUS_LINKEDIN_CLIENT_SECRET")):
-        available_providers.append("linkedin")
-    if bool(os.getenv("NEXUS_X_CLIENT_ID") and os.getenv("NEXUS_X_CLIENT_SECRET")):
-        available_providers.append("x")
-    if bool(os.getenv("NEXUS_META_CLIENT_ID") and os.getenv("NEXUS_META_CLIENT_SECRET")):
-        available_providers.append("meta")
+    from nexus.core.auth.social_apps import PREFIXES, configured
+    available_providers.extend(p for p in PREFIXES if configured(p))
     if not available_providers:
         await interaction.response.send_message(
             "⚠️ No OAuth providers are configured. Ask an admin to configure GitHub/GitLab/LinkedIn/X/Meta OAuth.",

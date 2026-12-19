@@ -116,7 +116,7 @@ _INTEGRATIONS = (
             "Validate and publish posts with link metadata",
         ],
         ["nexus/connectors/linkedin.py", "nexus/adapters/social/linkedin_publisher.py"],
-        "Reuse the existing Nexus LinkedIn OAuth setup and stored account credentials. Campaign controls now support validation, revision approval and explicit publishing. OAuth account setup and profile management remain external.",
+        "Reuse the existing Nexus LinkedIn OAuth setup and stored account credentials. Campaign controls now support validation, revision approval and explicit publishing. Open OAuth app settings to register the app, then connect your account and verify page access.",
     ),
     _integration(
         "slack",
@@ -147,7 +147,7 @@ _INTEGRATIONS = (
             "Shared publishing result handling",
         ],
         ["nexus/adapters/social/x_publisher.py"],
-        "Configure the existing X publishing adapter with account credentials. Campaign controls now support validation, revision approval and explicit publishing. Account setup remains external.",
+        "Configure the existing X publishing adapter with account credentials. Campaign controls now support validation, revision approval and explicit publishing. Register the app in OAuth app settings. Account linking remains separate.",
     ),
     _integration(
         "meta",
@@ -156,7 +156,7 @@ _INTEGRATIONS = (
         "Page and media publishing through Meta.",
         ["Facebook page posts", "Instagram media publishing", "Content validation"],
         ["nexus/adapters/social/meta_publisher.py"],
-        "Use existing Nexus Meta OAuth and the publishing adapter with the appropriate page or Instagram account. Campaign controls now support validation, revision approval and explicit publishing. OAuth account setup remains external.",
+        "Use existing Nexus Meta OAuth and the publishing adapter with the appropriate page or Instagram account. Campaign controls now support validation, revision approval and explicit publishing. Register the app in OAuth app settings. Account linking remains separate.",
     ),
     _integration(
         "openclaw",
@@ -300,7 +300,7 @@ _CAPABILITIES = (
         "name": "Publishing campaigns",
         "summary": "Review per-channel drafts, approvals and publishing outcomes.",
         "sources": ["nexus/core/campaign.py", "nexus/plugins/builtin/social_publisher_plugin.py"],
-        "scope": "Save per-channel drafts, check content and required account fields, approve an exact revision and explicitly publish once. Uncertain outcomes require manual review. Account setup remains external.",
+        "scope": "Save per-channel drafts, check content and required account fields, approve an exact revision and explicitly publish once. Uncertain outcomes require manual review. Register the app in OAuth app settings. Account linking remains separate.",
         "studio_area": "campaigns",
     },
     {

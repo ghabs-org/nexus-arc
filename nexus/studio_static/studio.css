@@ -1072,3 +1072,38 @@ button.quiet:hover{background:var(--raised);color:var(--ink)}
 .run-router-steps h3{font-size:12px;margin:0 0 6px}
 .provider-router-view{font-size:11px;color:var(--muted);margin:4px 0 0}
 .route-preview{font-size:11px;color:var(--muted);margin:0 0 6px}
+
+/* Shared provider registration and personal LinkedIn consent */
+.social-settings{width:min(560px,calc(100vw - 24px));padding:clamp(18px,4vw,30px);max-height:90dvh;overflow-wrap:anywhere}
+.social-settings .social-head,.social-settings .social-url,.social-settings .social-buttons,.linkedin-account form{display:flex;align-items:center;gap:14px;justify-content:space-between}
+.social-settings h2,.social-settings h3{margin:0;color:var(--ink);letter-spacing:normal;text-transform:none;font-weight:600}
+.social-settings h2{font-size:22px;line-height:1.2}
+.social-settings h3{font-size:16px}
+.social-settings p,.linkedin-account{font-size:14px;line-height:1.5;color:var(--muted)}
+.social-settings p{margin:7px 0 14px}
+.social-settings section{margin:22px 0}
+.social-settings .social-url{padding:10px 12px;background:var(--canvas);border:1px solid var(--line);border-radius:8px}
+.social-settings code{white-space:normal;overflow-wrap:anywhere;font:13px/1.6 "IBM Plex Mono",monospace;color:var(--ink);user-select:all}
+.social-settings button,.linkedin-account button{flex:none;min-height:40px}
+.social-settings summary,.social-settings a{color:var(--accent);cursor:pointer}
+.social-settings summary{font-size:14px;padding:12px 0}
+.social-settings label{display:grid;gap:6px;margin:12px 0;font-size:14px;font-weight:500;color:var(--ink)}
+.social-settings input{width:100%;min-width:0;min-height:42px}
+.social-settings output,.social-settings [role=alert]{font-size:14px;color:var(--ink)}
+.social-settings output.match{color:var(--green)}
+.social-settings .social-buttons{justify-content:flex-end;margin-top:18px}
+.linkedin-account{grid-column:1/-1;display:grid;gap:10px}
+.linkedin-account form{margin:0;flex-wrap:wrap}
+.linkedin-account label{display:flex;gap:10px;align-items:flex-start;flex:1 1 300px;color:var(--ink);font-weight:400;line-height:1.5}
+.linkedin-account fieldset{min-width:0;flex:1 1 350px;border:0;padding:0;margin:0;display:grid;gap:12px}
+.linkedin-account legend{padding:0 0 10px;font-weight:600;color:var(--ink)}
+.linkedin-account label span{color:var(--muted)}
+.linkedin-account label strong{display:block;color:var(--ink)}
+.linkedin-account input[type=radio]{flex:none;width:17px;height:17px;margin:2px 0}
+@media(max-width:540px){
+  .social-settings .social-url{align-items:stretch;flex-direction:column;gap:8px}
+  .social-settings input{font-size:16px}
+  .social-settings button,.linkedin-account button{min-height:44px}
+  .social-settings .social-buttons{flex-wrap:wrap;gap:8px}
+  .linkedin-account form button{width:100%}
+}

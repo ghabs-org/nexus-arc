@@ -514,3 +514,11 @@ Optional `--grpc` also sends the same message with the official generated A2A
 client and verifies that it resolves to the existing task. Install
 `nexus-arc[studio-grpc]` first. Listener stays on loopback, advertises only while
 running and closes with Studio. Non-loopback use requires TLS credentials.
+
+### Studio social OAuth apps
+
+Set `NEXUS_OAUTH_APP_ADMINS` on the webhook service to a comma-separated list of trusted Nexus account IDs. An empty list disables changes. Use HTTPS and route the same site's `/auth/` paths to this service. Set `NEXUS_PUBLIC_BASE_URL` to the public site URL and keep the existing `NEXUS_CREDENTIALS_MASTER_KEY` stable. Share a private persistent `NEXUS_OAUTH_APP_DIR` across auth and bot processes using the same key. The default is `~/.local/state/nexus/oauth-apps`.
+
+Sign in through GitHub or GitLab. In Connectors, expand OAuth app setup for LinkedIn, X or Meta. Register the displayed callback in the provider console and save the app ID and secret in Studio. Saving applies to all accounts and does not grant account permissions. LinkedIn users can then connect and verify configured organization routes. X and Meta still require separate account linking.
+
+If either credential is set in the environment, the server owns that pair. Complete or remove both environment values before switching management. Back up the encrypted directory separately from the master key.

@@ -1281,10 +1281,17 @@ def _linkedin_oauth_scopes() -> str:
     return " ".join(deduped)
 
 
-def start_linkedin_oauth(session_id: str, *, organization_consent: bool = False) -> tuple[str, str]:
+def _social_app(provider):
+    from nexus.core.auth.social_apps import credentials
+    pair = credentials(provider)
+    if not all(pair):
+        raise ValueError(f"{provider} OAuth app not configured")
+    return pair
+
+
+def start_linkedin_oauth(session_id: str, *, organization_consent: bool = False, profile_only: bool = False) -> tuple[str, str]:
     """Start LinkedIn OAuth 2.0 PKCE flow. Returns (auth_url, state)."""
-    client_id = _required_env("NEXUS_LINKEDIN_CLIENT_ID")
-    _required_env("NEXUS_LINKEDIN_CLIENT_SECRET")
+    client_id = _social_app("linkedin")[0]
     state = secrets.token_urlsafe(32)
     resolved_session_id = resolve_login_session_id(session_id)
     record = get_auth_session(str(resolved_session_id))
@@ -1302,14 +1309,15 @@ def start_linkedin_oauth(session_id: str, *, organization_consent: bool = False)
         last_error="",
     )
     callback_url = _oauth_callback_url("linkedin")
-    scopes = "openid profile" if getattr(record, "chat_platform", None) == "web-login" else _linkedin_oauth_scopes()
     if organization_consent:
-        if record.chat_platform != "web-connect":
-            raise ValueError("Organization permissions require a browser connection")
-        grants = dict.fromkeys(scopes.split() + ["openid", "profile", "w_organization_social"])
-        if "rw_organization_admin" not in grants:
-            grants["r_organization_admin"] = None
-        scopes = " ".join(grants)
+        if record.chat_platform != "web-connect" or profile_only:
+            raise ValueError("Invalid organization connection")
+        admin = "rw_organization_admin" if "rw_organization_admin" in _linkedin_oauth_scopes().split() else "r_organization_admin"
+        scopes = f"openid profile w_organization_social {admin}"
+    elif profile_only or getattr(record, "chat_platform", None) == "web-login":
+        scopes = "openid profile"
+    else:
+        scopes = _linkedin_oauth_scopes()
     query = urlencode({
         "response_type": "code",
         "client_id": client_id,
@@ -1324,8 +1332,7 @@ def complete_linkedin_oauth(*, code: str, state: str) -> dict[str, Any]:
     """Complete LinkedIn callback and persist credentials."""
     session_record = _assert_valid_callback_session(state, "linkedin")
 
-    client_id = _required_env("NEXUS_LINKEDIN_CLIENT_ID")
-    client_secret = _required_env("NEXUS_LINKEDIN_CLIENT_SECRET")
+    client_id, client_secret = _social_app("linkedin")
     callback_url = _oauth_callback_url("linkedin")
 
     # Exchange code for token
@@ -1389,7 +1396,7 @@ def complete_linkedin_oauth(*, code: str, state: str) -> dict[str, Any]:
 
 def start_x_oauth(session_id: str) -> tuple[str, str]:
     """Start X OAuth 2.0 PKCE flow. Returns (auth_url, state)."""
-    client_id = _required_env("NEXUS_X_CLIENT_ID")
+    client_id = _social_app("x")[0]
     state = secrets.token_urlsafe(32)
     # Generate PKCE code_verifier + challenge
     code_verifier = secrets.token_urlsafe(43)
@@ -1438,8 +1445,7 @@ def complete_x_oauth(*, code: str, state: str) -> dict[str, Any]:
     if last_error.startswith("pkce:"):
         code_verifier = last_error[5:]
 
-    client_id = _required_env("NEXUS_X_CLIENT_ID")
-    client_secret = _required_env("NEXUS_X_CLIENT_SECRET")
+    client_id, client_secret = _social_app("x")
     callback_url = _oauth_callback_url("x")
 
     # Exchange code for token (Basic auth with client_id:secret)
@@ -1515,8 +1521,7 @@ def _meta_graph_url(path: str) -> str:
 
 def start_meta_oauth(session_id: str) -> tuple[str, str]:
     """Start Meta OAuth 2.0 flow. Returns (auth_url, state)."""
-    app_id = _required_env("NEXUS_META_APP_ID")
-    _required_env("NEXUS_META_APP_SECRET")
+    app_id = _social_app("meta")[0]
     state = secrets.token_urlsafe(32)
 
     resolved_session_id = resolve_login_session_id(session_id)
@@ -1550,8 +1555,7 @@ def complete_meta_oauth(*, code: str, state: str) -> dict[str, Any]:
     """Complete Meta callback, exchange for long-lived page token, persist credentials."""
     session_record = _assert_valid_callback_session(state, "meta")
 
-    app_id = _required_env("NEXUS_META_APP_ID")
-    app_secret = _required_env("NEXUS_META_APP_SECRET")
+    app_id, app_secret = _social_app("meta")
     callback_url = _oauth_callback_url("meta")
 
     # Step 1: Exchange code for short-lived user token
