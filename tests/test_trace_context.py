@@ -49,3 +49,21 @@ def test_linkedin_headers_carry_traceparent():
     assert "traceparent" not in LinkedInClient("t").build_headers()
     with trace_span() as span:
         assert LinkedInClient("t").build_headers()["traceparent"] == span.traceparent
+
+
+def test_completion_comment_stamps_trace_id_and_run_as():
+    from nexus.core.completion import CompletionSummary, build_completion_comment
+
+    plain = build_completion_comment(CompletionSummary(agent_type="dev", summary="done"))
+    assert "**Trace ID:**" not in plain
+    assert "**Run As:**" not in plain
+
+    explicit = build_completion_comment(
+        CompletionSummary(agent_type="dev", summary="done", trace_id="abc123", run_as="agent-1")
+    )
+    assert "**Trace ID:** `abc123`" in explicit
+    assert "**Run As:** `agent-1`" in explicit
+
+    with trace_span(traceparent=VALID) as span:
+        implicit = build_completion_comment(CompletionSummary(agent_type="dev", summary="done"))
+    assert f"**Trace ID:** `{span.trace_id}`" in implicit

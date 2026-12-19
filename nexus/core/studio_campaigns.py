@@ -101,6 +101,20 @@ class StudioCampaigns:
         values = {}
         if self.studio.team:
             self.studio.team.assert_execution(identity)
+            if platform == "x" or platform.startswith("meta_"):
+                from nexus.connectors.run_as import RunAsContext, run_as_authority
+
+                connector = "meta" if platform.startswith("meta_") else platform
+                run_as_authority.authorize(
+                    RunAsContext.self_service(
+                        str(identity),
+                        [f"{connector}.connection.use"],
+                        actor_kind="workflow",
+                        workflow_id=f"social:{platform}",
+                    ),
+                    connector=connector,
+                    action="connection.use",
+                )
             from nexus.core.auth.credential_crypto import decrypt_secret
             from nexus.core.auth.credential_store import get_user_credentials
 

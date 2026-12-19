@@ -345,3 +345,49 @@ Manage grants over the authenticated command bridge:
 `start_workflow`, `complete_step`, transition/completion callbacks, and
 audit events (`trace_id` and `span_id`), persisting `traceparent` and
 `trace_id` in `workflow.metadata`.
+
+## Unified MCP endpoint
+
+Studio exposes a unified Streamable HTTP MCP server at `POST /api/mcp`
+(tailnet URL: `https://arc.ghabs.me/api/mcp`) alongside the per-entrypoint
+endpoints at `POST /api/mcp/<entrypoint_id>`.
+
+- Auth: set `NEXUS_STUDIO_MCP_TOKEN` and send `Authorization: Bearer <token>`
+  (or use an authenticated Studio team session cookie).
+- Optional headers:
+  - `traceparent`: W3C trace context continued across tool calls and recorded
+    on Studio runs and run-as audit records.
+  - `X-Principal-Id`: caller principal passed to run-as checks.
+- Protocol: Streamable HTTP with `POST /api/mcp` (`initialize`, `ping`,
+  `notifications/*`, `tools/*`, `resources/*`, `prompts/*`), `GET /api/mcp`
+  (SSE with `Accept: text/event-stream`), and `DELETE /api/mcp` (session close
+  via `Mcp-Session-Id`). Stateless `POST` calls without `Mcp-Session-Id` also
+  work.
+- Tools cover Studio status, catalog read/authoring (`save_agent`,
+  `save_workflow`, `save_catalog_item`, `archive_catalog_item`), runs
+  (`list_runs`, `get_run`, `start_run`, `cancel_run`), entrypoint A2A tasks,
+  evaluation reports, Agent Link connected agents, run-as grants
+  (`list_run_as_grants`, `create_run_as_grant`, `revoke_run_as_grant`),
+  LinkedIn connector actions (`linkedin_auth_status`, `linkedin_publish`),
+  per-agent memory (`agent_memory_*`), sandboxed volumes (`*_volume`,
+  `volume_*`), cross-worker cancellation status (`get_cancel_status`), and
+  runtime guardrails (`guardrails_status`).
+
+Runtime guardrail environment variables:
+
+- `NEXUS_TOOL_MAX_WALL_SECONDS` (default `30`)
+- `NEXUS_DISK_MIN_FREE_MB` (default `100`)
+- `NEXUS_VOLUME_MAX_WRITE_MB` (default `16`)
+
+```json
+{
+  "mcpServers": {
+    "nexus-arc": {
+      "url": "https://arc.ghabs.me/api/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NEXUS_STUDIO_MCP_TOKEN}"
+      }
+    }
+  }
+}
+```

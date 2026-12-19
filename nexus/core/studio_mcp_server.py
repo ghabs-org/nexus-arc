@@ -4,17 +4,59 @@ Only the selected bearer entrypoint is exposed. Polling, cancellation and human
 input use the same durable tasks as A2A. Approval gates remain in Nexus Studio.
 """
 
+import base64
+import hmac
 import json
+import os
+import re
+import threading
+import uuid
+from datetime import UTC, datetime, timedelta
 
+from nexus.connectors.run_as import (
+    DelegationGrant,
+    RunAsContext,
+    resolve_mode,
+    run_as_authority,
+)
 from nexus.core.studio_a2a_server import A2AError
+from nexus.core.studio_catalog import KINDS as CATALOG_KINDS
 from nexus.core.studio_catalog import _text
+from nexus.core.trace_context import current_trace_id
+
+UNIFIED_MCP_TOKEN_ENV = "NEXUS_STUDIO_MCP_TOKEN"
+_ALL_LIST_KINDS = ("agents", "workflows", *CATALOG_KINDS)
 
 
 class StudioMCPServer:
     def __init__(self, studio):
         self.studio = studio
+        self._sessions: dict[str, threading.Event] = {}
+        self._sessions_lock = threading.Lock()
 
-    def authorize(self, identity, bearer):
+    def create_session(self) -> str:
+        session_id = uuid.uuid4().hex
+        with self._sessions_lock:
+            self._sessions[session_id] = threading.Event()
+        return session_id
+
+    def has_session(self, session_id: str) -> bool:
+        with self._sessions_lock:
+            return session_id in self._sessions
+
+    def session_event(self, session_id: str) -> threading.Event | None:
+        with self._sessions_lock:
+            return self._sessions.get(session_id)
+
+    def close_session(self, session_id: str) -> bool:
+        with self._sessions_lock:
+            evt = self._sessions.pop(session_id, None)
+        if evt is not None:
+            evt.set()
+            return True
+        return False
+
+    def authorize(self, identity, bearer, *, principal_id=None):
         record = self.studio.catalog.get("entrypoints", identity)
         if not record["data"].get("mcp_enabled") or not self.studio.operations.authorize_entrypoint(
             identity, bearer
@@ -22,7 +64,30 @@ class StudioMCPServer:
             raise PermissionError("MCP entrypoint authorization required")
         if self.studio.team:
             self.studio.team.assert_execution(record.get("owner_id"))
+        owner_id = record.get("owner_id")
+        if owner_id:
+            ctx = RunAsContext(
+                principal_id=str(principal_id or owner_id),
+                acting_for=str(owner_id),
+                actor_kind="agent",
+                scopes=frozenset({"mcp.entrypoint.invoke"}),
+                workflow_id=f"entrypoint:{identity}",
+            )
+            run_as_authority.authorize(ctx, connector="mcp", action="entrypoint.invoke")
         return record
+
+    def authorize_unified(self, bearer, *, actor=None):
+        expected = os.getenv(UNIFIED_MCP_TOKEN_ENV, "").strip()
+        token = str(bearer or "").strip()
+        if expected and token and hmac.compare_digest(token, expected):
+            principal = (
+                actor.get("nexus_id") if isinstance(actor, dict) and actor.get("nexus_id") else None
+            )
+            return {"principal_id": principal or "mcp-operator", "actor": actor}
+        if actor:
+            principal = actor.get("nexus_id") if isinstance(actor, dict) else None
+            return {"principal_id": principal or "mcp-operator", "actor": actor}
+        raise PermissionError("Unified MCP authorization required")
 
     @staticmethod
     def tools(record):
@@ -186,5 +251,1020 @@ class StudioMCPServer:
                         "text": "Task action failed. Review its ID, required input, permissions and Activity before resubmitting.",
                     }
                 ],
+                "isError": True,
+            }
+
+    @staticmethod
+    def unified_tools():
+        kind_schema = {"type": "string", "enum": list(_ALL_LIST_KINDS)}
+        return [
+            {
+                "name": "studio_status",
+                "description": "Return Studio mode, run-as enforcement mode, active trace ID, and resource counts.",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "list_catalog",
+                "description": "List Studio agents, workflows, or catalog resources (prompts, skills, artifacts, toolsets, evaluations, datasets, evaluators, experiments, schedules, connectors, entrypoints, models, externalagents, decisionmodels).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kind": kind_schema,
+                        "archived": {"type": "boolean"},
+                    },
+                    "required": ["kind"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "get_catalog_item",
+                "description": "Fetch a single agent, workflow, or catalog item by kind and ID.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kind": kind_schema,
+                        "id": {"type": "string"},
+                        "archived": {"type": "boolean"},
+                    },
+                    "required": ["kind", "id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "list_runs",
+                "description": "List recent Studio runs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}},
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "get_run",
+                "description": "Inspect a single Studio run by ID.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"run_id": {"type": "string"}},
+                    "required": ["run_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "start_run",
+                "description": "Queue a Studio agent (chat) or workflow run.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target_kind": {"type": "string", "enum": ["agent", "workflow"]},
+                        "target_id": {"type": "string"},
+                        "task": {"type": "string", "maxLength": 16000},
+                        "provider": {"type": "string"},
+                        "input": {},
+                    },
+                    "required": ["target_kind", "target_id", "task"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "cancel_run",
+                "description": "Request cancellation of a Studio run.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"run_id": {"type": "string"}},
+                    "required": ["run_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "entrypoint_submit_task",
+                "description": "Submit a durable A2A task to a configured Studio entrypoint.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "entrypoint_id": {"type": "string"},
+                        "task": {"type": "string", "maxLength": 16000},
+                        "request_id": {"type": "string", "maxLength": 150},
+                        "input": {"description": "Optional structured workflow input"},
+                        "files": {
+                            "type": "array",
+                            "maxItems": 5,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": {"type": "string", "maxLength": 200},
+                                    "bytes": {"type": "string"},
+                                },
+                                "required": ["name", "bytes"],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    "required": ["entrypoint_id", "task", "request_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "entrypoint_get_task",
+                "description": "Inspect an A2A task submitted to an entrypoint.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "entrypoint_id": {"type": "string"},
+                        "task_id": {"type": "string"},
+                    },
+                    "required": ["entrypoint_id", "task_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "entrypoint_cancel_task",
+                "description": "Cancel an A2A task submitted to an entrypoint.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "entrypoint_id": {"type": "string"},
+                        "task_id": {"type": "string"},
+                    },
+                    "required": ["entrypoint_id", "task_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "entrypoint_provide_input",
+                "description": "Continue an entrypoint task awaiting typed user input.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "entrypoint_id": {"type": "string"},
+                        "task_id": {"type": "string"},
+                        "request_id": {"type": "string", "maxLength": 150},
+                        "input": {},
+                    },
+                    "required": ["entrypoint_id", "task_id", "request_id", "input"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "list_evaluation_reports",
+                "description": "List recent Studio evaluation reports.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}},
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "get_evaluation_report",
+                "description": "Fetch a single evaluation report by ID.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"report_id": {"type": "string"}},
+                    "required": ["report_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "list_linked_agents",
+                "description": "List external agents registered for Agent Link and their live connection status.",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "list_run_as_grants",
+                "description": "List run-as delegation grants.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "grantor": {"type": "string"},
+                        "grantee": {"type": "string"},
+                        "include_expired": {"type": "boolean"},
+                    },
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "create_run_as_grant",
+                "description": "Create a persistent run-as delegation grant.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "grantor": {"type": "string"},
+                        "grantee": {"type": "string"},
+                        "scopes": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                        "ttl_seconds": {"type": "number"},
+                        "expires_at": {"type": "string"},
+                        "grant_id": {"type": "string"},
+                    },
+                    "required": ["grantor", "grantee", "scopes"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "revoke_run_as_grant",
+                "description": "Revoke a run-as delegation grant by ID.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"grant_id": {"type": "string"}},
+                    "required": ["grant_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "linkedin_auth_status",
+                "description": "Check stored LinkedIn connector auth status for a Nexus user ID.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"nexus_id": {"type": "string"}},
+                    "required": ["nexus_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "linkedin_publish",
+                "description": "Publish or dry-run a LinkedIn text post through the run-as enforced connector.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "content": {"type": "string"},
+                        "campaign_id": {"type": "string"},
+                        "nexus_id": {"type": "string"},
+                        "dry_run": {"type": "boolean"},
+                        "idempotency_key": {"type": "string"},
+                    },
+                    "required": ["content", "campaign_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "agent_memory_put",
+                "description": "Store a key/value entry in an agent's capped, audited memory store.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "agent_id": {"type": "string"},
+                        "key": {"type": "string"},
+                        "value": {"type": "string"},
+                    },
+                    "required": ["agent_id", "key", "value"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "agent_memory_get",
+                "description": "Read a key from an agent's memory store.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"agent_id": {"type": "string"}, "key": {"type": "string"}},
+                    "required": ["agent_id", "key"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "agent_memory_delete",
+                "description": "Delete a key from an agent's memory store and record an audit entry.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"agent_id": {"type": "string"}, "key": {"type": "string"}},
+                    "required": ["agent_id", "key"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "agent_memory_list",
+                "description": "List all memory entries for an agent.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"agent_id": {"type": "string"}},
+                    "required": ["agent_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "agent_memory_usage",
+                "description": "Return current entry/byte usage and configured limits for an agent.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"agent_id": {"type": "string"}},
+                    "required": ["agent_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "agent_memory_audit",
+                "description": "Return recent memory write/delete audit entries for an agent.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "agent_id": {"type": "string"},
+                        "limit": {"type": "integer", "minimum": 1, "maximum": 500},
+                    },
+                    "required": ["agent_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "list_volumes",
+                "description": "List named Studio volumes.",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "create_volume",
+                "description": "Create a named sandboxed volume.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "read_only": {"type": "boolean"},
+                        "description": {"type": "string"},
+                    },
+                    "required": ["name"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "delete_volume",
+                "description": "Delete a named volume and its contents.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"name": {"type": "string"}},
+                    "required": ["name"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "volume_list_files",
+                "description": "List files inside a volume.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"volume": {"type": "string"}, "prefix": {"type": "string"}},
+                    "required": ["volume"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "volume_read_file",
+                "description": "Read a file from a volume (utf-8 or base64).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "volume": {"type": "string"},
+                        "path": {"type": "string"},
+                        "encoding": {"type": "string", "enum": ["utf-8", "base64"]},
+                    },
+                    "required": ["volume", "path"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "volume_write_file",
+                "description": "Write a file into a writable volume (guarded by disk reserve and max size).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "volume": {"type": "string"},
+                        "path": {"type": "string"},
+                        "content": {"type": "string"},
+                        "encoding": {"type": "string", "enum": ["utf-8", "base64"]},
+                    },
+                    "required": ["volume", "path", "content"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "volume_delete_file",
+                "description": "Delete a file from a writable volume.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"volume": {"type": "string"}, "path": {"type": "string"}},
+                    "required": ["volume", "path"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "volume_copy_file",
+                "description": "Copy a file between two volumes.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "src_volume": {"type": "string"},
+                        "src_path": {"type": "string"},
+                        "dst_volume": {"type": "string"},
+                        "dst_path": {"type": "string"},
+                    },
+                    "required": ["src_volume", "src_path", "dst_volume", "dst_path"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "get_cancel_status",
+                "description": "Inspect cross-worker cancellation status for a run ID.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {"run_id": {"type": "string"}},
+                    "required": ["run_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "guardrails_status",
+                "description": "Return configured tool compute budgets and disk free-space guard status.",
+                "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "save_agent",
+                "description": "Create or update a Studio agent definition.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                        "instructions": {"type": "string"},
+                        "provider": {"type": "string"},
+                        "model": {"type": "string"},
+                        "description": {"type": "string"},
+                    },
+                    "required": ["name", "instructions", "provider"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "save_workflow",
+                "description": "Create or update a Studio workflow definition.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                        "description": {"type": "string"},
+                        "document": {"type": "object"},
+                        "steps": {"type": "array"},
+                    },
+                    "required": ["name"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "save_catalog_item",
+                "description": "Create or update a Studio catalog resource (prompts, skills, artifacts, toolsets, evaluations, datasets, evaluators, experiments, schedules, connectors, entrypoints, models, externalagents, decisionmodels).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": list(CATALOG_KINDS)},
+                        "id": {"type": "string"},
+                        "name": {"type": "string"},
+                        "description": {"type": "string"},
+                        "data": {"type": "object"},
+                    },
+                    "required": ["kind", "name", "data"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "archive_catalog_item",
+                "description": "Archive a Studio catalog resource.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "kind": {"type": "string", "enum": list(CATALOG_KINDS)},
+                        "id": {"type": "string"},
+                        "revision": {"type": "integer"},
+                    },
+                    "required": ["kind", "id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+        ]
+
+    def _linked_agents_snapshot(self):
+        hub = self.studio.external.link
+        items = []
+        for record in self.studio.catalog.list("externalagents"):
+            if record.get("data", {}).get("transport") != "link":
+                continue
+            try:
+                card = hub.card(record)
+                items.append({**card, "connected": bool(card.get("connected"))})
+            except ValueError:
+                items.append(
+                    {
+                        "id": record["id"],
+                        "name": record.get("name") or record["id"],
+                        "transport": "link",
+                        "connected": False,
+                    }
+                )
+        return items
+
+    @staticmethod
+    def _serialize_grant(grant):
+        return {
+            "grant_id": grant.grant_id,
+            "grantor": grant.grantor,
+            "grantee": grant.grantee,
+            "scopes": sorted(grant.scopes),
+            "expires_at": grant.expires_at.isoformat() if grant.expires_at else None,
+            "active": grant.is_active(datetime.now(tz=UTC)),
+        }
+
+    def _call_unified_tool(self, name, arguments, *, principal_id, actor):
+        if name == "studio_status":
+            linked = self._linked_agents_snapshot()
+            return {
+                "mode": "team" if self.studio.team else "desktop",
+                "run_as_mode": resolve_mode(),
+                "trace_id": current_trace_id(),
+                "counts": {
+                    "agents": len(self.studio.definitions("agents")),
+                    "workflows": len(self.studio.definitions("workflows")),
+                    "entrypoints": len(self.studio.catalog.list("entrypoints")),
+                    "runs": len(self.studio.records("runs", limit=100)),
+                    "linked_agents": len(linked),
+                    "linked_agents_connected": sum(1 for item in linked if item.get("connected")),
+                },
+            }
+        if name == "list_catalog":
+            kind = arguments["kind"]
+            if kind in {"agents", "workflows"}:
+                return {"items": self.studio.definitions(kind)}
+            return {
+                "items": self.studio.catalog.list(kind, archived=bool(arguments.get("archived")))
+            }
+        if name == "get_catalog_item":
+            kind, item_id = arguments["kind"], arguments["id"]
+            if kind in {"agents", "workflows"}:
+                return {"id": item_id, "document": self.studio.definition(kind, item_id)}
+            return self.studio.catalog.get(kind, item_id, archived=bool(arguments.get("archived")))
+        if name == "list_runs":
+            limit = int(arguments.get("limit", 25))
+            return {"items": self.studio.records("runs", limit=limit)}
+        if name == "get_run":
+            return self.studio.run(arguments["run_id"])
+        if name == "start_run":
+            target_kind = arguments["target_kind"]
+            payload = {"task": arguments["task"]}
+            if target_kind == "agent":
+                payload["kind"] = "chat"
+                payload["agent_id"] = arguments["target_id"]
+            else:
+                payload["kind"] = "workflow"
+                payload["workflow_id"] = arguments["target_id"]
+            if arguments.get("provider"):
+                payload["provider"] = arguments["provider"]
+            if "input" in arguments:
+                payload["input"] = arguments["input"]
+            if isinstance(actor, dict) and actor.get("nexus_id"):
+                payload["requester_nexus_id"] = actor["nexus_id"]
+            return self.studio.start_run(payload)
+        if name == "cancel_run":
+            return self.studio.cancel_run(arguments["run_id"], actor)
+        if name in {
+            "entrypoint_submit_task",
+            "entrypoint_get_task",
+            "entrypoint_cancel_task",
+            "entrypoint_provide_input",
+        }:
+            entrypoint_id = arguments["entrypoint_id"]
+            record = self.studio.catalog.get("entrypoints", entrypoint_id)
+            inner_name = name.removeprefix("entrypoint_")
+            inner_args = {k: v for k, v in arguments.items() if k != "entrypoint_id"}
+            inner = self.dispatch(
+                record,
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": inner_name, "arguments": inner_args},
+                },
+            )
+            if inner.get("isError"):
+                raise ValueError(inner["content"][0]["text"])
+            return inner["structuredContent"]
+        if name == "list_evaluation_reports":
+            limit = int(arguments.get("limit", 25))
+            return {"items": self.studio.records("evaluation-reports", limit=limit)}
+        if name == "get_evaluation_report":
+            return self.studio._read(
+                self.studio._path("evaluation-reports", arguments["report_id"])
+            )
+        if name == "list_linked_agents":
+            return {"items": self._linked_agents_snapshot()}
+        if name == "list_run_as_grants":
+            grants = run_as_authority.grants.list_for(
+                grantor=arguments.get("grantor"),
+                grantee=arguments.get("grantee"),
+            )
+            if not arguments.get("include_expired"):
+                now = datetime.now(tz=UTC)
+                grants = [g for g in grants if g.is_active(now)]
+            return {"grants": [self._serialize_grant(g) for g in grants]}
+        if name == "create_run_as_grant":
+            grantor = str(arguments["grantor"]).strip()
+            grantee = str(arguments["grantee"]).strip()
+            scopes = [str(s).strip() for s in arguments["scopes"] if isinstance(s, str) and s.strip()]
+            if not grantor or not grantee or not scopes or len(scopes) != len(arguments["scopes"]):
+                raise ValueError("grantor, grantee, and non-empty scopes are required")
+            has_exp = arguments.get("expires_at") is not None
+            has_ttl = arguments.get("ttl_seconds") is not None
+            if has_exp and has_ttl:
+                raise ValueError("provide either expires_at or ttl_seconds, not both")
+            expires_at = None
+            if has_exp:
+                parsed = datetime.fromisoformat(str(arguments["expires_at"]).strip())
+                expires_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+            elif has_ttl:
+                ttl = float(arguments["ttl_seconds"])
+                if ttl <= 0:
+                    raise ValueError("ttl_seconds must be positive")
+                expires_at = datetime.now(tz=UTC) + timedelta(seconds=ttl)
+            kwargs = {
+                "grantor": grantor,
+                "grantee": grantee,
+                "scopes": frozenset(scopes),
+                "expires_at": expires_at,
+            }
+            if arguments.get("grant_id"):
+                kwargs["grant_id"] = str(arguments["grant_id"]).strip()
+            grant = DelegationGrant(**kwargs)
+            run_as_authority.grants.add(grant)
+            return {"grant": self._serialize_grant(grant)}
+        if name == "revoke_run_as_grant":
+            grant_id = str(arguments["grant_id"]).strip()
+            return {"grant_id": grant_id, "revoked": run_as_authority.grants.revoke(grant_id)}
+        if name == "linkedin_auth_status":
+            from nexus.connectors.linkedin import linkedin_connector_service
+
+            nexus_id = str(arguments["nexus_id"]).strip()
+            ctx = RunAsContext(
+                principal_id=str(principal_id or nexus_id),
+                acting_for=nexus_id,
+                actor_kind="agent",
+                scopes=frozenset({"linkedin.auth_status.read"}),
+            )
+            status = linkedin_connector_service.get_auth_status(nexus_id=nexus_id, run_as=ctx)
+            return {
+                "nexus_id": status.nexus_id,
+                "connected": status.connected,
+                "has_access_token": status.has_access_token,
+                "has_author_urn": status.has_author_urn,
+                "author_urn": status.author_urn,
+                "expires_at": status.expires_at.isoformat() if status.expires_at else None,
+                "is_expired": status.is_expired,
+            }
+        if name == "linkedin_publish":
+            from nexus.core.social_publish_linkedin import publish_linkedin_text
+
+            return publish_linkedin_text(
+                content=arguments["content"],
+                campaign_id=arguments["campaign_id"],
+                nexus_id=arguments.get("nexus_id"),
+                dry_run=bool(arguments.get("dry_run", True)),
+                idempotency_key=arguments.get("idempotency_key"),
+                principal_id=principal_id,
+                actor_kind="agent",
+            )
+        if name == "agent_memory_put":
+            return self.studio.agent_memory.put(
+                arguments["agent_id"],
+                arguments["key"],
+                arguments["value"],
+                actor=principal_id,
+            )
+        if name == "agent_memory_get":
+            return {
+                "entry": self.studio.agent_memory.get(arguments["agent_id"], arguments["key"])
+            }
+        if name == "agent_memory_delete":
+            return {
+                "deleted": self.studio.agent_memory.delete(
+                    arguments["agent_id"], arguments["key"], actor=principal_id
+                )
+            }
+        if name == "agent_memory_list":
+            return {"items": self.studio.agent_memory.list_entries(arguments["agent_id"])}
+        if name == "agent_memory_usage":
+            return self.studio.agent_memory.usage(arguments["agent_id"])
+        if name == "agent_memory_audit":
+            return {
+                "items": self.studio.agent_memory.audit_log(
+                    arguments["agent_id"], limit=int(arguments.get("limit", 50))
+                )
+            }
+        if name == "list_volumes":
+            return {"items": self.studio.volumes.list_volumes()}
+        if name == "create_volume":
+            return self.studio.volumes.create_volume(
+                arguments["name"],
+                read_only=bool(arguments.get("read_only", False)),
+                description=arguments.get("description", ""),
+            )
+        if name == "delete_volume":
+            return {"deleted": self.studio.volumes.delete_volume(arguments["name"])}
+        if name == "volume_list_files":
+            return {
+                "items": self.studio.volumes.list_files(
+                    arguments["volume"],
+                    prefix=arguments.get("prefix", ""),
+                    run_as=RunAsContext.self_service(
+                        str(principal_id or "mcp-operator"), ["volume.read"], actor_kind="agent"
+                    ),
+                )
+            }
+        if name == "volume_read_file":
+            return self.studio.volumes.read_file(
+                arguments["volume"],
+                arguments["path"],
+                encoding=arguments.get("encoding", "utf-8"),
+                run_as=RunAsContext.self_service(
+                    str(principal_id or "mcp-operator"), ["volume.read"], actor_kind="agent"
+                ),
+            )
+        if name == "volume_write_file":
+            return self.studio.volumes.write_file(
+                arguments["volume"],
+                arguments["path"],
+                arguments["content"],
+                encoding=arguments.get("encoding", "utf-8"),
+                run_as=RunAsContext.self_service(
+                    str(principal_id or "mcp-operator"), ["volume.write"], actor_kind="agent"
+                ),
+            )
+        if name == "volume_delete_file":
+            return {
+                "deleted": self.studio.volumes.delete_file(
+                    arguments["volume"],
+                    arguments["path"],
+                    run_as=RunAsContext.self_service(
+                        str(principal_id or "mcp-operator"), ["volume.write"], actor_kind="agent"
+                    ),
+                )
+            }
+        if name == "volume_copy_file":
+            return self.studio.volumes.copy_file(
+                arguments["src_volume"],
+                arguments["src_path"],
+                arguments["dst_volume"],
+                arguments["dst_path"],
+                run_as=RunAsContext.self_service(
+                    str(principal_id or "mcp-operator"),
+                    ["volume.read", "volume.write"],
+                    actor_kind="agent",
+                ),
+            )
+        if name == "get_cancel_status":
+            return {"cancellation": self.studio.cancel_registry.get(arguments["run_id"])}
+        if name == "guardrails_status":
+            return self.studio.guardrails.status()
+        if name == "save_agent":
+            payload = {
+                k: arguments[k]
+                for k in ("id", "name", "instructions", "provider", "model", "description")
+                if k in arguments
+            }
+            return self.studio.save_definition("agents", payload)
+        if name == "save_workflow":
+            payload = {
+                k: arguments[k]
+                for k in ("id", "name", "description", "document", "steps")
+                if k in arguments
+            }
+            return self.studio.save_definition("workflows", payload)
+        if name == "save_catalog_item":
+            payload = {
+                k: arguments[k]
+                for k in ("id", "name", "description", "data")
+                if k in arguments
+            }
+            return self.studio.catalog.save(arguments["kind"], payload)
+        if name == "archive_catalog_item":
+            revision = arguments.get("revision")
+            if revision is None:
+                revision = self.studio.catalog.get(
+                    arguments["kind"], arguments["id"], archived=True
+                )["revision"]
+            return self.studio.catalog.archive(
+                arguments["kind"], arguments["id"], {"revision": revision, "archived": True}
+            )
+        raise A2AError(-32602, "Tool not found")
+
+    def _list_resources(self):
+        resources = []
+        for art in self.studio.catalog.list("artifacts"):
+            resources.append(
+                {
+                    "uri": f"studio://artifacts/{art['id']}",
+                    "name": art.get("name") or art["id"],
+                    "description": art.get("description") or "",
+                    "mimeType": "text/plain",
+                }
+            )
+        for vol in self.studio.volumes.list_volumes():
+            for item in self.studio.volumes.list_files(vol["name"]):
+                resources.append(
+                    {
+                        "uri": f"studio://volumes/{vol['name']}/{item['path']}",
+                        "name": f"{vol['name']}/{item['path']}",
+                        "mimeType": "application/octet-stream",
+                    }
+                )
+        return {"resources": resources}
+
+    def _read_resource(self, uri, *, principal_id):
+        uri = str(uri or "").strip()
+        if uri.startswith("studio://artifacts/"):
+            artifact_id = uri.removeprefix("studio://artifacts/").strip()
+            art = self.studio.catalog.get("artifacts", artifact_id)
+            data = art.get("data") or {}
+            if "content_base64" in data or ("store_id" in data and "blob_key" in data):
+                raw = self.studio.artifacts.get(art)
+                try:
+                    return {
+                        "contents": [
+                            {"uri": uri, "mimeType": "text/plain", "text": raw.decode("utf-8")}
+                        ]
+                    }
+                except UnicodeDecodeError:
+                    return {
+                        "contents": [
+                            {
+                                "uri": uri,
+                                "mimeType": "application/octet-stream",
+                                "blob": base64.b64encode(raw).decode("ascii"),
+                            }
+                        ]
+                    }
+            text = data.get("content")
+            if not isinstance(text, str):
+                text = json.dumps(data, ensure_ascii=False)
+            return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": text}]}
+        if uri.startswith("studio://volumes/"):
+            rest = uri.removeprefix("studio://volumes/")
+            if "/" not in rest:
+                raise A2AError(-32602, "Volume resource URI must include volume and path")
+            vol_name, rel_path = rest.split("/", 1)
+            ctx = RunAsContext.self_service(
+                str(principal_id or "mcp-operator"), ["volume.read"], actor_kind="agent"
+            )
+            try:
+                loaded = self.studio.volumes.read_file(
+                    vol_name, rel_path, encoding="utf-8", run_as=ctx
+                )
+                return {
+                    "contents": [
+                        {"uri": uri, "mimeType": "text/plain", "text": loaded["content"]}
+                    ]
+                }
+            except UnicodeDecodeError:
+                loaded = self.studio.volumes.read_file(
+                    vol_name, rel_path, encoding="base64", run_as=ctx
+                )
+                return {
+                    "contents": [
+                        {
+                            "uri": uri,
+                            "mimeType": "application/octet-stream",
+                            "blob": loaded["content"],
+                        }
+                    ]
+                }
+        raise A2AError(-32602, "Unknown resource URI")
+
+    def _list_prompts(self):
+        return {
+            "prompts": [
+                {
+                    "name": p["id"],
+                    "title": p.get("name") or p["id"],
+                    "description": p.get("description") or "",
+                    "arguments": [
+                        {"name": key, "required": False}
+                        for key in sorted((p.get("data") or {}).get("variables") or {})
+                    ],
+                }
+                for p in self.studio.catalog.list("prompts")
+            ]
+        }
+
+    def _get_prompt(self, name, arguments):
+        prompt_name = str(name or "").strip()
+        if not prompt_name:
+            raise A2AError(-32602, "Prompt name is required")
+        try:
+            rec = self.studio.catalog.get("prompts", prompt_name)
+        except (FileNotFoundError, ValueError):
+            rec = next(
+                (p for p in self.studio.catalog.list("prompts") if p.get("name") == prompt_name),
+                None,
+            )
+            if rec is None:
+                raise A2AError(-32602, "Prompt not found") from None
+        data = rec.get("data") or {}
+        text = data.get("content") or data.get("template") or data.get("prompt")
+        if not isinstance(text, str):
+            text = json.dumps(data, ensure_ascii=False)
+        if isinstance(arguments, dict):
+            for key, value in arguments.items():
+                val_str = str(value)
+                text = re.sub(r"\{\{\s*" + re.escape(str(key)) + r"\s*\}\}", val_str, text)
+                text = text.replace("{" + str(key) + "}", val_str)
+        return {
+            "description": rec.get("description") or "",
+            "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+        }
+
+    def dispatch_unified(self, request, *, principal_id="mcp-operator", actor=None):
+        if (
+            not isinstance(request, dict)
+            or request.get("jsonrpc") != "2.0"
+            or not isinstance(request.get("method"), str)
+        ):
+            raise A2AError(-32600, "Expected a JSON-RPC object")
+        method, params = request["method"], request.get("params", {})
+        if not isinstance(params, dict):
+            raise A2AError(-32602, "Parameters must be an object")
+        if method.startswith("notifications/") and "id" not in request:
+            return None
+        if type(request.get("id")) not in {str, int}:
+            raise A2AError(-32600, "Request ID must be a string or integer")
+        if method == "initialize":
+            return {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {"tools": {}, "resources": {}, "prompts": {}},
+                "serverInfo": {"name": "nexus-arc-studio", "version": "1.0.0"},
+                "instructions": "Unified Nexus ARC / Studio MCP server. Covers catalog, authoring, runs, entrypoints, evaluations, Agent Link, run-as grants, connectors, memory, volumes, guardrails, resources, and prompts.",
+            }
+        if method == "ping":
+            return {}
+        if method == "resources/list":
+            return self._list_resources()
+        if method == "resources/read":
+            return self._read_resource(params.get("uri"), principal_id=principal_id)
+        if method == "prompts/list":
+            return self._list_prompts()
+        if method == "prompts/get":
+            return self._get_prompt(params.get("name"), params.get("arguments"))
+        if method == "tools/list":
+            return {"tools": self.unified_tools()}
+        if method != "tools/call":
+            raise A2AError(-32601, "Method not supported")
+        name, arguments = params.get("name"), params.get("arguments", {})
+        spec = next((tool for tool in self.unified_tools() if tool["name"] == name), None)
+        if spec is None:
+            raise A2AError(-32602, "Tool not found")
+        from nexus.core.studio_openapi import _validate
+
+        try:
+            _validate({}, spec["inputSchema"], arguments)
+            result = self._call_unified_tool(
+                name, arguments, principal_id=principal_id, actor=actor
+            )
+            trace_id = current_trace_id()
+            if trace_id and isinstance(result, dict) and "trace_id" not in result:
+                result = {**result, "trace_id": trace_id}
+            return {
+                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "structuredContent": result,
+                "isError": False,
+            }
+        except (ValueError, PermissionError, FileNotFoundError, KeyError) as exc:
+            return {
+                "content": [{"type": "text", "text": str(exc) or "Tool action failed"}],
                 "isError": True,
             }

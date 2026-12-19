@@ -165,3 +165,33 @@ def test_publish_linkedin_text_denies_foreign_principal_in_enforce(monkeypatch):
         content="hi", campaign_id="c1", nexus_id="owner", dry_run=False, principal_id="intruder"
     )
     assert result["ok"] is False and "run_as denied" in result["error"]
+
+
+def test_studio_campaigns_default_adapter_audits_x_and_meta(monkeypatch):
+    from nexus.connectors.run_as import run_as_authority
+    from nexus.core.studio_campaigns import StudioCampaigns
+
+    seen = []
+    monkeypatch.setattr(run_as_authority, "_sinks", [*run_as_authority._sinks, seen.append])
+    monkeypatch.setattr(
+        "nexus.core.auth.credential_store.get_user_credentials",
+        lambda _identity: SimpleNamespace(
+            x_oauth_token_enc="enc-tok",
+            x_oauth_secret_enc="enc-sec",
+            meta_page_token_enc="enc-meta",
+            meta_page_id="page-1",
+            meta_ig_account_id="ig-1",
+        ),
+    )
+    monkeypatch.setattr("nexus.core.auth.credential_crypto.decrypt_secret", lambda v: f"dec-{v}")
+
+    team = SimpleNamespace(assert_execution=lambda _identity: None)
+    workbench = SimpleNamespace(studio=SimpleNamespace(team=team, sql_state=True))
+    campaigns = StudioCampaigns(workbench)
+
+    campaigns.default_adapter("x", "u1")
+    campaigns.default_adapter("meta_instagram", "u1")
+
+    scopes = [rec["scope"] for rec in seen]
+    assert "x.connection.use" in scopes
+    assert "meta.connection.use" in scopes

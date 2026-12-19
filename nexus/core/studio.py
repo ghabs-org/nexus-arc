@@ -208,6 +208,17 @@ class StudioService:
         from nexus.core.studio_artifacts import StudioArtifacts
 
         self.artifacts = StudioArtifacts(self, **(artifact_options or {}))
+        from nexus.core.agent_memory import AgentMemoryStore
+        from nexus.core.cancel_registry import CancelRegistry
+        from nexus.core.studio_volumes import VolumeManager
+        from nexus.core.tool_guardrails import ExecutionGuard
+
+        self.guardrails = ExecutionGuard(self.state)
+        self.agent_memory = AgentMemoryStore(self.state / "agent_memory.sqlite")
+        self.cancel_registry = CancelRegistry(self.state / "cancel_registry.sqlite")
+        self.volumes = VolumeManager(
+            self.state / "volumes", disk_guard=self.guardrails.disk_guard
+        )
         self.operations = StudioOperations(self)
         from nexus.adapters.transport import MemoryTransport
 
@@ -1117,6 +1128,11 @@ class StudioService:
         }
         if payload.get("studio_assistant"):
             record["studio_assistant"] = True
+        from nexus.core.trace_context import current_trace_id
+
+        trace_id = current_trace_id()
+        if trace_id:
+            record.setdefault("trace_id", trace_id)
         if kind == "speech":
             record.update(
                 speech_profile=payload["speech_profile"],
@@ -1773,12 +1789,17 @@ class StudioService:
         elif kind == "build":
             output = await self.builder.generate(run_id, payload)
         elif kind == "tool":
+            from nexus.core.tool_guardrails import run_with_budget
             from nexus.tools import tool_registry
 
             self.execution.record(run_id, "tool", tool=payload["tool"], status="running")
             try:
-                result = await tool_registry.call(
-                    payload["tool"], *payload.get("args", []), **payload.get("kwargs", {})
+                self.guardrails.disk_guard.check_space()
+                result = await run_with_budget(
+                    tool_registry.call(
+                        payload["tool"], *payload.get("args", []), **payload.get("kwargs", {})
+                    ),
+                    self.guardrails.new_budget(),
                 )
             except BaseException:
                 self.execution.record(run_id, "tool", tool=payload["tool"], status="failed")
@@ -1915,12 +1936,26 @@ class StudioService:
                 cancel_requested=True,
                 status="cancelled" if run["status"] in {"queued", "waiting"} else run["status"],
             )
+            requested_by = actor.get("nexus_id") if isinstance(actor, dict) else None
+            self.cancel_registry.request_cancel(identity, requested_by=requested_by)
             active = self.active_tasks.get(identity)
             if active:
                 active[0].call_soon_threadsafe(active[1].cancel)
+                self.cancel_registry.acknowledge(identity)
             if run.get("kind") == "speech":
                 self.speech.cleanup()
             return self.run(identity)
+
+    def poll_remote_cancellations(self) -> list[str]:
+        """Cancel local active tasks flagged in the shared cancel registry by another worker."""
+        with self.lock:
+            pending = self.cancel_registry.pending_for_runs(list(self.active_tasks.keys()))
+            for run_id in pending:
+                active = self.active_tasks.get(run_id)
+                if active:
+                    active[0].call_soon_threadsafe(active[1].cancel)
+                self.cancel_registry.acknowledge(run_id)
+            return pending
 
     def validate_workflow(self, identity: str) -> dict:
         document = self.definition("workflows", identity)

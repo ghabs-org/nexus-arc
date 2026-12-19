@@ -555,9 +555,44 @@ class StudioOperations:
         prepare(self.studio, payload)
 
     async def evaluate(self, run_id, payload):
+        from contextlib import nullcontext
         from copy import deepcopy
 
+        from nexus.connectors.run_as import RunAsContext, run_as_authority
         from nexus.core.studio_graph import StudioPausedError
+        from nexus.core.trace_context import current_trace_id, trace_span
+
+        requester = payload.get("requester_nexus_id")
+        eval_run_as = None
+        if requester:
+            eval_principal = str(payload.get("run_as_principal") or requester)
+            ctx = RunAsContext(
+                principal_id=eval_principal,
+                acting_for=str(requester),
+                actor_kind="workflow",
+                scopes=frozenset({"eval.run.execute"}),
+                workflow_id=f"eval:{run_id}",
+            )
+            run_as_authority.authorize(ctx, connector="eval", action="run.execute")
+            eval_run_as = {"principal_id": eval_principal, "acting_for": str(requester)}
+
+        def _attach_cost_rollup(target_report):
+            try:
+                summary = self.studio.telemetry.summarize_run_tokens(run_id)
+            except Exception:
+                return
+            if not isinstance(summary, dict):
+                return
+            total = summary.get("total") if isinstance(summary.get("total"), dict) else summary
+            cost = total.get("cost_usd")
+            target_report["usage"] = {
+                "input_tokens": int(total.get("input_tokens") or 0),
+                "output_tokens": int(total.get("output_tokens") or 0),
+                "total_tokens": int(total.get("total_tokens") or 0),
+                "cost_usd": cost,
+            }
+            if cost is not None:
+                target_report["cost_usd"] = cost
 
         progress_path = self.studio._path("evaluation-progress", run_id)
         report_path = self.studio._path("evaluation-reports", run_id)
@@ -620,6 +655,49 @@ class StudioOperations:
                 evaluatorPolicy=settings["evaluatorPolicy"],
             )
         report["evaluation_status"] = "running"
+        if eval_run_as is not None:
+            report["run_as"] = eval_run_as
+        active_trace_ctx = nullcontext() if current_trace_id() else trace_span()
+        with active_trace_ctx:
+            trace_id = current_trace_id()
+            if trace_id:
+                report["trace_id"] = trace_id
+            return await self._run_evaluate_body(
+                run_id,
+                payload,
+                suite,
+                target,
+                settings,
+                repeats,
+                progress,
+                progress_path,
+                report,
+                report_path,
+                resume_mode,
+                _attach_cost_rollup,
+            )
+
+    async def _run_evaluate_body(
+        self,
+        run_id,
+        payload,
+        suite,
+        target,
+        settings,
+        repeats,
+        progress,
+        progress_path,
+        report,
+        report_path,
+        resume_mode,
+        attach_cost_rollup,
+    ):
+        from copy import deepcopy
+
+        from nexus.core.studio_experiments import summarize
+        from nexus.core.studio_graph import StudioPausedError
+        from nexus.core.trace_context import trace_span
+
         self.studio._write(report_path, report)
         self.studio._update_run(run_id, evaluation_report_id=run_id)
         workers = settings.get("workers", 1)
@@ -662,7 +740,10 @@ class StudioOperations:
                 "repetition": repetition + 1,
                 "input": case["input"],
             }
-            request = {
+            with trace_span() as case_span:
+                entry["trace_id"] = case_span.trace_id
+                entry["span_id"] = case_span.span_id
+                request = {
                 key: variant[key]
                 for key in ("provider", "model", "effort", "route_mode")
                 if variant.get(key)
@@ -787,6 +868,7 @@ class StudioOperations:
             summarize(report)
             if entry.get("error"):
                 report["evaluation_status"] = "error"
+            attach_cost_rollup(report)
             self.studio._write(self.studio._path("evaluation-reports", run_id), report)
             self.studio.execution.record(
                 run_id,
@@ -838,6 +920,7 @@ class StudioOperations:
         report["judged_cases"] = len(scores)
         if scores:
             report["mean_judge_score"] = round(sum(scores) / len(scores), 4)
+        attach_cost_rollup(report)
         self.studio._write(self.studio._path("evaluation-reports", run_id), report)
         progress["complete"] = True
         self.studio._write(progress_path, progress)
@@ -864,6 +947,7 @@ class StudioOperations:
                     self.studio.messaging.tick()
                     self.studio.a2a.push.tick()
                     self.studio.external.callbacks.tick()
+                    self.studio.poll_remote_cancellations()
                 except Exception as exc:
                     self.studio._write(
                         self.studio._path("schedule-state", "scheduler"),

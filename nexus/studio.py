@@ -19,6 +19,7 @@ from nexus.core.studio_desktop import (
 )
 from nexus.core.studio_team import TeamAccessError
 from nexus.core.studio_termination import serve_until_stopped, termination_requested
+from nexus.core.trace_context import trace_span
 
 _ASSETS = {
     "/release-notes.html": ("release-notes.html", "text/html; charset=utf-8"),
@@ -334,6 +335,8 @@ def make_studio_handler(
                 if route.strip("/").split("/")[3:4] == ["rest"]:
                     return self.handle_a2a_rest(route)
                 return self.handle_a2a(route, card=True)
+            if route == "/api/mcp":
+                return self.handle_unified_mcp()
             if route.startswith("/api/mcp/"):
                 return self.handle_mcp(route)
             try:
@@ -616,23 +619,26 @@ def make_studio_handler(
                 )
                 if origin and origin != expected:
                     raise PermissionError("Cross-origin MCP requests are disabled")
-                record = service.mcp_server.authorize(
-                    parts[2], self.headers.get("Authorization", "").removeprefix("Bearer ")
-                )
-                if self.command != "POST":
-                    self.send_response(405)
-                    self.send_header("Allow", "POST")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                if self.headers.get_content_type() != "application/json":
-                    raise ValueError("MCP requests use application/json")
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 1024 * 1024:
-                    raise ValueError("MCP request exceeds one MiB")
-                request = json.loads(self.rfile.read(length))
-                request_id = request.get("id") if isinstance(request, dict) else None
-                result = service.mcp_server.dispatch(record, request)
+                with trace_span(traceparent=self.headers.get("traceparent")):
+                    record = service.mcp_server.authorize(
+                        parts[2],
+                        self.headers.get("Authorization", "").removeprefix("Bearer "),
+                        principal_id=self.headers.get("X-Principal-Id"),
+                    )
+                    if self.command != "POST":
+                        self.send_response(405)
+                        self.send_header("Allow", "POST")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    if self.headers.get_content_type() != "application/json":
+                        raise ValueError("MCP requests use application/json")
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 1024 * 1024:
+                        raise ValueError("MCP request exceeds one MiB")
+                    request = json.loads(self.rfile.read(length))
+                    request_id = request.get("id") if isinstance(request, dict) else None
+                    result = service.mcp_server.dispatch(record, request)
                 if result is None:
                     return self.send_payload(202, {})
                 return self.send_payload(
@@ -655,11 +661,127 @@ def make_studio_handler(
                     },
                 )
 
+        def handle_unified_mcp(self):
+            request_id = None
+            try:
+                origin = self.headers.get("Origin")
+                expected = (
+                    service.team.public_url
+                    if service.team
+                    else f"http://{self.headers.get('Host')}"
+                )
+                if origin and origin != expected:
+                    raise PermissionError("Cross-origin MCP requests are disabled")
+                auth = service.mcp_server.authorize_unified(
+                    self.headers.get("Authorization", "").removeprefix("Bearer ").strip(),
+                    actor=self.actor,
+                )
+                if self.command == "DELETE":
+                    session_id = str(self.headers.get("Mcp-Session-Id") or "").strip()
+                    if not session_id:
+                        return self.send_payload(
+                            400, {"error": "Mcp-Session-Id header is required"}
+                        )
+                    if not service.mcp_server.close_session(session_id):
+                        return self.send_payload(404, {"error": "MCP session not found"})
+                    return self.send_payload(200, {"closed": True, "session_id": session_id})
+                if self.command == "GET":
+                    accept = str(self.headers.get("Accept") or "").lower()
+                    if "text/event-stream" not in accept:
+                        self.send_response(405)
+                        self.send_header("Allow", "POST, GET, DELETE")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    session_id = str(self.headers.get("Mcp-Session-Id") or "").strip()
+                    close_evt = None
+                    if session_id:
+                        if not service.mcp_server.has_session(session_id):
+                            return self.send_payload(404, {"error": "MCP session not found"})
+                        close_evt = service.mcp_server.session_event(session_id)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.send_header("Connection", "close")
+                    if session_id:
+                        self.send_header("Mcp-Session-Id", session_id)
+                    self.end_headers()
+                    self.close_connection = True
+                    try:
+                        self.wfile.write(b": connected\n\n")
+                        self.wfile.flush()
+                        if self.headers.get("X-MCP-SSE-Once") == "1":
+                            return
+                        while not service.closing and not (close_evt and close_evt.is_set()):
+                            if close_evt is not None:
+                                close_evt.wait(0.1)
+                            else:
+                                import time
+
+                                time.sleep(0.1)
+                    except OSError:
+                        pass
+                    return
+                if self.command != "POST":
+                    self.send_response(405)
+                    self.send_header("Allow", "POST, GET, DELETE")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if self.headers.get_content_type() != "application/json":
+                    raise ValueError("MCP requests use application/json")
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 1024 * 1024:
+                    raise ValueError("MCP request exceeds one MiB")
+                request = json.loads(self.rfile.read(length))
+                request_id = request.get("id") if isinstance(request, dict) else None
+                method = request.get("method") if isinstance(request, dict) else None
+                incoming_session = str(self.headers.get("Mcp-Session-Id") or "").strip()
+                response_headers = None
+                if method == "initialize":
+                    session_id = service.mcp_server.create_session()
+                    response_headers = {"Mcp-Session-Id": session_id}
+                elif incoming_session and not service.mcp_server.has_session(incoming_session):
+                    return self.send_payload(404, {"error": "MCP session not found"})
+                header_principal = str(self.headers.get("X-Principal-Id") or "").strip()
+                principal_id = header_principal or auth["principal_id"]
+                with trace_span(traceparent=self.headers.get("traceparent")):
+                    result = service.mcp_server.dispatch_unified(
+                        request,
+                        principal_id=principal_id,
+                        actor=auth["actor"],
+                    )
+                if result is None:
+                    return self.send_payload(202, {}, headers=response_headers)
+                return self.send_payload(
+                    200,
+                    {"jsonrpc": "2.0", "id": request_id, "result": result},
+                    headers=response_headers,
+                )
+            except PermissionError:
+                return self.send_payload(401, {"error": "Unified MCP authorization required"})
+            except (ValueError, TypeError, KeyError) as exc:
+                return self.send_payload(
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {
+                            "code": getattr(exc, "code", -32602),
+                            "message": "Invalid MCP request",
+                        },
+                    },
+                )
+
         def do_DELETE(self):
             if not self.trusted_host():
                 return self.send_payload(403, {"error": "Unrecognized host"})
             route = urlparse(self.path).path
             parts = route.strip("/").split("/")
+            if route == "/api/mcp":
+                self.actor = self.team_principal()
+                return self.handle_unified_mcp()
             if route.startswith("/api/a2a/") and parts[3:4] == ["rest"]:
                 return self.handle_a2a_rest(route)
             if len(parts) == 3 and parts[0] == "api" and parts[1] in {"agents", "workflows"}:
@@ -735,6 +857,8 @@ def make_studio_handler(
                 if route.strip("/").split("/")[3:4] == ["rest"]:
                     return self.handle_a2a_rest(route)
                 return self.handle_a2a(route)
+            if route == "/api/mcp":
+                return self.handle_unified_mcp()
             if route.startswith("/api/mcp/"):
                 return self.handle_mcp(route)
             if route == "/api/studio/otel/v1/traces":

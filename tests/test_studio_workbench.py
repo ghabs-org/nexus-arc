@@ -515,7 +515,7 @@ def test_personal_linkedin_pins_connected_member_and_requires_review(app, monkey
     account = SimpleNamespace(connected=True, is_expired=False, member_publish_name=None,
                               author_urn="urn:li:person:abc", access_token="fixture-token")
 
-    def get(*, nexus_id):
+    def get(*, nexus_id, **_kw):
         assert nexus_id == "me"
         return account
 
