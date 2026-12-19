@@ -43,6 +43,7 @@ class LinkedInConnection:
     author_urn: str
     expires_at: datetime | None
     connected: bool
+    member_publish_name: str | None = None
 
     @property
     def is_expired(self) -> bool:
@@ -63,6 +64,7 @@ class LinkedInAuthStatus:
     author_urn: str | None
     expires_at: datetime | None
     is_expired: bool
+    member_publish_name: str | None = None
 
 
 class LinkedInClient:
@@ -108,6 +110,16 @@ class LinkedInClient:
         return profile
 
 
+def member_target(account: LinkedInConnection | LinkedInAuthStatus) -> dict[str, str] | None:
+    """Only explicit member consent establishes a personal publishing destination."""
+    name = getattr(account, "member_publish_name", None)
+    if (name and account.connected and not account.is_expired
+            and (account.author_urn or "").startswith("urn:li:person:")
+            and account.author_urn.removeprefix("urn:li:person:")):
+        return {"kind": "member", "name": name, "urn": account.author_urn}
+    return None
+
+
 class LinkedInConnectorService:
     """Resolve stored LinkedIn credentials into auth status and profile access."""
 
@@ -130,6 +142,7 @@ class LinkedInConnectorService:
             connected=connected,
             has_access_token=has_token,
             has_author_urn=has_author,
+            member_publish_name=getattr(record, "linkedin_member_publish_name", None),
             author_urn=author_urn,
             expires_at=expires_at,
             is_expired=is_expired,
@@ -158,6 +171,7 @@ class LinkedInConnectorService:
             author_urn=author_urn,
             expires_at=record.linkedin_token_expires_at,
             connected=True,
+            member_publish_name=getattr(record, "linkedin_member_publish_name", None),
         )
 
     def get_client(self, *, nexus_id: str) -> LinkedInClient:

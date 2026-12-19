@@ -9,7 +9,7 @@
       "status": "unreleased",
       "title": "Changes awaiting a new release",
       "changes": [
-        "LinkedIn defaults to profile access. Choose managed pages only when the app has publishing approval.",
+        "LinkedIn now offers Publish as myself alongside profile-only and managed-page access. Campaign review shows the connected member and checks that the author still matches before publishing.",
         "OAuth app settings now let you copy and compare redirect URLs without editing credentials. Administrators can check the saved client ID.",
         "Designated administrators can register shared LinkedIn, X and Meta OAuth apps in Connectors and see the callback URL for each provider.",
         "Connectors shows LinkedIn account status and lets browser users connect or reconnect with organization consent and check each configured page without posting.",

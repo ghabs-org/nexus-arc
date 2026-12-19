@@ -1289,7 +1289,7 @@ def _social_app(provider):
     return pair
 
 
-def start_linkedin_oauth(session_id: str, *, organization_consent: bool = False, profile_only: bool = False) -> tuple[str, str]:
+def start_linkedin_oauth(session_id: str, *, organization_consent: bool = False, profile_only: bool = False, member_consent: bool = False) -> tuple[str, str]:
     """Start LinkedIn OAuth 2.0 PKCE flow. Returns (auth_url, state)."""
     client_id = _social_app("linkedin")[0]
     state = secrets.token_urlsafe(32)
@@ -1309,7 +1309,11 @@ def start_linkedin_oauth(session_id: str, *, organization_consent: bool = False,
         last_error="",
     )
     callback_url = _oauth_callback_url("linkedin")
-    if organization_consent:
+    if member_consent:
+        if record.chat_platform != "web-connect" or organization_consent or profile_only:
+            raise ValueError("Invalid personal publishing connection")
+        scopes = "openid profile w_member_social"
+    elif organization_consent:
         if record.chat_platform != "web-connect" or profile_only:
             raise ValueError("Invalid organization connection")
         admin = "rw_organization_admin" if "rw_organization_admin" in _linkedin_oauth_scopes().split() else "r_organization_admin"
@@ -1328,7 +1332,7 @@ def start_linkedin_oauth(session_id: str, *, organization_consent: bool = False,
     return f"https://www.linkedin.com/oauth/v2/authorization?{query}", state
 
 
-def complete_linkedin_oauth(*, code: str, state: str) -> dict[str, Any]:
+def complete_linkedin_oauth(*, code: str, state: str, member_consent: bool = False) -> dict[str, Any]:
     """Complete LinkedIn callback and persist credentials."""
     session_record = _assert_valid_callback_session(state, "linkedin")
 
@@ -1350,6 +1354,12 @@ def complete_linkedin_oauth(*, code: str, state: str) -> dict[str, Any]:
     resp.raise_for_status()
     token_data = resp.json()
     access_token = str(token_data.get("access_token") or "").strip()
+    if member_consent:
+        from urllib.parse import unquote_plus
+
+        scopes = re.split(r"[,\s]+", unquote_plus(str(token_data.get("scope") or "")))
+        if session_record.chat_platform != "web-connect" or "w_member_social" not in scopes:
+            raise ValueError("LinkedIn did not grant personal publishing. Check Share on LinkedIn in the app’s Products.")
     expires_in = token_data.get("expires_in")
     expires_at = None
     if isinstance(expires_in, int) and expires_in > 0:
@@ -1371,6 +1381,7 @@ def complete_linkedin_oauth(*, code: str, state: str) -> dict[str, Any]:
         nexus_id=nexus_id,
         linkedin_token_enc=enc_token,
         linkedin_author_urn=author_urn,
+        linkedin_member_publish_name=(name or "LinkedIn member") if member_consent else None,
         linkedin_token_expires_at=expires_at,
         key_version=_key_version(),
     )

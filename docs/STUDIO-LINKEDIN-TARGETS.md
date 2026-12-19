@@ -1,4 +1,14 @@
-# LinkedIn organization campaigns
+# LinkedIn campaigns
+
+## Publishing as a member
+
+In hosted Studio, enable **Share on LinkedIn** and OpenID Connect for the LinkedIn app. In Connectors → LinkedIn choose **Publish as myself**, then connect or reconnect and grant access. This requests `openid profile w_member_social`. Reconnecting replaces the prior grant. A profile-only connection cannot publish.
+
+Open Workbench → Campaigns and select **Publish as myself** with your name. No organization route is needed. Save and validate the draft, review the exact author and copy, then approve. A separate confirmation is required to publish. After switching accounts, save a new revision and repeat validation and approval.
+
+The save request uses `linkedin_member: true` and the selected `linkedin_urn` from the account’s `linkedin_targets` list. Studio derives the author from the signed-in user’s connection and rejects mismatches. Leave out `workflow_id`. An optional `source_run_id` must reference your completed workflow with the selected excerpt.
+
+## Organization campaigns
 
 Studio uses an operator-maintained `NEXUS_LINKEDIN_TARGETS` JSON object in the Studio process and workers. A workflow key maps to the exact LinkedIn `localizedName` and organization URN, not a member profile. Example **template** (substitute IDs from the page administrators; the placeholders deliberately fail validation):
 
