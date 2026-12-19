@@ -11,6 +11,7 @@ from dataclasses import asdict
 from urllib.parse import urlparse
 
 from nexus.adapters.social.base import SocialPost, derive_idempotency_key
+from nexus.connectors.linkedin import LinkedInClient, linkedin_connector_service, member_target
 from nexus.connectors.linkedin_targets import routes, target_for, verify_organization
 from nexus.core.campaign import (
     ApprovalDecision,
@@ -52,11 +53,18 @@ class StudioCampaigns:
             record.pop("active_run", None)
             self.write(record)
 
-    def linkedin_options(self):
+    def personal_target(self, identity):
+        if not self.studio.team or not identity or self.factory != self.default_adapter:
+            return None
+        return member_target(linkedin_connector_service.get_auth_status(nexus_id=identity))
+
+    def linkedin_options(self, actor=None):
+        personal = self.personal_target(self.workbench.owner(actor))
         try:
-            return list(routes().values())
+            pages = list(routes().values())
         except ValueError:
-            return []  # invalid configuration must never allow an implicit author
+            pages = []
+        return [personal, *pages] if personal else pages
 
     def linkedin_adapter(self, identity, target):
         from nexus.adapters.social.linkedin_publisher import LinkedInSocialAdapter
@@ -77,12 +85,19 @@ class StudioCampaigns:
             token = connection.access_token
         else:
             token = os.getenv("NEXUS_LINKEDIN_ACCESS_TOKEN", "")
-        verify_organization(token, target)
+        if target.get("kind") == "member":
+            if not self.studio.team or member_target(connection) != target:
+                raise ValueError("LinkedIn member changed. Reconnect and revise the draft.")
+            profile = LinkedInClient(token).get_userinfo()
+            if "urn:li:person:" + str(profile.get("sub") or "") != target["urn"]:
+                raise ValueError("LinkedIn profile does not match the reviewed author.")
+        else:
+            verify_organization(token, target)
         return LinkedInSocialAdapter(access_token=token, author_urn=target["urn"])
 
     def default_adapter(self, platform, identity):
         if platform == "linkedin":
-            raise ValueError("Select a LinkedIn organization and validate the draft")
+            raise ValueError("Select a LinkedIn destination and validate the draft")
         values = {}
         if self.studio.team:
             self.studio.team.assert_execution(identity)
@@ -180,7 +195,14 @@ class StudioCampaigns:
             raise ValueError("Choose 1–5 supported publishing channels")
         target = None
         source_id = payload.get("source_run_id")
-        if "linkedin" in channels and (
+        if "linkedin_member" in payload:
+            if ("linkedin" not in channels or payload["linkedin_member"] is not True
+                    or "workflow_id" in payload):
+                raise ValueError("Choose only one LinkedIn destination")
+            target = self.personal_target(self.workbench.owner(actor))
+            if not target or payload.get("linkedin_urn") != target["urn"]:
+                raise ValueError("Reconnect LinkedIn with Publish as myself and reselect your profile")
+        elif "linkedin" in channels and (
             "workflow_id" in payload or "linkedin_urn" in payload or source_id
         ):
             if self.factory != self.default_adapter:
@@ -206,7 +228,7 @@ class StudioCampaigns:
                     definition = (
                         self.studio._read(path).get("workflow_id") if path.exists() else None
                     )
-                if definition != target["source_workflow_id"] or text not in (
+                if (target.get("kind") != "member" and definition != target["source_workflow_id"]) or text not in (
                     source.get("output") or ""
                 ):
                     raise ValueError(
@@ -293,7 +315,8 @@ class StudioCampaigns:
         if (
             self.factory != self.default_adapter
             or not target
-            or target_for(target["workflow_id"]) != target
+            or (self.personal_target(record["owner_id"]) if target.get("kind") == "member"
+                else target_for(target["workflow_id"])) != target
         ):
             raise ValueError("Choose the LinkedIn destination again and save a new revision")
         if review and (
@@ -316,6 +339,8 @@ class StudioCampaigns:
             if approved and not record.get("validation", {}).get("passed"):
                 raise ValueError("Resolve content or account validation errors before approving")
             if approved:
+                if (record.get("linkedin_target") or {}).get("kind") == "member":
+                    self.workbench.visible(record, actor, own=True)
                 self.check_target(record, payload, review=True)
             state = self.state(record)
             state.add_approval(

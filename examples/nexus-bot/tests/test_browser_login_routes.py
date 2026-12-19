@@ -9,7 +9,7 @@ import sqlalchemy as sa
 
 
 @pytest.fixture
-def browser_routes(monkeypatch, tmp_path):
+def browser_routes(monkeypatch, tmp_path, request):
     import webhook_server as web
 
     from nexus.core.auth import browser_login as login
@@ -45,6 +45,8 @@ def browser_routes(monkeypatch, tmp_path):
         return exchange
 
     for provider in login.PROVIDERS:
+        if provider == "linkedin" and getattr(request, "param", None) == "real_linkedin":
+            continue
         monkeypatch.setattr(auth, f"complete_{provider}_oauth", complete(provider))
     monkeypatch.setattr(web, "_notify_onboarding_message", lambda **kw: pytest.fail("Browser login must not send chat messages"))
     yield web, exchanges
@@ -543,3 +545,50 @@ def test_studio_linkedin_retry_profile_after_scope_denial(browser_routes, monkey
     done = client.get(callback, query_string={'state': retry['state'][0], 'code': 'fixture'})
     assert done.status_code == 303 and done.location == '/#connectors'
     assert exchanges == [('linkedin', 'fixture')]
+
+
+@pytest.mark.parametrize("browser_routes", ["real_linkedin"], indirect=True)
+def test_studio_linkedin_member_consent_and_grant(browser_routes, monkeypatch):
+    from types import SimpleNamespace
+    from nexus.core.auth import oauth_onboarding_domain as auth
+    from nexus.connectors.linkedin import linkedin_connector_service
+
+    web, _ = browser_routes
+    client = web.app.test_client()
+    client.set_cookie(web._WEB_SESSION_COOKIE_NAME, "browser")
+    monkeypatch.setattr(web._browser_login, "connection_owner", lambda sid: "canonical")
+    monkeypatch.delenv("NEXUS_LINKEDIN_TARGETS", raising=False)
+    token = {"access_token": "fixture-token", "expires_in": 3600, "scope": "openid profile"}
+
+    def exchange(url, **kwargs):
+        assert url == "https://www.linkedin.com/oauth/v2/accessToken"
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: token)
+
+    monkeypatch.setattr(auth.requests, "post", exchange)
+    monkeypatch.setattr(auth.LinkedInClient, "get_profile_me", lambda self, **kw: {"name": "Ada", "sub": "abc"})
+    endpoint = "/auth/studio/linkedin"
+
+    def start_member(choice="member"):
+        response = client.post(endpoint, headers={"Origin": "http://localhost"},
+                               data={"action": "connect", "organization_consent": choice})
+        query = parse_qs(urlsplit(response.json["authorization_url"]).query)
+        expected = "openid profile w_member_social" if choice == "member" else "openid profile"
+        assert query["scope"] == [expected]
+        return query["state"][0]
+
+    callback = "/auth/linkedin/callback"
+    denied = client.get(callback, query_string={"state": start_member(), "error": "unauthorized_scope_error"})
+    assert denied.status_code == 400 and b"Share on LinkedIn" in denied.data
+    missing = client.get(callback, query_string={"state": start_member(), "code": "test"})
+    assert missing.status_code == 400 and b"did not grant" in missing.data
+    token["scope"] = "openid%20profile%20w_member_social"
+    result = client.get(callback, query_string={"state": start_member(), "code": "test"})
+    assert result.status_code == 303 and result.location == "/#connectors"
+    connection = linkedin_connector_service.get_connection(nexus_id="canonical")
+    assert connection.member_publish_name == "Ada" and connection.author_urn == "urn:li:person:abc"
+    status = client.get(endpoint)
+    assert status.json["member_name"] == "Ada" and status.json["targets"] == []
+    assert b"fixture-token" not in status.data
+    # Extra permissions on the provider token do not override the user's choice.
+    assert client.get(callback, query_string={"state": start_member("no"), "code": "test"}).status_code == 303
+    assert client.get(endpoint).json["member_name"] is None

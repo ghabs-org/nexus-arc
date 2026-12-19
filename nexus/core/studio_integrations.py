@@ -116,7 +116,7 @@ _INTEGRATIONS = (
             "Validate and publish posts with link metadata",
         ],
         ["nexus/connectors/linkedin.py", "nexus/adapters/social/linkedin_publisher.py"],
-        "Reuse the existing Nexus LinkedIn OAuth setup and stored account credentials. Campaign controls now support validation, revision approval and explicit publishing. Open OAuth app settings to register the app, then connect your account and verify page access.",
+        "Reuse the existing Nexus LinkedIn OAuth setup and stored account credentials. Campaign controls now support validation, revision approval and explicit publishing. Open OAuth app settings to register the app, then choose Publish as myself for personal posts or verify managed page access.",
     ),
     _integration(
         "slack",

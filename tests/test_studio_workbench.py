@@ -497,3 +497,71 @@ def test_unfinished_audio_is_removed_on_recovery_and_invalid_agent_lists_rejecte
         service.start_run(
             {"kind": "delegation", "strategy": "parallel", "agent_ids": [{}], "task": "No work"}
         )
+
+
+def test_personal_linkedin_pins_connected_member_and_requires_review(app, monkeypatch):
+    from types import SimpleNamespace
+    from nexus.connectors.linkedin import linkedin_connector_service, LinkedInClient
+    from nexus.adapters.social.linkedin_publisher import LinkedInSocialAdapter
+
+    service, *_ = app
+    campaigns = service.workbench.campaigns
+    campaigns.factory = campaigns.default_adapter
+    monkeypatch.delenv("NEXUS_LINKEDIN_TARGETS", raising=False)
+    actor = {"nexus_id": "me", "role": "builder"}
+    monkeypatch.setattr(service, "team", SimpleNamespace(
+        bindings={"me": "builder"}, assert_execution=lambda uid: uid == "me" or pytest.fail()
+    ))
+    account = SimpleNamespace(connected=True, is_expired=False, member_publish_name=None,
+                              author_urn="urn:li:person:abc", access_token="fixture-token")
+
+    def get(*, nexus_id):
+        assert nexus_id == "me"
+        return account
+
+    monkeypatch.setattr(linkedin_connector_service, "get_auth_status", get)
+    monkeypatch.setattr(linkedin_connector_service, "get_connection", get)
+    monkeypatch.setattr(LinkedInClient, "get_userinfo", lambda self: {"sub": "abc"})
+    monkeypatch.setattr(service, "_update_run", lambda *args, **kw: None)
+    sent = []
+
+    async def send(self, post):
+        sent.append(self._build_share_body(post)["author"])
+        return await self.dry_run(post)
+
+    monkeypatch.setattr(LinkedInSocialAdapter, "publish", send)
+    draft = {"name": "Post", "channels": {"linkedin": {"content": "My article"}},
+             "linkedin_member": True, "linkedin_urn": account.author_urn}
+    assert campaigns.linkedin_options(actor) == []
+    with pytest.raises(ValueError):
+        campaigns.save(draft, actor)
+    account.member_publish_name = "Ada"
+    target, = campaigns.linkedin_options(actor)
+    assert target == {"kind": "member", "name": "Ada", "urn": account.author_urn}
+    for bad in [dict(draft, linkedin_urn="urn:li:person:other"), dict(draft, workflow_id="page")]:
+        with pytest.raises(ValueError):
+            campaigns.save(bad, actor)
+    saved = campaigns.save(draft, actor)
+    assert "fixture-token" not in str(saved)
+    run = dict(requester_nexus_id="me", campaign_id=saved["id"], campaign_action="validate", revision=1)
+    asyncio.run(campaigns.execute("test", run))
+    assert not sent
+    review = {"revision": 1, "linkedin_target": target}
+    with pytest.raises(PermissionError):
+        campaigns.approve(saved["id"], review, {"nexus_id": "other", "role": "owner"}, True)
+    campaigns.approve(saved["id"], review, actor, True)
+    publish = dict(run, campaign_action="publish", linkedin_target=target)
+    with pytest.raises(ValueError, match="confirm"):
+        campaigns.prepare(publish)
+    publish["confirm_publish"] = True
+    account.author_urn = "urn:li:person:other"
+    with pytest.raises(ValueError, match="destination"):
+        campaigns.prepare(publish)
+    account.author_urn = target["urn"]
+    with monkeypatch.context() as mismatch:
+        mismatch.setattr(LinkedInClient, "get_userinfo", lambda self: {"sub": "other"})
+        with pytest.raises(ValueError, match="profile"):
+            campaigns.linkedin_adapter("me", target)
+    assert not sent
+    asyncio.run(campaigns.execute("test", publish))
+    assert sent == ["urn:li:person:abc"]

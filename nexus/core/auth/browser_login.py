@@ -127,13 +127,13 @@ def start_browser_connection(*, session_id: str, provider: str, next_path: str) 
     return _start_attempt(provider=provider, next_path=next_path, nexus_id=connection_owner(session_id), intent="connect")
 
 
-def start_studio_linkedin_connection(session_id: str, *, organization_consent: bool) -> dict[str, str | int]:
+def start_studio_linkedin_connection(session_id: str, *, organization_consent: bool, member_consent: bool = False) -> dict[str, str | int]:
     return _start_attempt(provider="linkedin", next_path="/#connectors", nexus_id=connection_owner(session_id),
-                          intent="connect", organization_consent=organization_consent)
+                          intent="connect", organization_consent=organization_consent, member_consent=member_consent)
 
 
 def _start_attempt(*, provider: str, next_path: str, nexus_id: str, intent: str,
-                   organization_consent: bool | None = None) -> dict[str, str | int]:
+                   organization_consent: bool | None = None, member_consent: bool = False) -> dict[str, str | int]:
     if provider not in {item["id"] for item in configured_identity_providers()}:
         raise ValueError("This identity provider is not configured.")
     session_id = onboarding.create_login_session_for_user(
@@ -145,13 +145,14 @@ def _start_attempt(*, provider: str, next_path: str, nexus_id: str, intent: str,
             if provider != "linkedin" or intent != "connect":
                 raise ValueError("Invalid organization connection")
             url, state = onboarding.start_linkedin_oauth(
-                session_id, organization_consent=organization_consent, profile_only=not organization_consent,
+                session_id, organization_consent=organization_consent, member_consent=member_consent,
+                profile_only=not (organization_consent or member_consent),
             )
         else:
             url, state = onboarding.start_oauth_flow(session_id, provider=provider)
         payload = json.dumps({
             "purpose": "nexus-browser-login-v1", "session_id": session_id,
-            "provider": provider, "state": state, "intent": intent,
+            "provider": provider, "state": state, "intent": intent, "member_consent": member_consent,
             "next": safe_return_path(next_path), "expires": time.time() + TTL_SECONDS,
         })
         context = base64.urlsafe_b64encode(encrypt_secret(payload).encode()).decode()
@@ -193,5 +194,8 @@ def complete_browser_login(*, context: str, provider: str, state: str, code: str
         "linkedin": onboarding.complete_linkedin_oauth, "x": onboarding.complete_x_oauth,
         "meta": onboarding.complete_meta_oauth,
     }[provider]
-    result = complete(code=code, state=state)
+    if provider == "linkedin" and payload["intent"] == "connect" and payload.get("member_consent"):
+        result = onboarding.complete_linkedin_oauth(code=code, state=state, member_consent=True)
+    else:
+        result = complete(code=code, state=state)
     return {**result, "next": payload["next"], "intent": payload["intent"]}

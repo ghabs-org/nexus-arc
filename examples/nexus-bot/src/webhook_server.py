@@ -1110,7 +1110,7 @@ def studio_social_app(provider):
 @app.route("/auth/studio/linkedin", methods=["GET", "POST"])
 def studio_linkedin():
     """Cookie-bound status, explicit LinkedIn consent, or one read-only page check."""
-    from nexus.connectors.linkedin import linkedin_connector_service as service
+    from nexus.connectors.linkedin import linkedin_connector_service as service, member_target
     from nexus.connectors.linkedin_targets import routes, target_for, verify_organization
 
     def reply(status, code=200, **details):
@@ -1129,7 +1129,9 @@ def studio_linkedin():
         if request.method == "GET":
             account = service.get_auth_status(nexus_id=owner)
             status = "expired" if account.is_expired else "connected" if account.connected else "disconnected"
-            return reply(status, targets=list(routes().values()))
+            personal = member_target(account)
+            return reply(status, targets=list(routes().values()),
+                         member_name=personal["name"] if personal else None)
         origin = request.headers.get("Origin")
         if not origin or not _browser_login.browser_login_origin_allowed(
             provider="linkedin", origin=origin, fetch_site=request.headers.get("Sec-Fetch-Site"),
@@ -1137,8 +1139,10 @@ def studio_linkedin():
             return reply("invalid_origin", 403)
         action = request.form.get("action")
         consent = request.form.get("organization_consent")
-        if action == "connect" and consent in {"yes", "no"}:
-            result = _browser_login.start_studio_linkedin_connection(sid, organization_consent=consent == "yes")
+        if action == "connect" and consent in {"yes", "no", "member"}:
+            result = _browser_login.start_studio_linkedin_connection(
+                sid, organization_consent=consent == "yes", member_consent=consent == "member",
+            )
             response = jsonify(authorization_url=result["authorization_url"])
             response.set_cookie(_browser_login.COOKIE_NAME, str(result["context"]),
                                 max_age=int(result["max_age"]), path="/auth", httponly=True,
@@ -1204,12 +1208,17 @@ def _handle_browser_login_callback(provider: str):
     if getattr(record, "chat_platform", None) not in {"web-login", "web-connect"} and (record or not context):
         return None
     try:
-        _browser_login.validate_browser_callback(context=context, provider=provider, state=state)
+        attempt = _browser_login.validate_browser_callback(context=context, provider=provider, state=state)
         if request.args.get("error"):
             _browser_login.onboarding.update_auth_session(
                 session_id=record.session_id, status="expired", oauth_state_hash="",
             )
             if provider == "linkedin" and request.args.get("error") == "unauthorized_scope_error":
+                if attempt.get("member_consent"):
+                    raise ValueError(
+                        "LinkedIn denied personal publishing. Enable Share on LinkedIn in the app’s "
+                        "Products tab, then reconnect with Publish as myself."
+                    )
                 raise ValueError(
                     "LinkedIn has not granted this app a requested permission. "
                     "In Connectors, try Profile only. For page publishing, check the app’s Community Management API access."

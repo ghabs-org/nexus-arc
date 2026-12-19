@@ -121,6 +121,7 @@ if _SA_AVAILABLE:
         linkedin_token_expires_at: sa.orm.Mapped[datetime | None] = sa.orm.mapped_column(
             sa.DateTime(timezone=True)
         )
+        linkedin_member_publish_name: sa.orm.Mapped[str | None] = sa.orm.mapped_column(sa.Text)
         linkedin_author_urn: sa.orm.Mapped[str | None] = sa.orm.mapped_column(sa.String(255))
         x_bearer_token_enc: sa.orm.Mapped[str | None] = sa.orm.mapped_column(sa.Text)
         x_oauth_token_enc: sa.orm.Mapped[str | None] = sa.orm.mapped_column(sa.Text)
@@ -268,6 +269,7 @@ class CredentialRecord:
     key_version: int
     agy_account_enabled: bool = False
     opencode_api_key_enc: str | None = None
+    linkedin_member_publish_name: str | None = None
 
 
 @dataclass
@@ -367,6 +369,7 @@ def _run_schema_migrations(engine: Any) -> None:
         # Social platform tokens
         "ALTER TABLE IF EXISTS nexus_user_credentials ADD COLUMN IF NOT EXISTS linkedin_token_enc TEXT",
         "ALTER TABLE IF EXISTS nexus_user_credentials ADD COLUMN IF NOT EXISTS linkedin_token_expires_at TIMESTAMPTZ",
+        "ALTER TABLE IF EXISTS nexus_user_credentials ADD COLUMN IF NOT EXISTS linkedin_member_publish_name TEXT",
         "ALTER TABLE IF EXISTS nexus_user_credentials ADD COLUMN IF NOT EXISTS linkedin_author_urn VARCHAR(255)",
         "ALTER TABLE IF EXISTS nexus_user_credentials ADD COLUMN IF NOT EXISTS x_bearer_token_enc TEXT",
         "ALTER TABLE IF EXISTS nexus_user_credentials ADD COLUMN IF NOT EXISTS x_oauth_token_enc TEXT",
@@ -495,6 +498,7 @@ def _row_to_credential(row: Any) -> CredentialRecord:
         copilot_github_token_enc=row.copilot_github_token_enc,
         opencode_api_key_enc=getattr(row, "opencode_api_key_enc", None),
         linkedin_token_enc=getattr(row, "linkedin_token_enc", None),
+        linkedin_member_publish_name=getattr(row, "linkedin_member_publish_name", None),
         linkedin_token_expires_at=getattr(row, "linkedin_token_expires_at", None),
         linkedin_author_urn=getattr(row, "linkedin_author_urn", None),
         x_bearer_token_enc=getattr(row, "x_bearer_token_enc", None),
@@ -947,6 +951,7 @@ def upsert_linkedin_credentials(
     nexus_id: str,
     linkedin_token_enc: str,
     linkedin_author_urn: str,
+    linkedin_member_publish_name: str | None = None,
     linkedin_token_expires_at: datetime | None = None,
     key_version: int = 1,
 ) -> None:
@@ -961,6 +966,8 @@ def upsert_linkedin_credentials(
         row.linkedin_token_enc = str(linkedin_token_enc or "").strip() or None
         row.linkedin_author_urn = str(linkedin_author_urn or "").strip() or None
         row.linkedin_token_expires_at = linkedin_token_expires_at
+        # A profile-only or page reconnect must clear the old personal grant.
+        row.linkedin_member_publish_name = linkedin_member_publish_name
         row.key_version = max(1, int(key_version or 1))
         row.updated_at = now
         session.commit()

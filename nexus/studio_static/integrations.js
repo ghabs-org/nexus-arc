@@ -121,7 +121,7 @@ async function renderLinkedInConnection(){
   try{
     const response=await fetch(endpoint,{credentials:'same-origin',cache:'no-store',redirect:'error'});
     const data=await response.json();
-    const labels={sign_in_required:'Sign in to Nexus with GitHub or GitLab in this browser.',not_configured:'Open OAuth app to register LinkedIn.',disconnected:'Not connected',expired:'Authorization expired',connected:'Account connected. Page access requires verification.'};
+    const labels={sign_in_required:'Sign in to Nexus with GitHub or GitLab in this browser.',not_configured:'Open OAuth app to register LinkedIn.',disconnected:'Not connected',expired:'Authorization expired',connected:data.member_name?`Personal publishing connected as ${data.member_name}.`:'Account connected. Choose Publish as myself to post from your profile.'};
     panel.textContent=labels[data.status]||'LinkedIn status unavailable.';
     if(!response.ok||!['connected','expired','disconnected'].includes(data.status))return;
     const form=document.createElement('form');form.method='post';form.action=endpoint;
@@ -131,6 +131,9 @@ async function renderLinkedInConnection(){
         <legend>LinkedIn permissions</legend>
         <label><input type="radio" name="organization_consent" value="no" checked>
           <span><strong>Profile only</strong> Connect your account without publishing access.</span>
+        </label>
+        <label><input type="radio" name="organization_consent" value="member">
+          <span><strong>Publish as myself</strong> Allow posts from your signed-in LinkedIn profile. You review and confirm each campaign before publishing.</span>
         </label>
         <label><input type="radio" name="organization_consent" value="yes">
           <span><strong>Profile and managed pages</strong> Verify pages and allow publishing. Requires LinkedIn app approval. Connecting won’t publish anything.</span>
@@ -153,7 +156,11 @@ async function renderLinkedInConnection(){
       }catch{notice.textContent='Cannot start LinkedIn consent. Check sign-in and app settings.';button.disabled=false;}
     };
     panel.append(form,notice);
-    if(data.status==='connected'&&!data.targets.length)panel.append('No organization routes configured.');
+    if(data.member_name){
+      const campaigns=document.createElement('a');
+      campaigns.href='#workbench/campaigns';campaigns.textContent='Open Campaigns';
+      panel.append(campaigns);
+    }
     if(data.status!=='connected')return;
     for(const target of data.targets){
       const button=document.createElement('button'), result=document.createElement('span');
