@@ -29,6 +29,7 @@ from nexus.core.models import (
     WorkflowState,
     WorkflowStep,
 )
+from nexus.core.trace_context import current_span, parse_traceparent, trace_span
 from nexus.core.workflow_engine.audit_event_service import (
     finalize_step_completion_tail,
     finalize_terminal_success,
@@ -115,6 +116,21 @@ class WorkflowEngine:
         self._on_workflow_complete = on_workflow_complete
         self._event_bus = event_bus
 
+    def _ensure_workflow_trace(self, workflow: Workflow) -> str:
+        """Ensure ``workflow.metadata`` carries a valid W3C ``traceparent`` and ``trace_id``."""
+        existing = workflow.metadata.get("traceparent")
+        parsed = parse_traceparent(existing)
+        if parsed is not None:
+            workflow.metadata.setdefault("trace_id", parsed.trace_id)
+            return existing
+        span = current_span()
+        if span is None:
+            with trace_span() as generated:
+                span = generated
+        workflow.metadata["traceparent"] = span.traceparent
+        workflow.metadata["trace_id"] = span.trace_id
+        return span.traceparent
+
     async def create_workflow(self, workflow: Workflow) -> Workflow:
         """Create and persist a new workflow."""
         workflow.state = WorkflowState.PENDING
@@ -124,8 +140,10 @@ class WorkflowEngine:
         # Apply workflow-level approval gates to steps
         workflow.apply_approval_gates()
 
-        await self.storage.save_workflow(workflow)
-        await self._audit(workflow.id, "WORKFLOW_CREATED", {"name": workflow.name})
+        tp = self._ensure_workflow_trace(workflow)
+        with trace_span(traceparent=tp):
+            await self.storage.save_workflow(workflow)
+            await self._audit(workflow.id, "WORKFLOW_CREATED", {"name": workflow.name})
 
         logger.info(f"Created workflow {workflow.id}: {workflow.name}")
         return workflow
@@ -147,27 +165,29 @@ class WorkflowEngine:
         if workflow.state != WorkflowState.PENDING:
             raise ValueError(f"Cannot start workflow in state {workflow.state.value}")
 
-        workflow.state = WorkflowState.RUNNING
-        workflow.updated_at = datetime.now(UTC)
-        workflow.current_step = 0
+        tp = self._ensure_workflow_trace(workflow)
+        with trace_span(traceparent=tp):
+            workflow.state = WorkflowState.RUNNING
+            workflow.updated_at = datetime.now(UTC)
+            workflow.current_step = 0
 
-        first_step = workflow.get_step(1)
-        if first_step and first_step.status == StepStatus.PENDING:
-            first_step.status = StepStatus.RUNNING
-            first_step.started_at = datetime.now(UTC)
-            workflow.current_step = first_step.step_num
-            await self._emit(
-                StepStarted(
-                    workflow_id=workflow_id,
-                    step_num=first_step.step_num,
-                    step_name=first_step.name,
-                    agent_type=first_step.agent.name,
+            first_step = workflow.get_step(1)
+            if first_step and first_step.status == StepStatus.PENDING:
+                first_step.status = StepStatus.RUNNING
+                first_step.started_at = datetime.now(UTC)
+                workflow.current_step = first_step.step_num
+                await self._emit(
+                    StepStarted(
+                        workflow_id=workflow_id,
+                        step_num=first_step.step_num,
+                        step_name=first_step.name,
+                        agent_type=first_step.agent.name,
+                    )
                 )
-            )
 
-        await self.storage.save_workflow(workflow)
-        await self._audit(workflow_id, "WORKFLOW_STARTED", {})
-        await self._emit(WorkflowStarted(workflow_id=workflow_id))
+            await self.storage.save_workflow(workflow)
+            await self._audit(workflow_id, "WORKFLOW_STARTED", {})
+            await self._emit(WorkflowStarted(workflow_id=workflow_id))
 
         logger.info(f"Started workflow {workflow_id}")
         return workflow
@@ -240,105 +260,107 @@ class WorkflowEngine:
         step = workflow.get_step(step_num)
         if not step:
             raise ValueError(f"Step {step_num} not found in workflow")
-        completion_result = await apply_step_completion_result(
-            workflow=workflow,
-            workflow_id=workflow_id,
-            step=step,
-            step_num=step_num,
-            outputs=outputs,
-            error=error,
-            default_backoff_base=_DEFAULT_BACKOFF_BASE,
-            save_workflow=self.storage.save_workflow,
-            audit=self._audit,
-            emit=self._emit,
-        )
-        if completion_result.retry_handled:
-            return workflow
-
-        activated_step: WorkflowStep | None = None
-
-        if not completion_result.has_error:
-            if step.final_step:
-                return await finalize_terminal_success(
-                    workflow=workflow,
-                    workflow_id=workflow_id,
-                    step_num=step_num,
-                    step_name=step.name,
-                    outputs=outputs,
-                    save_workflow=self.storage.save_workflow,
-                    audit=self._audit,
-                    emit=self._emit,
-                    on_workflow_complete=self._on_workflow_complete,
-                )
-
-            if step.on_success and self._find_step_by_name(workflow, step.on_success) is None:
-                logger.warning(
-                    "Step %s in workflow %s has unresolved on_success target '%s'; "
-                    "falling back to sequential progression",
-                    step.name,
-                    workflow_id,
-                    step.on_success,
-                )
-
-            transition_outcome = await advance_after_success(
+        tp = self._ensure_workflow_trace(workflow)
+        with trace_span(traceparent=tp):
+            completion_result = await apply_step_completion_result(
                 workflow=workflow,
                 workflow_id=workflow_id,
-                completed_step=step,
-                build_step_context=self._build_step_context,
-                find_step_by_name=self._find_step_by_name,
-                reset_step_for_goto=self._reset_step_for_goto,
-                resolve_route=self._resolve_route,
-                evaluate_condition=self._evaluate_condition,
-                emit=self._emit,
+                step=step,
+                step_num=step_num,
+                outputs=outputs,
+                error=error,
+                default_backoff_base=_DEFAULT_BACKOFF_BASE,
+                save_workflow=self.storage.save_workflow,
                 audit=self._audit,
+                emit=self._emit,
             )
-            activated_step = transition_outcome.activated_step
-
-            if transition_outcome.goto_reset_error:
-                logger.error(transition_outcome.goto_reset_error)
-                workflow.state = WorkflowState.FAILED
-                workflow.completed_at = datetime.now(UTC)
-                await self.storage.save_workflow(workflow)
+            if completion_result.retry_handled:
                 return workflow
 
-            if workflow.state == WorkflowState.COMPLETED and activated_step is None:
-                _total = len(workflow.steps)
-                _completed = sum(1 for s in workflow.steps if s.status == StepStatus.COMPLETED)
-                _failed = sum(1 for s in workflow.steps if s.status == StepStatus.FAILED)
-                _skipped = sum(1 for s in workflow.steps if s.status == StepStatus.SKIPPED)
-                await self._emit(
-                    WorkflowCompleted(
+            activated_step: WorkflowStep | None = None
+
+            if not completion_result.has_error:
+                if step.final_step:
+                    return await finalize_terminal_success(
+                        workflow=workflow,
                         workflow_id=workflow_id,
-                        total_steps=_total,
-                        completed_steps=_completed,
-                        failed_steps=_failed,
-                        skipped_steps=_skipped,
+                        step_num=step_num,
+                        step_name=step.name,
+                        outputs=outputs,
+                        save_workflow=self.storage.save_workflow,
+                        audit=self._audit,
+                        emit=self._emit,
+                        on_workflow_complete=self._on_workflow_complete,
+                    )
+
+                if step.on_success and self._find_step_by_name(workflow, step.on_success) is None:
+                    logger.warning(
+                        "Step %s in workflow %s has unresolved on_success target '%s'; "
+                        "falling back to sequential progression",
+                        step.name,
+                        workflow_id,
+                        step.on_success,
+                    )
+
+                transition_outcome = await advance_after_success(
+                    workflow=workflow,
+                    workflow_id=workflow_id,
+                    completed_step=step,
+                    build_step_context=self._build_step_context,
+                    find_step_by_name=self._find_step_by_name,
+                    reset_step_for_goto=self._reset_step_for_goto,
+                    resolve_route=self._resolve_route,
+                    evaluate_condition=self._evaluate_condition,
+                    emit=self._emit,
+                    audit=self._audit,
+                )
+                activated_step = transition_outcome.activated_step
+
+                if transition_outcome.goto_reset_error:
+                    logger.error(transition_outcome.goto_reset_error)
+                    workflow.state = WorkflowState.FAILED
+                    workflow.completed_at = datetime.now(UTC)
+                    await self.storage.save_workflow(workflow)
+                    return workflow
+
+                if workflow.state == WorkflowState.COMPLETED and activated_step is None:
+                    _total = len(workflow.steps)
+                    _completed = sum(1 for s in workflow.steps if s.status == StepStatus.COMPLETED)
+                    _failed = sum(1 for s in workflow.steps if s.status == StepStatus.FAILED)
+                    _skipped = sum(1 for s in workflow.steps if s.status == StepStatus.SKIPPED)
+                    await self._emit(
+                        WorkflowCompleted(
+                            workflow_id=workflow_id,
+                            total_steps=_total,
+                            completed_steps=_completed,
+                            failed_steps=_failed,
+                            skipped_steps=_skipped,
+                        )
+                    )
+            else:
+                # Workflow failed
+                workflow.state = WorkflowState.FAILED
+                workflow.completed_at = datetime.now(UTC)
+                await self._emit(
+                    WorkflowFailed(
+                        workflow_id=workflow_id,
+                        error=error or "Unknown error",
                     )
                 )
-        else:
-            # Workflow failed
-            workflow.state = WorkflowState.FAILED
-            workflow.completed_at = datetime.now(UTC)
-            await self._emit(
-                WorkflowFailed(
-                    workflow_id=workflow_id,
-                    error=error or "Unknown error",
-                )
-            )
 
-        await finalize_step_completion_tail(
-            workflow=workflow,
-            workflow_id=workflow_id,
-            step_num=step_num,
-            step_name=step.name,
-            outputs=outputs,
-            error=error,
-            activated_step=activated_step,
-            save_workflow=self.storage.save_workflow,
-            audit=self._audit,
-            on_step_transition=self._on_step_transition,
-            on_workflow_complete=self._on_workflow_complete,
-        )
+            await finalize_step_completion_tail(
+                workflow=workflow,
+                workflow_id=workflow_id,
+                step_num=step_num,
+                step_name=step.name,
+                outputs=outputs,
+                error=error,
+                activated_step=activated_step,
+                save_workflow=self.storage.save_workflow,
+                audit=self._audit,
+                on_step_transition=self._on_step_transition,
+                on_workflow_complete=self._on_workflow_complete,
+            )
 
         return workflow
 
@@ -483,8 +505,13 @@ class WorkflowEngine:
 
     async def _audit(self, workflow_id: str, event_type: str, data: dict) -> None:
         """Add audit event."""
+        payload = dict(data)
+        span = current_span()
+        if span is not None:
+            payload.setdefault("trace_id", span.trace_id)
+            payload.setdefault("span_id", span.span_id)
         event = AuditEvent(
-            workflow_id=workflow_id, timestamp=datetime.now(UTC), event_type=event_type, data=data
+            workflow_id=workflow_id, timestamp=datetime.now(UTC), event_type=event_type, data=payload
         )
         await self.storage.append_audit_event(event)
 

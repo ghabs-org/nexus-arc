@@ -208,7 +208,7 @@ def test_publish_linkedin_text_preserves_link_preview_metadata(monkeypatch):
 
     monkeypatch.setattr(
         "nexus.core.social_publish_linkedin.linkedin_connector_service.get_connection",
-        lambda nexus_id: _StubConnection(),
+        lambda nexus_id, **_kw: _StubConnection(),
     )
     monkeypatch.setattr("nexus.core.social_publish_linkedin.LinkedInSocialAdapter", _StubAdapter)
     monkeypatch.setattr("nexus.core.social_publish_linkedin._record_social_publish_event", lambda **kwargs: None)

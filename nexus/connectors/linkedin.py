@@ -13,6 +13,11 @@ from typing import Any
 
 import requests
 
+from nexus.connectors.run_as import RunAsAuthority, RunAsContext, run_as_authority
+from nexus.core.trace_context import inject_headers
+
+CONNECTOR_NAME = "linkedin"
+
 LINKEDIN_API_BASE = "https://api.linkedin.com/v2"
 LINKEDIN_OPENID_USERINFO_URL = f"{LINKEDIN_API_BASE}/userinfo"
 LINKEDIN_UGC_POSTS_URL = f"{LINKEDIN_API_BASE}/ugcPosts"
@@ -80,16 +85,18 @@ class LinkedInClient:
         return self._author_urn
 
     def build_headers(self) -> dict[str, str]:
-        return {
+        headers = {
             "Authorization": f"Bearer {self._access_token}",
             "Content-Type": "application/json",
             "X-Restli-Protocol-Version": "2.0.0",
         }
+        inject_headers(headers)
+        return headers
 
     def get_userinfo(self, *, timeout: int = 10) -> dict[str, Any]:
         response = requests.get(
             LINKEDIN_OPENID_USERINFO_URL,
-            headers={"Authorization": f"Bearer {self._access_token}"},
+            headers=inject_headers({"Authorization": f"Bearer {self._access_token}"}),
             timeout=timeout,
         )
         response.raise_for_status()
@@ -109,9 +116,32 @@ class LinkedInClient:
 
 
 class LinkedInConnectorService:
-    """Resolve stored LinkedIn credentials into auth status and profile access."""
+    """Resolve stored LinkedIn credentials into auth status and profile access.
 
-    def get_auth_status(self, *, nexus_id: str) -> LinkedInAuthStatus:
+    Pass ``run_as`` to enforce acting-user authority and emit an audit record.
+    ``run_as=None`` keeps the legacy, unchecked behaviour for existing callers.
+    """
+
+    def __init__(self, authority: RunAsAuthority | None = None):
+        self._authority = authority
+
+    @property
+    def authority(self) -> RunAsAuthority:
+        return self._authority or run_as_authority
+
+    def _check(self, run_as: RunAsContext | None, *, nexus_id: str, action: str) -> None:
+        if run_as is None:
+            return
+        if run_as.acting_for != str(nexus_id):
+            raise LinkedInConnectorError(
+                f"run_as.acting_for={run_as.acting_for!r} does not match nexus_id={nexus_id!r}."
+            )
+        self.authority.authorize(run_as, connector=CONNECTOR_NAME, action=action)
+
+    def get_auth_status(
+        self, *, nexus_id: str, run_as: RunAsContext | None = None
+    ) -> LinkedInAuthStatus:
+        self._check(run_as, nexus_id=nexus_id, action="auth_status.read")
         record = _get_user_credentials(str(nexus_id))
         author_urn = str(getattr(record, "linkedin_author_urn", "") or "").strip() or None
         token_enc = str(getattr(record, "linkedin_token_enc", "") or "").strip()
@@ -135,7 +165,10 @@ class LinkedInConnectorService:
             is_expired=is_expired,
         )
 
-    def get_connection(self, *, nexus_id: str) -> LinkedInConnection:
+    def get_connection(
+        self, *, nexus_id: str, run_as: RunAsContext | None = None
+    ) -> LinkedInConnection:
+        self._check(run_as, nexus_id=nexus_id, action="connection.use")
         record = _get_user_credentials(str(nexus_id))
         if not record:
             raise LinkedInConnectorError(f"No credential record found for nexus_id={nexus_id}.")
@@ -160,12 +193,14 @@ class LinkedInConnectorService:
             connected=True,
         )
 
-    def get_client(self, *, nexus_id: str) -> LinkedInClient:
-        connection = self.get_connection(nexus_id=nexus_id)
+    def get_client(self, *, nexus_id: str, run_as: RunAsContext | None = None) -> LinkedInClient:
+        connection = self.get_connection(nexus_id=nexus_id, run_as=run_as)
         return LinkedInClient(connection.access_token, author_urn=connection.author_urn)
 
-    def get_profile_me(self, *, nexus_id: str, timeout: int = 10) -> dict[str, Any]:
-        connection = self.get_connection(nexus_id=nexus_id)
+    def get_profile_me(
+        self, *, nexus_id: str, timeout: int = 10, run_as: RunAsContext | None = None
+    ) -> dict[str, Any]:
+        connection = self.get_connection(nexus_id=nexus_id, run_as=run_as)
         client = LinkedInClient(connection.access_token, author_urn=connection.author_urn)
         return client.get_profile_me(timeout=timeout)
 
@@ -173,6 +208,7 @@ class LinkedInConnectorService:
 linkedin_connector_service = LinkedInConnectorService()
 
 __all__ = [
+    "CONNECTOR_NAME",
     "LINKEDIN_API_BASE",
     "LINKEDIN_OPENID_USERINFO_URL",
     "LINKEDIN_UGC_POSTS_URL",

@@ -289,3 +289,59 @@ Nexus ARC should become the place where:
 
 That makes Nexus ARC more than an orchestration framework.
 It becomes the authenticated integration backbone for agent systems.
+
+## Run-as authority
+
+`nexus/connectors/run_as.py` adds acting-user authority to connector calls.
+
+- `RunAsContext(principal_id, acting_for, actor_kind, scopes, workflow_id, trace_id)`
+  says who asks and whose credentials are used.
+- Required scope is `<connector>.<action>`, for example `linkedin.connection.use`.
+  Context scopes are `fnmatch` patterns (`linkedin.*`, `*`).
+- If `principal_id != acting_for`, an active `DelegationGrant` from
+  `acting_for` to `principal_id` must also cover the scope.
+- Every decision emits a secret-free audit record (`event: connector.run_as`)
+  to the `nexus.connectors.run_as` logger and any registered sinks.
+
+```python
+from nexus.connectors.linkedin import linkedin_connector_service
+from nexus.connectors.run_as import RunAsContext
+
+ctx = RunAsContext.self_service("nexus-user-1", ["linkedin.*"], workflow_id="wf-42")
+conn = linkedin_connector_service.get_connection(nexus_id="nexus-user-1", run_as=ctx)
+```
+
+`run_as` is optional on the service; calls without it keep legacy behaviour.
+Both LinkedIn credential paths now pass it: `publish_linkedin_text` and
+`StudioCampaigns.linkedin_adapter`.
+
+Rollout mode: `NEXUS_RUN_AS_MODE=audit` (default) logs denials and lets the
+call proceed; `NEXUS_RUN_AS_MODE=enforce` blocks them. Run in `audit`, watch
+for `connector.run_as denied` warnings, then switch to `enforce`.
+
+The bridge endpoint `POST /api/v1/social/linkedin/publish` treats the
+authenticated sender (`X-Sender-Id` + `X-Sender-Platform`, resolved through
+the chat auth session) as the principal when the body names an explicit
+`nexus_id`. Publishing for someone else then needs a delegation grant.
+
+## Trace propagation
+
+`nexus/core/trace_context.py` implements W3C `traceparent` without the OTel
+SDK. The LinkedIn publish endpoint continues an incoming `traceparent` (or
+starts a new trace), returns `trace_id` in the JSON response, stamps it on
+run-as audit records, and forwards `traceparent` on LinkedIn API calls.
+Grants are persisted in `SqliteGrantStore` (`nexus/connectors/run_as_grants.py`),
+located at `NEXUS_RUN_AS_GRANTS_DB` or `<NEXUS_STATE_DIR>/run_as_grants.sqlite`
+by default. If the path is not writable, the store falls back to in-memory
+grants (failing closed towards denial) and logs a warning.
+
+Manage grants over the authenticated command bridge:
+
+- `GET /api/v1/operator/run-as/grants` (optional `grantor`, `grantee`, `include_expired`)
+- `POST /api/v1/operator/run-as/grants` (`grantor`, `grantee`, `scopes`, optional `expires_at` or `ttl_seconds`, `grant_id`)
+- `DELETE /api/v1/operator/run-as/grants/<grant_id>`
+
+`WorkflowEngine` propagates W3C trace context across `create_workflow`,
+`start_workflow`, `complete_step`, transition/completion callbacks, and
+audit events (`trace_id` and `span_id`), persisting `traceparent` and
+`trace_id` in `workflow.metadata`.

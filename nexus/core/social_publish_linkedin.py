@@ -10,6 +10,7 @@ import logging
 from typing import Any
 
 from nexus.connectors.linkedin import linkedin_connector_service, LinkedInConnectorError
+from nexus.connectors.run_as import RunAsContext, RunAsDenied
 from nexus.adapters.social.linkedin_publisher import LinkedInSocialAdapter
 from nexus.core.social_publish import derive_idempotency_key
 
@@ -40,6 +41,8 @@ def publish_linkedin_text(
     dry_run: bool = True,
     idempotency_key: str | None = None,
     metadata: dict[str, Any] | None = None,
+    principal_id: str | None = None,
+    actor_kind: str = "user",
 ) -> dict[str, Any]:
     """Publish a text post to LinkedIn for the canonical nexus_id resolved.
 
@@ -52,6 +55,10 @@ def publish_linkedin_text(
         chat_id: Chat sender id string when resolving nexus_id.
         dry_run: If True, validate and return potential idempotency_key without calling LinkedIn.
         idempotency_key: Optional externally-provided idempotency key to enforce dedup.
+        principal_id: Canonical nexus_id of the authenticated caller. Defaults to
+            the resolved nexus_id (self-service). When it differs, a run-as
+            delegation grant from the account owner is required.
+        actor_kind: Run-as actor kind recorded in the audit trail.
 
     Returns:
         Dict with keys: nexus_id, platform, campaign_id, idempotency_key, dry_run, ok, error?
@@ -88,8 +95,17 @@ def publish_linkedin_text(
         }
 
     # Live publish: resolve connection and post via adapter
+    run_as = RunAsContext(
+        principal_id=str(principal_id or resolved_nexus_id),
+        acting_for=resolved_nexus_id,
+        actor_kind=actor_kind if actor_kind in {"user", "agent", "workflow", "operator"} else "user",
+        scopes=frozenset({"linkedin.connection.use"}),
+        workflow_id=safe_campaign,
+    )
     try:
-        conn = linkedin_connector_service.get_connection(nexus_id=resolved_nexus_id)
+        conn = linkedin_connector_service.get_connection(nexus_id=resolved_nexus_id, run_as=run_as)
+    except RunAsDenied as exc:
+        return {"ok": False, "error": f"run_as denied: {exc}"}
     except LinkedInConnectorError as exc:
         return {"ok": False, "error": f"linkedin connection error: {exc}"}
 

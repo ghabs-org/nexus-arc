@@ -61,10 +61,17 @@ class StudioCampaigns:
     def linkedin_adapter(self, identity, target):
         from nexus.adapters.social.linkedin_publisher import LinkedInSocialAdapter
         from nexus.connectors.linkedin import linkedin_connector_service
+        from nexus.connectors.run_as import RunAsContext
 
         if self.studio.team:
             self.studio.team.assert_execution(identity)
-            connection = linkedin_connector_service.get_connection(nexus_id=identity)
+            run_as = RunAsContext.self_service(
+                str(identity),
+                ["linkedin.connection.use"],
+                actor_kind="workflow",
+                workflow_id=f"linkedin-target:{target.get('urn', '')}",
+            )
+            connection = linkedin_connector_service.get_connection(nexus_id=identity, run_as=run_as)
             if connection.is_expired:
                 raise ValueError("LinkedIn account authorization expired")
             token = connection.access_token

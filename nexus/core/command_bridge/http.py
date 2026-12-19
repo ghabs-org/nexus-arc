@@ -8,6 +8,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qs
 from wsgiref.simple_server import make_server
@@ -458,17 +459,23 @@ def create_command_bridge_app(
 
                 try:
                     from nexus.core.social_publish_linkedin import publish_linkedin_text
+                    from nexus.core.trace_context import trace_span
 
-                    result = publish_linkedin_text(
-                        content=content,
-                        campaign_id=campaign_id,
-                        nexus_id=nexus_id,
-                        chat_platform=chat_platform,
-                        chat_id=chat_id,
-                        dry_run=dry_run,
-                        idempotency_key=idempotency_key,
-                        metadata=metadata,
-                    )
+                    principal_id = _linkedin_publish_principal(environ, nexus_id)
+                    with trace_span(traceparent=environ.get("HTTP_TRACEPARENT")) as span:
+                        result = publish_linkedin_text(
+                            content=content,
+                            campaign_id=campaign_id,
+                            nexus_id=nexus_id,
+                            chat_platform=chat_platform,
+                            chat_id=chat_id,
+                            dry_run=dry_run,
+                            idempotency_key=idempotency_key,
+                            metadata=metadata,
+                            principal_id=principal_id,
+                            actor_kind="operator" if principal_id else "user",
+                        )
+                    result = {**result, "trace_id": span.trace_id}
                 except Exception as exc:
                     _logger.exception("LinkedIn publish handler failed")
                     return _json_response(
@@ -497,6 +504,142 @@ def create_command_bridge_app(
                     )
                 )
                 return _json_response(start_response, 200 if payload.get("ok") else 400, payload)
+
+            if method == "GET" and path == "/api/v1/operator/run-as/grants":
+                from nexus.connectors.run_as import run_as_authority
+
+                params = _query_params(environ)
+                grantor = _str_param(params, "grantor")
+                grantee = _str_param(params, "grantee")
+                include_expired = _bool_param(params, "include_expired")
+                grants = run_as_authority.grants.list_for(grantor=grantor, grantee=grantee)
+                if not include_expired:
+                    now = datetime.now(tz=UTC)
+                    grants = [g for g in grants if g.is_active(now)]
+                return _json_response(
+                    start_response,
+                    200,
+                    {"ok": True, "grants": [_serialize_grant(g) for g in grants]},
+                )
+
+            if method == "POST" and path == "/api/v1/operator/run-as/grants":
+                from nexus.connectors.run_as import DelegationGrant, run_as_authority
+
+                payload = _load_json_body(environ)
+                grantor = str(payload.get("grantor") or "").strip()
+                grantee = str(payload.get("grantee") or "").strip()
+                raw_scopes = payload.get("scopes")
+                if not grantor:
+                    return _json_response(
+                        start_response, 400, {"ok": False, "error": "grantor is required"}
+                    )
+                if not grantee:
+                    return _json_response(
+                        start_response, 400, {"ok": False, "error": "grantee is required"}
+                    )
+                if not isinstance(raw_scopes, list):
+                    return _json_response(
+                        start_response,
+                        400,
+                        {"ok": False, "error": "scopes must be a non-empty list of strings"},
+                    )
+                scopes = [str(s).strip() for s in raw_scopes if isinstance(s, str) and s.strip()]
+                if not scopes or len(scopes) != len(raw_scopes):
+                    return _json_response(
+                        start_response,
+                        400,
+                        {"ok": False, "error": "scopes must be a non-empty list of non-empty strings"},
+                    )
+
+                has_expires_at = payload.get("expires_at") is not None
+                has_ttl_seconds = payload.get("ttl_seconds") is not None
+                if has_expires_at and has_ttl_seconds:
+                    return _json_response(
+                        start_response,
+                        400,
+                        {"ok": False, "error": "provide either expires_at or ttl_seconds, not both"},
+                    )
+                expires_at: datetime | None = None
+                if has_expires_at:
+                    raw_exp = payload.get("expires_at")
+                    if not isinstance(raw_exp, str) or not raw_exp.strip():
+                        return _json_response(
+                            start_response,
+                            400,
+                            {"ok": False, "error": "expires_at must be an ISO-8601 string"},
+                        )
+                    try:
+                        parsed = datetime.fromisoformat(raw_exp.strip())
+                    except ValueError:
+                        return _json_response(
+                            start_response,
+                            400,
+                            {"ok": False, "error": "invalid expires_at ISO-8601 timestamp"},
+                        )
+                    expires_at = parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+                elif has_ttl_seconds:
+                    raw_ttl = payload.get("ttl_seconds")
+                    if isinstance(raw_ttl, bool):
+                        return _json_response(
+                            start_response,
+                            400,
+                            {"ok": False, "error": "ttl_seconds must be a positive number"},
+                        )
+                    try:
+                        ttl = float(raw_ttl)
+                    except (TypeError, ValueError):
+                        return _json_response(
+                            start_response,
+                            400,
+                            {"ok": False, "error": "ttl_seconds must be a positive number"},
+                        )
+                    if ttl <= 0:
+                        return _json_response(
+                            start_response,
+                            400,
+                            {"ok": False, "error": "ttl_seconds must be positive"},
+                        )
+                    expires_at = datetime.now(tz=UTC) + timedelta(seconds=ttl)
+
+                grant_kwargs: dict[str, Any] = {
+                    "grantor": grantor,
+                    "grantee": grantee,
+                    "scopes": frozenset(scopes),
+                    "expires_at": expires_at,
+                }
+                raw_grant_id = payload.get("grant_id")
+                if raw_grant_id is not None:
+                    grant_id = str(raw_grant_id).strip()
+                    if grant_id:
+                        grant_kwargs["grant_id"] = grant_id
+                grant = DelegationGrant(**grant_kwargs)
+                run_as_authority.grants.add(grant)
+                return _json_response(
+                    start_response,
+                    201,
+                    {"ok": True, "grant": _serialize_grant(grant)},
+                )
+
+            if method == "DELETE" and path.startswith("/api/v1/operator/run-as/grants/"):
+                from nexus.connectors.run_as import run_as_authority
+
+                grant_id = path.removeprefix("/api/v1/operator/run-as/grants/").strip()
+                if not grant_id or "/" in grant_id:
+                    return _json_response(
+                        start_response, 400, {"ok": False, "error": "invalid grant_id"}
+                    )
+                revoked = run_as_authority.grants.revoke(grant_id)
+                if revoked:
+                    return _json_response(
+                        start_response,
+                        200,
+                        {"ok": True, "grant_id": grant_id, "revoked": True},
+                    )
+                return _json_response(
+                    start_response,
+                    404,
+                    {"ok": False, "error": "grant_not_found", "grant_id": grant_id},
+                )
 
             if method == "POST" and path == "/api/v1/operator/workflows/continue":
                 payload = _load_json_body(environ)
@@ -772,6 +915,45 @@ def _validate_requester(
     if allowed_sender_ids and sender_id not in allowed_sender_ids:
         return f"Sender '{sender_id}' is not allowed", "sender_not_allowed"
     return None
+
+
+def _serialize_grant(grant: Any) -> dict[str, Any]:
+    return {
+        "grant_id": grant.grant_id,
+        "grantor": grant.grantor,
+        "grantee": grant.grantee,
+        "scopes": sorted(grant.scopes),
+        "expires_at": grant.expires_at.isoformat() if grant.expires_at else None,
+        "active": grant.is_active(datetime.now(tz=UTC)),
+    }
+
+
+def _linkedin_publish_principal(environ: dict[str, Any], nexus_id: str | None) -> str | None:
+    """Resolve the caller's canonical nexus_id when publishing for an explicit account.
+
+    Only applies when the body names ``nexus_id`` *and* the request carries an
+    authenticated sender header. Returns ``None`` (self-service) otherwise, or
+    when the sender has no linked Nexus session.
+    """
+    if not nexus_id:
+        return None
+    sender = str(
+        environ.get("HTTP_X_SENDER_ID") or environ.get("HTTP_X_OPENCLAW_SENDER_ID") or ""
+    ).strip()
+    platform = str(
+        environ.get("HTTP_X_SENDER_PLATFORM") or environ.get("HTTP_X_OPENCLAW_PLATFORM") or ""
+    ).strip()
+    if not sender or not platform:
+        return None
+    try:
+        from nexus.core.social_publish_linkedin import _get_latest_auth_session_for_chat
+
+        session = _get_latest_auth_session_for_chat(platform, sender)
+    except Exception:
+        _logger.warning("run-as principal lookup failed", exc_info=True)
+        return None
+    principal = str(getattr(session, "nexus_id", "") or "").strip() if session else ""
+    return principal or None
 
 
 def _query_params(environ: dict[str, Any]) -> dict[str, list[str]]:
