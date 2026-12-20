@@ -78,7 +78,9 @@ def _now() -> str:
 
 def _attempt(provider: str, model: str | None, reason: str) -> dict:
     """One skipped provider candidate, as recorded on a run's ``attempts``."""
-    return {"provider": provider, "model": model, "reason": reason}
+    from nexus.core.provider_dispatch import attempt_record
+
+    return attempt_record(provider, model, reason)
 
 
 def _session_summary(record):
@@ -1378,6 +1380,8 @@ class StudioService:
         from nexus.core.studio_routing import AUTO
         from nexus.core.studio_workflow_retry import ProviderLimitError
 
+        from nexus.core.provider_dispatch import dispatch_with_fallback
+
         decision, plan = None, [(requested, model)]
         if requested == AUTO:
             decision, plan = await self._auto_plan(
@@ -1385,48 +1389,55 @@ class StudioService:
             )
         if not evaluation_slot:  # evaluations and experiments compare exact providers
             plan = self._with_fallbacks(plan, payload)
-        attempts, used, result, executed = [], None, None, False
+        dispatch_state: dict = {"attempts": [], "used": None, "result": None, "executed": False}
         started = time.monotonic()
-        try:
-            for index, (provider_name, candidate_model) in enumerate(plan):
-                try:
-                    provider = (
-                        self.team.provider(provider_name, payload)
-                        if self.team
-                        else self.provider_factory(provider_name)
-                    )
-                    if inspect.isawaitable(provider):
-                        provider = await provider
-                except (ValueError, PermissionError):
-                    if len(plan) == 1:
-                        raise
-                    attempts.append(_attempt(provider_name, candidate_model, "unavailable"))
-                    continue
-                if not await provider.check_availability():
-                    attempts.append(_attempt(provider_name, candidate_model, "not ready"))
-                    continue
-                used, executed = (provider_name, candidate_model), True
-                try:
-                    result = await self._invoke_provider(
-                        provider, provider_name, candidate_model, effort, agent, payload, task,
-                        run_id, history, evaluation_slot,
-                    )
-                except ProviderLimitError:
-                    attempts.append(_attempt(provider_name, candidate_model, "limit"))
-                    await self._observe_limit(payload, provider_name)
-                    if index + 1 < len(plan):
-                        continue
-                    raise
-                except Exception as exc:
-                    from nexus.core.studio_model_discovery import DENIED
 
-                    if candidate_model and DENIED.search(str(exc)):
-                        self.model_discovery.reject(
-                            payload.get("requester_nexus_id"), provider_name, candidate_model
-                        )
-                    raise
-                if attempts:
-                    self._update_run(run_id, fallback_from=plan[0][0], attempts=attempts)
+        async def _resolve(provider_name: str, _candidate_model: str | None):
+            return (
+                self.team.provider(provider_name, payload)
+                if self.team
+                else self.provider_factory(provider_name)
+            )
+
+        async def _run_candidate(provider, provider_name: str, candidate_model: str | None):
+            return await self._invoke_provider(
+                provider,
+                provider_name,
+                candidate_model,
+                effort,
+                agent,
+                payload,
+                task,
+                run_id,
+                history,
+                evaluation_slot,
+            )
+
+        def _handle_error(provider_name: str, candidate_model: str | None, exc: Exception) -> None:
+            from nexus.core.studio_model_discovery import DENIED
+
+            if candidate_model and DENIED.search(str(exc)):
+                self.model_discovery.reject(
+                    payload.get("requester_nexus_id"), provider_name, candidate_model
+                )
+
+        try:
+            outcome = await dispatch_with_fallback(
+                plan,
+                resolve_provider=_resolve,
+                invoke_provider=_run_candidate,
+                fallback_enabled=True,
+                fallback_on_limit=True,
+                fallback_on_error=False,
+                on_limit=lambda name: self._observe_limit(payload, name),
+                on_error=_handle_error,
+                state=dispatch_state,
+            )
+            if outcome.result is not None:
+                result = outcome.result
+                provider_name, candidate_model = outcome.used
+                if outcome.attempts:
+                    self._update_run(run_id, fallback_from=plan[0][0], attempts=outcome.attempts)
                 if decision and result.metadata is not None:
                     # Evaluation cases record the routed model per case and report their own outcome.
                     result.metadata["router"] = {
@@ -1441,12 +1452,19 @@ class StudioService:
                 raise ValueError(f"{plan[0][0]} is not ready. Check its setup in Providers.")
             raise ValueError(f"No provider was ready ({tried}). Check their setup in Providers.")
         except asyncio.CancelledError:
-            executed = False  # a stop is not a model failure
+            dispatch_state["executed"] = False  # a stop is not a model failure
             raise
         finally:
-            if decision and executed and not evaluation_slot:
+            if decision and dispatch_state["executed"] and not evaluation_slot:
                 await self._report_router_outcome(
-                    payload, decision, plan, used, attempts, result, started, run_id
+                    payload,
+                    decision,
+                    plan,
+                    dispatch_state["used"],
+                    dispatch_state["attempts"],
+                    dispatch_state["result"],
+                    started,
+                    run_id,
                 )
 
     async def _resolve_auto(self, payload, task, run_id=None, *, history=None, dry_run=False):

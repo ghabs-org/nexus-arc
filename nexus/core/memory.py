@@ -529,18 +529,10 @@ def get_chat_history(user_id: int, limit: int = 10, chat_id: str = None) -> str:
         if not messages:
             return ""
 
-        history = []
-        for msg in messages:
-            try:
-                data = msg if isinstance(msg, dict) else json.loads(msg)
-                role = data.get("role", "unknown")
-                text = data.get("text", "")
-                history.append(f"{role.capitalize()}: {text}")
-            except json.JSONDecodeError:
-                continue
-        joined = "\n".join(history)
-        budget = apply_prompt_budget(
-            joined,
+        from nexus.core.conversation_memory import format_history_text
+
+        budget = format_history_text(
+            messages,
             max_chars=_CHAT_HISTORY_MAX_CHARS,
             summary_max_chars=_CONTEXT_SUMMARY_MAX_CHARS,
         )
@@ -557,6 +549,31 @@ def get_chat_history(user_id: int, limit: int = 10, chat_id: str = None) -> str:
     except Exception as e:
         logger.error(f"Error retrieving chat history for {user_id}: {e}")
         return ""
+
+
+def export_chat(user_id: int, chat_id: str | None = None, limit: int = 1000) -> dict[str, Any]:
+    """Export a bot conversation in the canonical ``nexus-arc-memory/v1`` format."""
+    from nexus.core.conversation_memory import ARC_MEMORY_FORMAT, build_export_document
+
+    target_id = chat_id or get_active_chat(user_id)
+    chat = get_chat(user_id, target_id)
+    if not chat:
+        raise ValueError("Chat not found")
+    if not _persist_chat_transcript():
+        raw_messages = list(_ephemeral_chat_history.get(str(target_id or "").strip(), []))[-limit:]
+        if not raw_messages and isinstance(chat.get("messages"), list):
+            raw_messages = list(chat["messages"])[-limit:]
+    else:
+        r = get_redis()
+        raw_messages = [
+            json.loads(value) if not isinstance(value, dict) else value
+            for value in r.lrange(f"chat_history:{target_id}", -limit, -1)
+        ]
+    return build_export_document(
+        str(chat.get("title") or target_id),
+        raw_messages,
+        fmt=ARC_MEMORY_FORMAT,
+    )
 
 
 def append_message(

@@ -1719,6 +1719,9 @@ class AIOrchestrator:
         return {}
 
 
+CLIRuntimeOrchestrator = AIOrchestrator
+
+
 def register_plugins(registry) -> None:
     """Register built-in AI runtime orchestrator plugin."""
     from nexus.plugins import PluginKind

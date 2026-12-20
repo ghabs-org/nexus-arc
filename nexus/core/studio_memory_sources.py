@@ -5,9 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
 
-from nexus.core.studio_catalog import _text
+from nexus.core.conversation_memory import (
+    ARC_MEMORY_FORMAT,
+    build_export_document,
+    parse_export_document,
+    read_filesystem_user_chats,
+    read_redis_chat_messages,
+    read_redis_user_chats,
+)
 
 
 class StudioMemorySources:
@@ -65,10 +71,7 @@ class StudioMemorySources:
         path = os.getenv(source.get("path_env", ""))
         if not path:
             raise ValueError("Legacy memory file environment reference is not configured")
-        file = Path(path)
-        if file.stat().st_size > 16 * 1024 * 1024:
-            raise ValueError("Legacy metadata file exceeds the migration limit")
-        return json.loads(file.read_text()).get("users", {}).get(user, {}).get("chats", {})
+        return read_filesystem_user_chats(path, user)
 
     def chats(self, identity, actor):
         source, user = self.source(identity, actor)
@@ -77,10 +80,7 @@ class StudioMemorySources:
         else:
             client = self.redis(source)
             try:
-                chats = {
-                    key: json.loads(value)
-                    for key, value in client.hgetall("user_chats:" + user).items()
-                }
+                chats = read_redis_user_chats(client, user)
             finally:
                 client.close()
         return [
@@ -98,14 +98,7 @@ class StudioMemorySources:
         else:
             client = self.redis(source)
             try:
-                metadata = client.hget("user_chats:" + user, chat_id)
-                if not metadata:
-                    raise PermissionError("Chat does not belong to your mapped legacy identity")
-                chat = json.loads(metadata)
-                messages = [
-                    json.loads(value)
-                    for value in client.lrange("chat_history:" + chat_id, -1000, -1)
-                ]
+                chat, messages = read_redis_chat_messages(client, user, chat_id)
             finally:
                 client.close()
         if not messages:
@@ -113,36 +106,18 @@ class StudioMemorySources:
                 "No persisted transcript is available. ARC filesystem metadata alone does not contain ephemeral chat history"
             )
         return self.import_document(
-            {
-                "format": "nexus-arc-memory/v1",
-                "conversation": {"title": chat.get("title") or chat_id, "messages": messages},
-            },
+            build_export_document(
+                chat.get("title") or chat_id,
+                messages,
+                fmt=ARC_MEMORY_FORMAT,
+            ),
             actor,
             provenance=identity + ":" + chat_id,
         )
 
     def import_document(self, document, actor, provenance="uploaded-export"):
         owner = self.workbench.owner(actor)
-        if not isinstance(document, dict) or document.get("format") not in {
-            "nexus-studio-memory/v1",
-            "nexus-arc-memory/v1",
-        }:
-            raise ValueError("Choose a Nexus Studio or Nexus ARC memory export")
-        if len(json.dumps(document).encode()) > 900 * 1024:
-            raise ValueError("Memory export must be no larger than 900 KiB")
-        conversation = document.get("conversation", {})
-        if not isinstance(conversation, dict):
-            raise ValueError("Memory export conversation must be an object")
-        title = _text(conversation.get("title"), "Conversation title", 200)
-        entries = conversation.get("messages")
-        if not isinstance(entries, list) or not 1 <= len(entries) <= 1000:
-            raise ValueError("Import between one and one thousand messages")
-        messages = []
-        for item in entries:
-            if not isinstance(item, dict) or item.get("role") not in {"user", "assistant"}:
-                raise ValueError("Imported messages may only use user and assistant roles")
-            text = _text(item.get("content", item.get("text")), "Message content", 131072)
-            messages.append({"role": item["role"], "content": text})
+        title, messages, fmt = parse_export_document(document)
         digest = hashlib.sha256(
             json.dumps([owner, provenance, title, messages], sort_keys=True).encode()
         ).hexdigest()
@@ -167,7 +142,7 @@ class StudioMemorySources:
                     "import": {
                         "source": provenance,
                         "digest": digest,
-                        "format": document["format"],
+                        "format": fmt,
                     },
                 },
             )

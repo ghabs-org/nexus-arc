@@ -606,11 +606,11 @@ class StudioWorkbench:
             if len(parts) == 1:
                 return {"items": self.memory(actor)}
             record = self.visible(self.studio.session(parts[1]), actor)
-            return (
-                {"format": "nexus-studio-memory/v1", "conversation": record}
-                if len(parts) == 3 and parts[2] == "export"
-                else record
-            )
+            if len(parts) == 3 and parts[2] == "export":
+                from nexus.core.conversation_memory import session_to_export
+
+                return session_to_export(record)
+            return record
         if area == "checkpoints":
             if len(parts) == 1:
                 return {
