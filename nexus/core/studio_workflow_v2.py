@@ -8,7 +8,7 @@ import time
 from copy import copy, deepcopy
 
 from nexus.core.studio_catalog import _text
-from nexus.core.studio_graph import StudioPausedError, collect_upstream_outputs
+from nexus.core.studio_graph import StudioGraph, StudioPausedError, collect_upstream_outputs
 from nexus.core.studio_workflow_cancellation import (
     CleanupEffectUncertainError,
     WorkflowCancellation,
@@ -595,11 +595,40 @@ class StudioWorkflowV2:
     async def execute(self, run_id, payload, document=None):
         path = self.studio._path("graph-runs", payload.get("_evaluation_case") or run_id)
         limits = workflow_limits(payload.get("_workflow_limits", self.studio.workflow_limits))
+        is_v1_doc = document is not None and document.get("graph", {}).get("version") != 2
         with self.studio.lock:
             if path.exists():
                 state = self.studio._read(path)
             elif seeded := self.studio.step_rerun.seed_graph(run_id, payload):
                 state = seeded
+                self.studio._write(path, state)
+            elif is_v1_doc:
+                if self.studio.team:
+                    self.studio.team.assert_execution(payload.get("requester_nexus_id"))
+                state = {
+                    "id": run_id,
+                    "graph": self.studio.graph.validate(document["graph"]),
+                    "workflow_id": payload["workflow_id"],
+                    "payload": {
+                        key: payload[key]
+                        for key in [
+                            "kind",
+                            "task",
+                            "provider",
+                            "model",
+                            "effort",
+                            "workflow_id",
+                            "reference_context",
+                            "expanded_task",
+                            "artifact_refs",
+                            "agent_snapshots",
+                            "requester_nexus_id",
+                        ]
+                        if key in payload
+                    },
+                    "nodes": {},
+                    "outputs": {},
+                }
                 self.studio._write(path, state)
             else:
                 prepared, snapshots = self.prepare(document["graph"], payload)
@@ -615,13 +644,22 @@ class StudioWorkflowV2:
                 }
                 self.studio._write(path, state)
         payload = state["payload"]
+        compat_v1 = state["graph"].get("version") != 2
+        if compat_v1 and self.studio.team:
+            self.studio.team.assert_execution(payload.get("requester_nexus_id"))
         limits = workflow_limits(state.get("limits", limits))
-        semaphore = asyncio.Semaphore(limits["map_concurrency"])
+        semaphore = asyncio.Semaphore(4 if compat_v1 else limits["map_concurrency"])
+
+        def node_key(scope, node_id):
+            return node_id if compat_v1 else scope + "/" + node_id
 
         def persist():
             with self.studio.lock:
                 self.studio._write(path, state)
-                self.studio._update_run(run_id, graph_nodes=dict(state["nodes"]))
+                updates = {"graph_nodes": dict(state["nodes"])}
+                if compat_v1:
+                    updates["output"] = StudioGraph.output(state["graph"], state["outputs"])
+                self.studio._update_run(run_id, **updates)
 
         cancellation = WorkflowCancellation(self.studio, run_id, state, persist)
 
@@ -824,10 +862,20 @@ class StudioWorkflowV2:
                 context.update(
                     interop_input=context["input"], interop_nodes={}, _image_capture_states={}
                 )
-            if depth >= limits["nesting_depth"]:
+            if not compat_v1 and depth >= limits["nesting_depth"]:
                 raise ValueError(f"Workflow nesting exceeds {limits['nesting_depth']} levels")
-            validate_schema(graph.get("input_schema"), context["input"])
+            if not compat_v1:
+                validate_schema(graph.get("input_schema"), context["input"])
             outputs, statuses = {}, {}
+            if compat_v1:
+                for node in graph["nodes"]:
+                    key = node_key(scope, node["id"])
+                    saved_status = state["nodes"].get(key)
+                    if saved_status == "skipped":
+                        statuses[node["id"]] = "skipped"
+                    elif saved_status == "completed" and key in state["outputs"]:
+                        statuses[node["id"]] = "completed"
+                        outputs[node["id"]] = state["outputs"][key]
             aliases = [n["interop_body_id"] for n in graph["nodes"] if n.get("interop_body_id")]
             shared_aliases = {alias for alias in aliases if aliases.count(alias) > 1}
             ancestors = {n["id"]: set() for n in graph["nodes"]}
@@ -889,13 +937,165 @@ class StudioWorkflowV2:
                             if edge["target"] == config.get("escalate")
                             else "routed_branch"
                         )
-                    return isinstance(value, dict) and value.get(field) == edge["choice"]
+                    parsed = value
+                    if isinstance(parsed, str):
+                        try:
+                            parsed = json.loads(parsed)
+                        except (ValueError, TypeError):
+                            return False
+                    return isinstance(parsed, dict) and parsed.get(field) == edge["choice"]
                 return (
-                    not edge.get("contains") or edge["contains"].casefold() in str(value).casefold()
+                    not edge.get("contains")
+                    or edge["contains"].casefold() in str(value).casefold()
                 )
 
             async def run_node(node):
-                key = scope + "/" + node["id"]
+                key = node_key(scope, node["id"])
+                if compat_v1:
+                    if state["nodes"].get(key) == "completed" and key in state["outputs"]:
+                        outputs[node["id"]] = state["outputs"][key]
+                        statuses[node["id"]] = "completed"
+                        return
+                    kind = node["kind"]
+                    prior = collect_upstream_outputs(
+                        node["id"], nodes_by_id, incoming, active, outputs
+                    )
+
+                    async def invoke_v1():
+                        async with semaphore:
+                            if self.studio.team:
+                                self.studio.team.assert_execution(
+                                    payload.get("requester_nexus_id")
+                                )
+                            if kind in {"decision", "integration", "delay"}:
+                                from nexus.core.studio_nodes import StudioNodeTypes
+
+                                engine = StudioNodeTypes(self.studio)
+                                engine.validate_gates(graph)
+                                return await engine.execute(node, payload, run_id, prior)
+                            if kind == "tool":
+                                if self.studio.team and not self.studio.team.tool_allowed(
+                                    node["tool_id"], self.studio
+                                ):
+                                    raise PermissionError(
+                                        "Tool is not enabled for shared execution"
+                                    )
+                                self.studio._update_run(run_id, provider="local-tool")
+                                from nexus.tools import tool_registry
+
+                                prior_str = "\n\n".join(
+                                    p if isinstance(p, str) else json.dumps(p, default=str)
+                                    for p in prior
+                                )
+
+                                def render(value):
+                                    if isinstance(value, str):
+                                        return value.replace(
+                                            "{task}", payload.get("expanded_task", payload["task"])
+                                        ).replace("{previous}", prior_str)
+                                    if isinstance(value, list):
+                                        return [render(entry) for entry in value]
+                                    if isinstance(value, dict):
+                                        return {
+                                            k: render(entry) for k, entry in value.items()
+                                        }
+                                    return value
+
+                                outcome = await tool_registry.call(
+                                    node["tool_id"],
+                                    *render(node.get("args", [])),
+                                    **render(node.get("kwargs", {})),
+                                )
+                                if not outcome.ok:
+                                    raise RuntimeError(outcome.error or "Tool node failed")
+                                return (
+                                    outcome.output
+                                    if isinstance(outcome.output, str)
+                                    else json.dumps(
+                                        outcome.output, ensure_ascii=False, default=str
+                                    )
+                                )
+                            task = node["prompt"].format(
+                                task=payload.get("expanded_task", payload["task"])
+                            )
+                            if prior:
+                                prior_str = "\n\n".join(
+                                    p if isinstance(p, str) else json.dumps(p, default=str)
+                                    for p in prior
+                                )
+                                task += "\nCompleted upstream nodes:\n" + prior_str
+                            request = {
+                                k: payload[k]
+                                for k in [
+                                    "provider",
+                                    "model",
+                                    "effort",
+                                    "reference_context",
+                                    "artifact_refs",
+                                    "agent_snapshots",
+                                    "requester_nexus_id",
+                                ]
+                                if payload.get(k)
+                            }
+                            result = await self.studio._invoke(
+                                {**request, "agent_id": node["agent_id"]}, task, run_id
+                            )
+                            return result.output
+
+                    retries = node.get("retries", 0)
+                    for attempt in range(retries + 1):
+                        started = time.monotonic()
+                        attempt_status = "completed"
+                        self.studio.execution.record(
+                            run_id,
+                            "node",
+                            node_id=key,
+                            node_name=node.get("name", node["id"]),
+                            phase=kind,
+                            status="running",
+                            tool=node.get("tool_id"),
+                        )
+                        try:
+                            value = await invoke_v1()
+                            state["outputs"][key] = outputs[node["id"]] = value
+                            state["nodes"][key] = statuses[node["id"]] = "completed"
+                            persist()
+                            return
+                        except BaseException as exc:
+                            attempt_status = (
+                                "cancelled"
+                                if isinstance(exc, asyncio.CancelledError)
+                                else "failed"
+                            )
+                            if not isinstance(exc, Exception) or attempt >= retries:
+                                raise
+                        finally:
+                            trace = {
+                                "id": f"{run_id}-{hashlib.sha256(key.encode()).hexdigest()[:16]}-{attempt}",
+                                "run_id": run_id,
+                                "owner_id": payload.get("requester_nexus_id"),
+                                "node_id": key,
+                                "kind": kind,
+                                "attempt": attempt + 1,
+                                "status": attempt_status,
+                                "duration_seconds": round(time.monotonic() - started, 3),
+                            }
+                            self.studio._write(
+                                self.studio._path("node-traces", trace["id"]), trace
+                            )
+                            self.studio.execution.record(
+                                run_id,
+                                "node",
+                                node_id=key,
+                                node_name=node.get("name", node["id"]),
+                                phase=kind,
+                                status=attempt_status,
+                                source_id=trace["id"],
+                                duration_seconds=trace["duration_seconds"],
+                                tool=node.get("tool_id"),
+                            )
+                        await asyncio.sleep(min(2**attempt, 4))
+                    return
                 saved_retry = state.get("retry_attempts", {}).get(key, {})
                 if (
                     saved_retry.get("terminal") == "completed"
@@ -1436,6 +1636,8 @@ class StudioWorkflowV2:
                     persist()
 
             def settle_decisions():
+                if compat_v1:
+                    return
                 from nexus.core.studio_decisions import FORMAT, reroute_choice
 
                 settled = state.setdefault("decision_routes", {})
@@ -1485,7 +1687,7 @@ class StudioWorkflowV2:
                 ]
                 if not ready:
                     raise ValueError("Structured workflow stalled")
-                tasks = []
+                active_ready = []
                 for node in ready:
                     edges = incoming[node["id"]]
                     route_edges = [edge for edge in edges if edge.get("choice")]
@@ -1503,14 +1705,18 @@ class StudioWorkflowV2:
                         and route_edges
                         and not all(active(edge) for edge in route_edges)
                     )
-                    if edges and (interop_route_blocked or not any(active(e) for e in edges)):
+                    if edges and (
+                        (not compat_v1 and interop_route_blocked)
+                        or not any(active(e) for e in edges)
+                    ):
                         statuses[node["id"]] = "skipped"
-                        key = scope + "/" + node["id"]
-                        from nexus.core.studio_workflow_artifacts import skipped_reason
+                        key = node_key(scope, node["id"])
+                        if not compat_v1:
+                            from nexus.core.studio_workflow_artifacts import skipped_reason
 
-                        state.setdefault("skip_reasons", {})[key] = skipped_reason(
-                            graph, node["id"], edges, statuses, outputs, context, scope, state
-                        )
+                            state.setdefault("skip_reasons", {})[key] = skipped_reason(
+                                graph, node["id"], edges, statuses, outputs, context, scope, state
+                            )
                         if state["nodes"].get(key) != "skipped":
                             state["nodes"][key] = "skipped"
                             self.studio.execution.record(
@@ -1521,11 +1727,38 @@ class StudioWorkflowV2:
                                 status="skipped",
                             )
                     else:
-                        tasks.append(run_node(node))
-                results = await asyncio.gather(*tasks, return_exceptions=True)
+                        active_ready.append(node)
+                if compat_v1:
+                    gates = [node for node in active_ready if node["kind"] == "approval"]
+                    if gates:
+                        persist()
+                        self.studio._update_run(
+                            run_id,
+                            awaiting_approval=[{"id": n["id"], "name": n["name"]} for n in gates],
+                            graph_nodes=dict(state["nodes"]),
+                            output=StudioGraph.output(graph, state["outputs"]),
+                            workflow_definition_id=state["workflow_id"],
+                        )
+                        raise StudioPausedError("Workflow awaits approval")
+                    if not active_ready:
+                        persist()
+                        continue
+                    self.studio._update_run(
+                        run_id,
+                        step=" + ".join(n["name"] for n in active_ready),
+                        graph_nodes=dict(state["nodes"]),
+                    )
+                tasks = [run_node(node) for node in active_ready]
+                try:
+                    results = await asyncio.gather(*tasks, return_exceptions=True)
+                finally:
+                    if compat_v1:
+                        persist()
                 for value in results:
                     if isinstance(value, BaseException):
                         raise value
+            if compat_v1:
+                return StudioGraph.output(graph, state["outputs"])
             settle_decisions()
             settle_aliases()
             value = resolve(
@@ -1535,7 +1768,20 @@ class StudioWorkflowV2:
             validate_schema(graph.get("output_schema"), value)
             return value
 
-        context = {"input": state["payload"].get("workflow_input", state["payload"]["task"])}
+        context = {
+            "input": state["payload"].get(
+                "workflow_input", state["payload"].get("expanded_task", state["payload"]["task"])
+            )
+        }
+        if compat_v1:
+            final_output = await run_graph_body(state["graph"], context, "root", 0)
+            self.studio._update_run(
+                run_id,
+                awaiting_approval=[],
+                graph_nodes=dict(state["nodes"]),
+                output=final_output,
+            )
+            return final_output
         if self.studio.run(run_id).get("cancel_requested"):
             await cancellation.execute(run_graph)
         try:
@@ -1582,18 +1828,38 @@ class StudioWorkflowV2:
                 raise ValueError("Run is not waiting for approval")
             path = self.studio._path("graph-runs", checkpoint_id(self.studio, run_id))
             state = self.studio._read(path)
+            compat_v1 = state["graph"].get("version") != 2
             if decision == "reject":
+                if compat_v1:
+                    self.studio._update_run(
+                        run_id,
+                        status="cancelled",
+                        awaiting_approval=[],
+                        error="Rejected by local operator",
+                    )
+                    return self.studio.run(run_id)
                 from nexus.core.studio_workflow_cancellation import request_cleanup
 
                 if request_cleanup(self.studio, run_id):
                     return self.studio.run(run_id)
                 self.studio._update_run(run_id, status="cancelled", awaiting_approval=[])
                 return self.studio.run(run_id)
-            for gate in run["awaiting_approval"]:
-                validate_schema(gate.get("schema"), {"approved": True})
-            for gate in run["awaiting_approval"]:
-                state["nodes"][gate["id"]] = "completed"
-                state["outputs"][gate["id"]] = {"approved": True}
+            if compat_v1:
+                if self.studio.team:
+                    self.studio.team.assert_execution(state["payload"].get("requester_nexus_id"))
+                for gate in run["awaiting_approval"]:
+                    state["nodes"][gate["id"]] = "completed"
+                    state["outputs"][gate["id"]] = "Approved by local operator\n" + "\n\n".join(
+                        state["outputs"].get(edge["source"], "")
+                        for edge in state["graph"]["edges"]
+                        if edge["target"] == gate["id"]
+                    )
+            else:
+                for gate in run["awaiting_approval"]:
+                    validate_schema(gate.get("schema"), {"approved": True})
+                for gate in run["awaiting_approval"]:
+                    state["nodes"][gate["id"]] = "completed"
+                    state["outputs"][gate["id"]] = {"approved": True}
             self.studio._write(path, state)
             self.studio._update_run(run_id, status="queued", awaiting_approval=[])
             self.studio.resume_workflow(
