@@ -7,7 +7,7 @@ function renderReleaseNotes(data){
     const item=document.createElement("li"),link=document.createElement("a");
     link.textContent=entry.version;link.href="#"+encodeURIComponent(entry.version);item.append(link);index.append(item);
     const section=document.createElement("section"),heading=document.createElement("h2"),status=document.createElement("p");
-    section.id=entry.version;heading.textContent=`${entry.version} — ${entry.title}`;
+    section.id=entry.version;heading.textContent=`${entry.version} · ${entry.title}`;
     status.textContent=`${entry.date||"Date not established"} · ${entry.status}`;section.append(heading,status);
     for(const [key,label] of [["changes","Changes"],["limitations","Recorded limits"],["evidence","Source evidence"]]){
       if(!entry[key]?.length)continue;
