@@ -90,6 +90,7 @@ async function openGraph(id){
   graphEditor.nodes=structuredClone(item?.document.graph.nodes||[]);graphEditor.edges=structuredClone(item?.document.graph.edges||[]);graphEditor.selected=null;
   if(item){graphEditor.revision=item.revision;graphEditor.meta=Object.fromEntries(Object.entries(item.document.graph).filter(([k])=>!["nodes","edges"].includes(k)));}
   $("graph-name").value=item?.document.metadata?.name||"";$("graph-description").value=item?.document.metadata?.description||"";
+  if($("graph-a2a-exposed"))$("graph-a2a-exposed").checked=Boolean(item?.document?.metadata?.a2a_exposed);
   $("graph-error").textContent="";$("graph-node-fields").replaceChildren();$("graph-editor").showModal();renderGraphCanvas();renderGraphScope();updateGraphHistoryControls();
 }
 function addGraphNode(kind){
@@ -112,7 +113,7 @@ function addGraphNode(kind){
 }
 $("graph-form").addEventListener("submit",async event=>{
   event.preventDefault();$("graph-save").disabled=true;$("graph-error").textContent="";
-  try{commitGraphFields();while(graphEditor.stack.length)leaveGraphScope();const payload={name:$("graph-name").value,description:$("graph-description").value,graph:{...(graphEditor.meta||{}),nodes:graphEditor.nodes,edges:graphEditor.edges}};if(graphEditor.id)payload.revision=graphEditor.revision;await api(graphEditor.id?`/api/workflows/${encodeURIComponent(graphEditor.id)}/update`:"/api/workflows",payload);$("graph-editor").close();await refreshDefinitions();location.hash="workflows";}
+  try{commitGraphFields();while(graphEditor.stack.length)leaveGraphScope();const payload={name:$("graph-name").value,description:$("graph-description").value,...($("graph-a2a-exposed")?{a2a_exposed:$("graph-a2a-exposed").checked}:{}),graph:{...(graphEditor.meta||{}),nodes:graphEditor.nodes,edges:graphEditor.edges}};if(graphEditor.id)payload.revision=graphEditor.revision;await api(graphEditor.id?`/api/workflows/${encodeURIComponent(graphEditor.id)}/update`:"/api/workflows",payload);$("graph-editor").close();await refreshDefinitions();location.hash="workflows";}
   catch(error){$("graph-error").textContent=error.message;}finally{$("graph-save").disabled=false;}
 });
 document.addEventListener("input",event=>{
@@ -239,7 +240,7 @@ function renderAdvancedNodeSettings(node){
   if(node.kind==="workflow")html=`<label>Saved structured workflow<select data-node-workflow><option value="">Choose a workflow</option>${state.workflows.filter(w=>w.id!==graphEditor.id&&w.document?.graph?.version===2).map(w=>`<option value="${escapeHtml(w.id)}" ${node.workflow_id===w.id?"selected":""}>${escapeHtml(w.document.metadata?.name||w.id)}</option>`).join("")}</select></label><p>Input is mapped below. Queued execution uses pinned definitions.</p>`;
   if(node.kind==="input")html='<p>Execution pauses for operator input. Set its expected response with the output schema below.</p>';
   html=`<p class="graph-node-prompt">Output reference: <code>nodes.${escapeHtml(node.id)}</code></p>`+html;
-  html+=`<label>Timeout (seconds)<input type="number" min="1" max="3600" value="${node.timeout_seconds||300}" data-node-number="timeout_seconds"></label><details class="graph-node-prompt"><summary>Input and validation</summary>${jsonSetting("input","Input mapping (blank uses workflow input)",node.input,node)}${jsonSetting("input_schema","Input schema (optional)",node.input_schema,node)}${jsonSetting("output_schema","Output schema (optional)",node.output_schema,node)}${node.kind==="tool"?jsonSetting("args","Positional arguments",node.args||[],node):""}</details>`;
+  html+=`<label>Timeout (seconds)<input type="number" min="1" max="3600" value="${node.timeout_seconds||300}" data-node-number="timeout_seconds"></label><details class="graph-node-prompt"><summary>Input and validation</summary>${jsonSetting("input",["agent","decision"].includes(node.kind)?"Input mapping (blank uses workflow input + upstream outputs)":"Input mapping (blank uses workflow input)",node.input,node)}${jsonSetting("input_schema","Input schema (optional)",node.input_schema,node)}${jsonSetting("output_schema","Output schema (optional)",node.output_schema,node)}${node.kind==="tool"?jsonSetting("args","Positional arguments",node.args||[],node):""}</details>`;
   box.innerHTML=html;$("graph-node-fields").append(box);
 }
 document.addEventListener("input",event=>{

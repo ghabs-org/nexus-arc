@@ -464,6 +464,15 @@ class QuickBuilder:
             ):
                 if field in agent and agent[field] is not None:
                     spec[field] = agent[field]
+            if "agent_card" not in spec:
+                from nexus.core.studio_agent_settings import default_agent_card
+
+                spec["agent_card"] = default_agent_card(
+                    agent["id"],
+                    agent["name"],
+                    agent.get("description", ""),
+                    agent.get("instructions", ""),
+                )
             result.append(
                 (
                     "agents",
@@ -562,8 +571,9 @@ class QuickBuilder:
             "the example schema, no Markdown. Do not execute tools, write files, or perform the "
             "requested work. Propose agents, optional workflows and optional reusable resources. "
             "0-8 agents, 1-12 sequential steps or a DAG, lowercase IDs (max 48 characters). Steps must reference one "
-            "of your agents by ID. The only template placeholder is {task}; prior step outputs "
-            "are passed automatically. A workflow may instead contain graph:{nodes,edges}; use "
+            "of your agents by ID. The only template placeholder is {task}; sequential steps and graph "
+            "agent/decision nodes receive active upstream outputs automatically when input is omitted "
+            "(v1 tool/integration nodes may use {previous}). A workflow may instead contain graph:{nodes,edges}; use "
             "agent nodes (agent_id,prompt), approval nodes, tool nodes (tool_id,args,kwargs), "
             "decision nodes (decision:{instructions,options,default,threshold,backend}), "
             "integration nodes (connector_id,action,arguments), or delay nodes (delay_seconds). "
@@ -581,6 +591,10 @@ class QuickBuilder:
             "secret values or made-up authenticated accounts. workflow may be null for resource-only builds. "
             "Optional workflows:[{id,name,description,graph}] creates up to twelve additional named child workflows. "
             "Use version:2 graphs for named workflow calls (kind:workflow,workflow_id,input). "
+            "In version:2 graphs, pass upstream or structured data to tool, workflow, map, loop, or "
+            "integration nodes (or override an agent/decision node's input) with explicit data references "
+            '{"ref":"nodes.<upstream_node_id>"} (with a matching edge or depends_on) or {"ref":"input"}; '
+            "agent/decision nodes with no explicit input still receive active upstream outputs automatically. "
             "Local workflow_id references resolve within this complete build; never create recursive cycles. "
             "Agents may also have these top-level fields (never nest them in a settings object): "
             "timeout_seconds (1-3600), max_model_calls (1-101), max_tool_calls (0-100), output_schema, "

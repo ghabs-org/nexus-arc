@@ -136,10 +136,13 @@ class StudioNodeTypes:
                     if isinstance(outcome, str)
                     else json.dumps(outcome, default=str, ensure_ascii=False)
                 )
+            prior_text = "\n\n".join(
+                p if isinstance(p, str) else json.dumps(p, ensure_ascii=False, default=str)
+                for p in prior
+            )
             request = {
                 **decision_config,
-                "task": payload["task"]
-                + ("\nPrevious results:\n" + "\n\n".join(prior) if prior else ""),
+                "task": payload["task"] + ("\nPrevious results:\n" + prior_text if prior else ""),
                 "requester_nexus_id": payload.get("requester_nexus_id"),
             }
             return await self.studio.workbench.jobs.decision(

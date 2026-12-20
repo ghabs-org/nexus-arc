@@ -14,6 +14,48 @@ class StudioPausedError(Exception):
     """A persisted local workflow needs a human decision."""
 
 
+def collect_upstream_outputs(node_id, nodes_by_id, incoming, active, outputs):
+    """Collect active upstream node outputs, walking past control nodes.
+
+    - ``delay`` nodes are transparent (their wait message is skipped).
+    - ``approval`` nodes forward upstream outputs when they have active upstream
+      edges; a gate wired directly from ``START`` keeps its own approval output.
+    - ``decision`` nodes forward upstream outputs followed by their own verdict.
+    - All other nodes contribute their output without recursing past them.
+    """
+    collected = []
+    seen = set()
+
+    def visit(target_id):
+        found_upstream = False
+        for edge in incoming.get(target_id, ()):
+            source = edge["source"]
+            if source == "START" or not active(edge):
+                continue
+            found_upstream = True
+            if source in seen:
+                continue
+            seen.add(source)
+            kind = nodes_by_id.get(source, {}).get("kind", "agent")
+            if kind == "delay":
+                visit(source)
+            elif kind == "approval":
+                has_upstream = visit(source)
+                if not has_upstream and source in outputs:
+                    collected.append(outputs[source])
+            elif kind == "decision":
+                visit(source)
+                if source in outputs:
+                    collected.append(outputs[source])
+            else:
+                if source in outputs:
+                    collected.append(outputs[source])
+        return found_upstream
+
+    visit(node_id)
+    return collected
+
+
 class StudioGraph:
     def __init__(self, studio):
         self.studio = studio
@@ -245,6 +287,7 @@ class StudioGraph:
             self.studio._write(path, state)
         graph = state["graph"]
         context = WorkflowContext(workflow_name="studio-" + run_id, root_input=payload["task"])
+        nodes_by_id = {node["id"]: node for node in graph["nodes"]}
         incoming = {
             node["id"]: [edge for edge in graph["edges"] if edge["target"] == node["id"]]
             for node in graph["nodes"]
@@ -324,11 +367,9 @@ class StudioGraph:
             for node in ready:
 
                 async def invoke(ctx, node_input=None, item=node):
-                    prior = [
-                        outputs[e["source"]]
-                        for e in incoming[item["id"]]
-                        if e["source"] != "START" and active(e)
-                    ]
+                    prior = collect_upstream_outputs(
+                        item["id"], nodes_by_id, incoming, active, outputs
+                    )
                     async with semaphore:
                         if self.studio.team:
                             self.studio.team.assert_execution(payload.get("requester_nexus_id"))

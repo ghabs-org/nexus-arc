@@ -5,6 +5,7 @@ input use the same durable tasks as A2A. Approval gates remain in Nexus Studio.
 """
 
 import base64
+import hashlib
 import hmac
 import json
 import os
@@ -101,6 +102,7 @@ class StudioMCPServer:
                     "properties": {
                         "task": {"type": "string", "maxLength": 16000},
                         "request_id": {"type": "string", "maxLength": 150},
+                        "context_id": {"type": "string", "maxLength": 200},
                         "input": {"description": "Optional structured workflow input"},
                         "files": {
                             "type": "array",
@@ -198,6 +200,8 @@ class StudioMCPServer:
             if name in {"submit_task", "provide_input"}:
                 request_id = _text(arguments["request_id"], "Request ID", 150)
                 message = {"role": "user", "messageId": "mcp-" + request_id, "parts": []}
+                if name == "submit_task" and arguments.get("context_id"):
+                    message["contextId"] = _text(arguments["context_id"], "Context ID", 200)
                 if "task" in arguments:
                     message["parts"].append({"kind": "text", "text": arguments["task"]})
                 if "input" in arguments:
@@ -324,12 +328,61 @@ class StudioMCPServer:
                         "target_id": {"type": "string"},
                         "task": {"type": "string", "maxLength": 16000},
                         "provider": {"type": "string"},
+                        "session_id": {"type": "string", "maxLength": 96},
+                        "context_id": {"type": "string", "maxLength": 200},
                         "input": {},
                     },
                     "required": ["target_kind", "target_id", "task"],
                     "additionalProperties": False,
                 },
                 "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "a2a_list_targets",
+                "description": "List Studio agents and workflows explicitly exposed via A2A, including their card and endpoint URLs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target_kind": {"type": "string", "enum": ["agent", "workflow"]},
+                    },
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
+            },
+            {
+                "name": "a2a_send_message",
+                "description": "Send a message or run task to an A2A-exposed Studio agent or workflow. Reuse context_id across calls for multi-turn agent chat.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target_kind": {"type": "string", "enum": ["agent", "workflow"]},
+                        "target_id": {"type": "string"},
+                        "task": {"type": "string", "maxLength": 16000},
+                        "request_id": {"type": "string", "maxLength": 150},
+                        "context_id": {"type": "string", "maxLength": 200},
+                        "input": {},
+                        "blocking": {"type": "boolean"},
+                    },
+                    "required": ["target_kind", "target_id", "task", "request_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
+            },
+            {
+                "name": "a2a_get_task",
+                "description": "Inspect an A2A task on an exposed Studio agent or workflow, including optional multi-turn message history.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "target_kind": {"type": "string", "enum": ["agent", "workflow"]},
+                        "target_id": {"type": "string"},
+                        "task_id": {"type": "string"},
+                        "history_length": {"type": "integer", "minimum": 0, "maximum": 100},
+                    },
+                    "required": ["target_kind", "target_id", "task_id"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": True, "idempotentHint": True},
             },
             {
                 "name": "cancel_run",
@@ -351,6 +404,7 @@ class StudioMCPServer:
                         "entrypoint_id": {"type": "string"},
                         "task": {"type": "string", "maxLength": 16000},
                         "request_id": {"type": "string", "maxLength": 150},
+                        "context_id": {"type": "string", "maxLength": 200},
                         "input": {"description": "Optional structured workflow input"},
                         "files": {
                             "type": "array",
@@ -804,7 +858,7 @@ class StudioMCPServer:
             "active": grant.is_active(datetime.now(tz=UTC)),
         }
 
-    def _call_unified_tool(self, name, arguments, *, principal_id, actor):
+    def _call_unified_tool(self, name, arguments, *, principal_id, actor, origin=None):
         if name == "studio_status":
             linked = self._linked_agents_snapshot()
             return {
@@ -849,10 +903,92 @@ class StudioMCPServer:
             if arguments.get("provider"):
                 payload["provider"] = arguments["provider"]
             if "input" in arguments:
-                payload["input"] = arguments["input"]
+                if target_kind == "workflow":
+                    payload["workflow_input"] = arguments["input"]
+                else:
+                    payload["input"] = arguments["input"]
             if isinstance(actor, dict) and actor.get("nexus_id"):
                 payload["requester_nexus_id"] = actor["nexus_id"]
+            if isinstance(actor, dict) and actor.get("token_id"):
+                payload["_api_token"] = actor["token_id"]
+            if target_kind == "agent":
+                if arguments.get("session_id"):
+                    payload["session_id"] = arguments["session_id"]
+                elif arguments.get("context_id"):
+                    context_id = _text(arguments["context_id"], "Context ID", 200)
+                    owner_id = actor.get("nexus_id") if isinstance(actor, dict) else None
+                    record_id = f"direct:agent:{arguments['target_id']}"
+                    context_key = hashlib.sha256(
+                        (record_id + "\0" + str(owner_id or "") + "\0" + context_id).encode()
+                    ).hexdigest()
+                    context_path = self.studio._path("a2a-contexts", context_key)
+                    if context_path.exists():
+                        saved = self.studio._read(context_path)
+                        if saved.get("session_id") and self.studio._path(
+                            "sessions", saved["session_id"]
+                        ).exists():
+                            payload["session_id"] = saved["session_id"]
+                    run = self.studio.start_run(payload)
+                    if run.get("session_id"):
+                        self.studio._write(
+                            context_path,
+                            {
+                                "id": context_key,
+                                "entrypoint_id": record_id,
+                                "owner_id": owner_id,
+                                "context_id": context_id,
+                                "session_id": run["session_id"],
+                            },
+                        )
+                    return run
             return self.studio.start_run(payload)
+        if name == "a2a_list_targets":
+            effective_origin = origin or (
+                self.studio.team.public_url if self.studio.team else "http://127.0.0.1"
+            )
+            if arguments.get("target_kind"):
+                return self.studio.a2a.directory(
+                    arguments["target_kind"], effective_origin, "1.0", actor
+                )
+            return {
+                "items": self.studio.a2a.directory("agent", effective_origin, "1.0", actor)["items"]
+                + self.studio.a2a.directory("workflow", effective_origin, "1.0", actor)["items"]
+            }
+        if name == "a2a_send_message":
+            effective_origin = origin or (
+                self.studio.team.public_url if self.studio.team else "http://127.0.0.1"
+            )
+            record = self.studio.a2a.authorize_target(
+                arguments["target_kind"], arguments["target_id"], actor, read_only=False
+            )
+            message = {
+                "role": "ROLE_USER",
+                "messageId": "mcp-" + _text(arguments["request_id"], "Request ID", 150),
+                "parts": [{"text": arguments["task"]}],
+            }
+            if arguments.get("context_id"):
+                message["contextId"] = _text(arguments["context_id"], "Context ID", 200)
+            if "input" in arguments:
+                message["parts"].append({"data": arguments["input"]})
+            blocking = bool(arguments.get("blocking", False))
+            result, _ = self.studio.a2a.invoke(
+                record,
+                "send",
+                {"message": message, "configuration": {"returnImmediately": not blocking}},
+                "1.0",
+                effective_origin,
+            )
+            return result["task"] if isinstance(result, dict) and "task" in result else result
+        if name == "a2a_get_task":
+            record = self.studio.a2a.authorize_target(
+                arguments["target_kind"], arguments["target_id"], actor, read_only=True
+            )
+            return self.studio.a2a.task(
+                record,
+                _text(arguments["task_id"], "Task ID", 96),
+                "1.0",
+                int(arguments.get("history_length", 0)),
+            )
         if name == "cancel_run":
             return self.studio.cancel_run(arguments["run_id"], actor)
         if name in {
@@ -1209,7 +1345,7 @@ class StudioMCPServer:
             "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
         }
 
-    def dispatch_unified(self, request, *, principal_id="mcp-operator", actor=None):
+    def dispatch_unified(self, request, *, principal_id="mcp-operator", actor=None, origin=None):
         if (
             not isinstance(request, dict)
             or request.get("jsonrpc") != "2.0"
@@ -1253,7 +1389,7 @@ class StudioMCPServer:
         try:
             _validate({}, spec["inputSchema"], arguments)
             result = self._call_unified_tool(
-                name, arguments, principal_id=principal_id, actor=actor
+                name, arguments, principal_id=principal_id, actor=actor, origin=origin
             )
             trace_id = current_trace_id()
             if trace_id and isinstance(result, dict) and "trace_id" not in result:

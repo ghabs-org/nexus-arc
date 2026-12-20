@@ -40,11 +40,112 @@ class StudioA2AServer:
             self.studio.team.assert_execution(record.get("owner_id"))
         return record
 
+    def _assert_direct_actor(self, actor, *, read_only=False):
+        if not self.studio.team:
+            return None
+        from nexus.core.studio_team import ROLES
+
+        if not isinstance(actor, dict):
+            raise PermissionError("A2A authorization required")
+        nexus_id = actor.get("nexus_id")
+        role = actor.get("role")
+        if not nexus_id or role not in ROLES or nexus_id not in self.studio.team.bindings:
+            raise PermissionError("A2A authorization required")
+        try:
+            allowed = self.studio.team.manager.has_project_access(
+                nexus_id, self.studio.team.project_key
+            )
+        except Exception:
+            allowed = False
+        if not allowed:
+            raise PermissionError("A2A authorization required")
+        if not read_only:
+            if ROLES[role] < ROLES["operator"]:
+                raise PermissionError("Execution access is required for A2A tasks")
+            self.studio.team.assert_execution(nexus_id)
+        return actor
+
+    def _direct_record(self, target_kind, target_id, doc, actor=None):
+        collection = "agents" if target_kind == "agent" else "workflows"
+        meta = doc.get("metadata") or {}
+        return {
+            "id": f"direct:{target_kind}:{target_id}",
+            "name": meta.get("name") or target_id,
+            "description": meta.get("description")
+            or (doc.get("spec", {}).get("purpose", "") if target_kind == "agent" else ""),
+            "owner_id": actor["nexus_id"] if actor else None,
+            "api_token_id": actor.get("token_id") if actor else None,
+            "direct": True,
+            "route_prefix": f"/api/a2a/{collection}/{target_id}",
+            "data": {
+                "target_kind": target_kind,
+                "target_id": target_id,
+                "enabled": True,
+                "a2a_enabled": True,
+                "a2a_push_enabled": False,
+            },
+        }
+
+    def authorize_target(self, target_kind, target_id, actor=None, *, read_only=False):
+        if target_kind not in {"agent", "workflow"}:
+            raise ValueError("Unsupported A2A target kind")
+        from nexus.core.studio import _identity
+
+        target_id = _identity(target_id)
+        self._assert_direct_actor(actor, read_only=read_only)
+        collection = "agents" if target_kind == "agent" else "workflows"
+        doc = self.studio.definition(collection, target_id)
+        exposed = (
+            doc.get("spec", {}).get("a2a_exposed") is True
+            if target_kind == "agent"
+            else doc.get("metadata", {}).get("a2a_exposed") is True
+        )
+        if not exposed:
+            raise PermissionError(f"{target_kind.title()} is not exposed via A2A")
+        return self._direct_record(target_kind, target_id, doc, actor)
+
+    def directory(self, target_kind, origin, version, actor=None):
+        if target_kind not in {"agent", "workflow"}:
+            raise ValueError("Unsupported A2A target kind")
+        self._assert_direct_actor(actor, read_only=True)
+        collection = "agents" if target_kind == "agent" else "workflows"
+        items = []
+        for entry in self.studio.definitions(collection):
+            if "error" in entry:
+                continue
+            doc = entry.get("document") or {}
+            exposed = (
+                doc.get("spec", {}).get("a2a_exposed") is True
+                if target_kind == "agent"
+                else doc.get("metadata", {}).get("a2a_exposed") is True
+            )
+            if not exposed:
+                continue
+            record = self._direct_record(target_kind, entry["id"], doc, actor)
+            items.append(
+                {
+                    "id": entry["id"],
+                    "kind": target_kind,
+                    "name": record["name"],
+                    "description": record["description"],
+                    "card_url": origin + record["route_prefix"] + "/agent-card.json",
+                    "endpoint_url": origin + record["route_prefix"],
+                    "rest_url": origin + record["route_prefix"] + "/rest",
+                    "card": self.card(record, origin, version),
+                }
+            )
+        return {"items": items}
+
     def card(self, record, origin, version):
-        endpoint = origin + "/api/a2a/" + record["id"]
+        endpoint = origin + record.get("route_prefix", "/api/a2a/" + record["id"])
+        is_direct_workflow = record.get("direct") and record["data"]["target_kind"] == "workflow"
+        default_desc = (
+            "Nexus Studio workflow" if is_direct_workflow else "Nexus Studio text agent"
+        )
+        skill_tags = ["workflow"] if is_direct_workflow else ["text"]
         common = {
             "name": record["name"],
-            "description": record["description"] or "Nexus Studio text agent",
+            "description": record["description"] or default_desc,
             "version": "1.0.0",
             "defaultInputModes": [
                 "text/plain",
@@ -60,7 +161,7 @@ class StudioA2AServer:
                     "id": record["data"]["target_id"],
                     "name": record["name"],
                     "description": "Runs the configured target. Workflow approvals require the Nexus interface.",
-                    "tags": ["text"],
+                    "tags": skill_tags,
                 }
             ],
         }
@@ -112,7 +213,8 @@ class StudioA2AServer:
             ) != entrypoint.get("owner_id"):
                 raise FileNotFoundError
             run = self.studio.run(identity)
-            if run.get("owner_id") != entrypoint.get("owner_id"):
+            run_owner = run["owner_id"] if "owner_id" in run else run.get("requester_nexus_id")
+            if run_owner != entrypoint.get("owner_id"):
                 raise FileNotFoundError
         except FileNotFoundError:
             raise A2AError(-32001, "Task not found") from None
@@ -151,16 +253,50 @@ class StudioA2AServer:
                 **({"kind": "message"} if version == "0.3" else {}),
             }
         if history_length:
-            result["history"] = [
-                {
-                    "messageId": mapping["message_id"],
-                    "role": "ROLE_USER" if version == "1.0" else "user",
-                    "parts": [
-                        {"text": run["task"], **({"kind": "text"} if version == "0.3" else {})}
-                    ],
-                    **({"kind": "message"} if version == "0.3" else {}),
-                }
-            ]
+            session_id = mapping.get("session_id")
+            if session_id and self.studio._path("sessions", session_id).exists():
+                session = self.studio.session(session_id)
+                msgs = [m for m in session.get("messages", []) if m.get("status") != "failed"]
+                sliced = msgs[-history_length:]
+                offset = len(msgs) - len(sliced)
+                history = []
+                for idx, msg in enumerate(sliced, start=offset):
+                    is_user = msg.get("role") == "user"
+                    role = (
+                        ("ROLE_USER" if version == "1.0" else "user")
+                        if is_user
+                        else ("ROLE_AGENT" if version == "1.0" else "agent")
+                    )
+                    msg_id = (
+                        mapping["message_id"]
+                        if is_user and msg.get("content") == run["task"] and idx >= len(msgs) - 2
+                        else f"{session_id}-{idx}"
+                    )
+                    history.append(
+                        {
+                            "messageId": msg_id,
+                            "role": role,
+                            "parts": [
+                                {
+                                    "text": str(msg.get("content") or ""),
+                                    **({"kind": "text"} if version == "0.3" else {}),
+                                }
+                            ],
+                            **({"kind": "message"} if version == "0.3" else {}),
+                        }
+                    )
+                result["history"] = history
+            else:
+                result["history"] = [
+                    {
+                        "messageId": mapping["message_id"],
+                        "role": "ROLE_USER" if version == "1.0" else "user",
+                        "parts": [
+                            {"text": run["task"], **({"kind": "text"} if version == "0.3" else {})}
+                        ],
+                        **({"kind": "message"} if version == "0.3" else {}),
+                    }
+                ]
         return result
 
     @staticmethod
@@ -279,10 +415,50 @@ class StudioA2AServer:
                         },
                     )
                 artifact_ids.append(artifact_id)
+            is_agent = record["data"]["target_kind"] == "agent"
+            context_key = hashlib.sha256(
+                (record["id"] + "\0" + str(record.get("owner_id") or "") + "\0" + context_id).encode()
+            ).hexdigest()
+            context_path = self.studio._path("a2a-contexts", context_key)
             request = {"task": text, "workflow_input": text, "artifact_ids": artifact_ids}
             if structured:
                 request["workflow_input"] = structured[0] if len(structured) == 1 else structured
-            run = self.studio.operations.trigger_entrypoint(record["id"], request)
+            if is_agent and context_path.exists():
+                saved_ctx = self.studio._read(context_path)
+                if saved_ctx.get("session_id") and self.studio._path(
+                    "sessions", saved_ctx["session_id"]
+                ).exists():
+                    request["session_id"] = saved_ctx["session_id"]
+            try:
+                if record.get("direct"):
+                    launch_ctx = {"artifact_ids": artifact_ids}
+                    if not is_agent:
+                        launch_ctx["workflow_input"] = request["workflow_input"]
+                    if "session_id" in request:
+                        launch_ctx["session_id"] = request["session_id"]
+                    if record.get("api_token_id"):
+                        launch_ctx["_api_token"] = record["api_token_id"]
+                    run = self.studio.operations.launch_target(
+                        record["data"], text, record.get("owner_id"), launch_ctx
+                    )
+                else:
+                    run = self.studio.operations.trigger_entrypoint(record["id"], request)
+            except ValueError as exc:
+                msg = str(exc)
+                if "already has a running task" in msg or "archived" in msg:
+                    raise A2AError(-32004, msg) from exc
+                raise
+            if is_agent and run.get("session_id"):
+                self.studio._write(
+                    context_path,
+                    {
+                        "id": context_key,
+                        "entrypoint_id": record["id"],
+                        "owner_id": record.get("owner_id"),
+                        "context_id": context_id,
+                        "session_id": run["session_id"],
+                    },
+                )
             self.studio._write(
                 self.studio._path("a2a-tasks", run["id"]),
                 {
@@ -291,6 +467,7 @@ class StudioA2AServer:
                     "owner_id": record.get("owner_id"),
                     "context_id": context_id,
                     "message_id": message_id,
+                    "session_id": run.get("session_id"),
                 },
             )
             self.studio._write(path, {"id": key, "run_id": run["id"], "digest": digest})
@@ -450,13 +627,16 @@ class StudioA2AServer:
             {"task": task} if version == "1.0" and operation == "send" else task
         ), operation in {"stream", "subscribe"}
 
-    def updates(self, record, task, version, bearer, *, active=None):
+    def updates(self, record, task, version, bearer, *, active=None, reauthorize=None):
         identity, previous = task["id"], None
         deadline = time.monotonic() + 30
         while (
             not self.studio.closing and time.monotonic() < deadline and (active is None or active())
         ):
-            self.authorize(record["id"], bearer)
+            if reauthorize is not None:
+                reauthorize()
+            else:
+                self.authorize(record["id"], bearer)
             current = self.task(record, identity, version)
             if previous is None:
                 yield {"task": current} if version == "1.0" else current

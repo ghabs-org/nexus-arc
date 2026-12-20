@@ -13,7 +13,29 @@ FIELDS = {
     "max_model_calls",
     "output_schema",
     "agent_card",
+    "a2a_exposed",
 }
+
+
+def default_agent_card(identity, name, description="", purpose=""):
+    title = (str(name or "").strip() or str(identity))[:2000]
+    summary = (
+        str(description or "").strip()
+        or str(purpose or "").strip()
+        or f"Nexus Studio agent {title}"
+    )[:2000]
+    return {
+        "description": summary,
+        "version": "1.0.0",
+        "skills": [
+            {
+                "id": str(identity)[:2000],
+                "name": title,
+                "description": summary,
+                "tags": ["agent", "chat"],
+            }
+        ],
+    }
 
 
 def routing_description(agent):
@@ -154,6 +176,10 @@ def validate_settings(studio, payload):
                     "Only implemented text transport modes can be advertised by this profile"
                 )
         result["agent_card"] = copy.deepcopy(card)
+    if "a2a_exposed" in payload:
+        if type(payload["a2a_exposed"]) is not bool:
+            raise ValueError("a2a_exposed must be true or false")
+        result["a2a_exposed"] = payload["a2a_exposed"]
     if "output_schema" in payload:
         schema_definition(payload["output_schema"])
         result["output_schema"] = copy.deepcopy(payload["output_schema"])

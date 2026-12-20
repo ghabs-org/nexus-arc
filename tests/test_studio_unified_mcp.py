@@ -390,3 +390,174 @@ def test_unified_mcp_sessions_sse_resources_prompts_and_authoring(mcp_server):
     assert status == 200
     status, _err = _rpc(url, "ping", extra_headers={"Mcp-Session-Id": session_id})
     assert status == 404
+
+
+def test_unified_mcp_a2a_targets_and_multiturn_context_id(tmp_path, monkeypatch, isolated_grants_db):
+    import time
+
+    calls = []
+
+    class _Provider:
+        async def check_availability(self):
+            return True
+
+        async def execute_agent(self, context):
+            calls.append(context.prompt)
+            return AgentResult(success=True, output=f"mcp-reply-{len(calls)}")
+
+    monkeypatch.setenv("NEXUS_STUDIO_MCP_TOKEN", TOKEN)
+    studio = StudioService(tmp_path, provider_factory=lambda _name: _Provider())
+    hidden_agent = studio.save_definition(
+        "agents", {"name": "Hidden Agent", "instructions": "Private", "provider": "codex"}
+    )
+    exposed_agent = studio.save_definition(
+        "agents",
+        {
+            "name": "Exposed Agent",
+            "instructions": "Chat",
+            "provider": "codex",
+            "a2a_exposed": True,
+        },
+    )
+    exposed_wf = studio.save_definition(
+        "workflows",
+        {
+            "name": "Exposed Flow",
+            "a2a_exposed": True,
+            "graph": {
+                "version": 2,
+                "nodes": [
+                    {
+                        "id": "wc",
+                        "kind": "tool",
+                        "tool_id": "text:wordcount",
+                        "kwargs": {"text": {"ref": "input"}},
+                    }
+                ],
+                "output_mapping": {"ref": "nodes.wc"},
+            },
+        },
+    )
+    handler = make_studio_handler(studio, "test-csrf")
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_address[1]}/api/mcp"
+    try:
+        # a2a_list_targets returns only exposed agents & workflows
+        all_targets = _call_tool(url, "a2a_list_targets")
+        assert all_targets["isError"] is False
+        assert {i["id"] for i in all_targets["structuredContent"]["items"]} == {
+            exposed_agent["id"],
+            exposed_wf["id"],
+        }
+        only_agents = _call_tool(url, "a2a_list_targets", {"target_kind": "agent"})
+        assert [i["id"] for i in only_agents["structuredContent"]["items"]] == [
+            exposed_agent["id"]
+        ]
+
+        # Unexposed agent is refused
+        denied = _call_tool(
+            url,
+            "a2a_send_message",
+            {
+                "target_kind": "agent",
+                "target_id": hidden_agent["id"],
+                "task": "nope",
+                "request_id": "deny-1",
+            },
+        )
+        assert denied["isError"] is True
+
+        # Multi-turn chat via a2a_send_message + context_id + history_length
+        t1 = _call_tool(
+            url,
+            "a2a_send_message",
+            {
+                "target_kind": "agent",
+                "target_id": exposed_agent["id"],
+                "task": "Remember keyword orchid",
+                "request_id": "req-1",
+                "context_id": "mcp-conv-1",
+                "blocking": True,
+            },
+        )
+        assert t1["isError"] is False
+        assert t1["structuredContent"]["status"]["state"] == "TASK_STATE_COMPLETED"
+
+        t2 = _call_tool(
+            url,
+            "a2a_send_message",
+            {
+                "target_kind": "agent",
+                "target_id": exposed_agent["id"],
+                "task": "What was the keyword?",
+                "request_id": "req-2",
+                "context_id": "mcp-conv-1",
+                "blocking": True,
+            },
+        )
+        assert t2["isError"] is False
+        assert "Conversation so far:" in calls[1]
+        assert "Remember keyword orchid" in calls[1]
+        assert "mcp-reply-1" in calls[1]
+
+        fetched = _call_tool(
+            url,
+            "a2a_get_task",
+            {
+                "target_kind": "agent",
+                "target_id": exposed_agent["id"],
+                "task_id": t2["structuredContent"]["id"],
+                "history_length": 4,
+            },
+        )
+        assert fetched["isError"] is False
+        history = fetched["structuredContent"]["history"]
+        assert len(history) == 4
+        assert history[0]["parts"][0]["text"] == "Remember keyword orchid"
+        assert history[1]["parts"][0]["text"] == "mcp-reply-1"
+        assert history[2]["parts"][0]["text"] == "What was the keyword?"
+        assert history[3]["parts"][0]["text"] == "mcp-reply-2"
+
+        # start_run with context_id also preserves multi-turn history
+        def _wait(run_id):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                cur = studio.run(run_id)
+                if cur["status"] not in {"queued", "running"}:
+                    return cur
+                time.sleep(0.01)
+            pytest.fail("run did not finish")
+
+        s1 = _call_tool(
+            url,
+            "start_run",
+            {
+                "target_kind": "agent",
+                "target_id": exposed_agent["id"],
+                "task": "Start run secret maple",
+                "context_id": "sr-conv-1",
+            },
+        )
+        assert s1["isError"] is False
+        assert _wait(s1["structuredContent"]["id"])["status"] == "completed"
+
+        s2 = _call_tool(
+            url,
+            "start_run",
+            {
+                "target_kind": "agent",
+                "target_id": exposed_agent["id"],
+                "task": "Repeat the secret",
+                "context_id": "sr-conv-1",
+            },
+        )
+        assert s2["isError"] is False
+        assert _wait(s2["structuredContent"]["id"])["status"] == "completed"
+        assert "Start run secret maple" in calls[3]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        studio.close()

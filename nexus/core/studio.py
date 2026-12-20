@@ -601,6 +601,10 @@ class StudioService:
 
             doc["spec"].update(validate_settings(self, payload))
         elif kind == "workflows" and payload.get("graph") is not None:
+            if "a2a_exposed" in payload:
+                if type(payload["a2a_exposed"]) is not bool:
+                    raise ValueError("a2a_exposed must be true or false")
+                metadata["a2a_exposed"] = payload["a2a_exposed"]
             doc = {
                 "apiVersion": "nexus-arc/v1",
                 "kind": "Workflow",
@@ -608,6 +612,10 @@ class StudioService:
                 "graph": self.graph.validate(payload["graph"]),
             }
         elif kind == "workflows":
+            if "a2a_exposed" in payload:
+                if type(payload["a2a_exposed"]) is not bool:
+                    raise ValueError("a2a_exposed must be true or false")
+                metadata["a2a_exposed"] = payload["a2a_exposed"]
             steps = payload.get("steps")
             if not isinstance(steps, list) or not steps:
                 raise ValueError("Add at least one workflow step")
@@ -643,6 +651,15 @@ class StudioService:
 
     def save_definition(self, kind: str, payload: dict) -> dict:
         identity, doc = self._definition_document(kind, payload)
+        if kind == "agents" and "agent_card" not in doc["spec"]:
+            from nexus.core.studio_agent_settings import default_agent_card
+
+            doc["spec"]["agent_card"] = default_agent_card(
+                identity,
+                doc["metadata"]["name"],
+                doc["metadata"].get("description", ""),
+                doc["spec"].get("purpose", ""),
+            )
         path = self.root / kind / f"{identity}.yaml"
         if not path.resolve().is_relative_to(self.root):
             raise ValueError("Resource is outside the workspace")
@@ -679,6 +696,15 @@ class StudioService:
                     spec.pop("model", None)
                 if not payload.get("skill_ids"):
                     spec.pop("skill_ids", None)
+                if spec.get("a2a_exposed") is True and "agent_card" not in spec:
+                    from nexus.core.studio_agent_settings import default_agent_card
+
+                    spec["agent_card"] = default_agent_card(
+                        identity,
+                        doc["metadata"]["name"],
+                        doc["metadata"].get("description", ""),
+                        spec.get("purpose", ""),
+                    )
                 doc["spec"] = spec
             elif kind == "workflows":
                 current_meta = dict(current.get("document", {}).get("metadata", {}))

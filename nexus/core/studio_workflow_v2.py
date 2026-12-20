@@ -8,7 +8,7 @@ import time
 from copy import copy, deepcopy
 
 from nexus.core.studio_catalog import _text
-from nexus.core.studio_graph import StudioPausedError
+from nexus.core.studio_graph import StudioPausedError, collect_upstream_outputs
 from nexus.core.studio_workflow_cancellation import (
     CleanupEffectUncertainError,
     WorkflowCancellation,
@@ -864,6 +864,7 @@ class StudioWorkflowV2:
                     ):
                         outputs[alias] = deepcopy(state["outputs"][scope + "/" + alias])
 
+            nodes_by_id = {n["id"]: n for n in graph["nodes"]}
             incoming = {
                 n["id"]: [e for e in graph["edges"] if e["target"] == n["id"]]
                 for n in graph["nodes"]
@@ -1215,6 +1216,14 @@ class StudioWorkflowV2:
                     async with semaphore:
                         if self.studio.team:
                             self.studio.team.assert_execution(payload.get("requester_nexus_id"))
+                        prior = (
+                            collect_upstream_outputs(
+                                node["id"], nodes_by_id, incoming, active, outputs
+                            )
+                            if "input" not in node
+                            and graph.get("mapping_language") != "interop-template/v1"
+                            else []
+                        )
                         if (
                             kind == "decision"
                             and node["decision"].get("format") == "nexus-typed-decision/v1"
@@ -1222,9 +1231,23 @@ class StudioWorkflowV2:
                             from nexus.core.studio_decisions import StudioTypedDecisions
                             from nexus.core.studio_workflow_artifacts import image_references
 
+                            decision_state = node_input
+                            if prior:
+                                prior_text = "\n\n".join(
+                                    p
+                                    if isinstance(p, str)
+                                    else json.dumps(p, ensure_ascii=False, default=str)
+                                    for p in prior
+                                )
+                                base = (
+                                    node_input
+                                    if isinstance(node_input, str)
+                                    else json.dumps(node_input, ensure_ascii=False, default=str)
+                                )
+                                decision_state = base + "\nPrevious results:\n" + prior_text
                             return await StudioTypedDecisions(self.studio.workbench.jobs).execute(
                                 node["decision"],
-                                node_input,
+                                decision_state,
                                 payload,
                                 run_id,
                                 run_id + "-typed-" + hashlib.sha256(key.encode()).hexdigest()[:24],
@@ -1240,6 +1263,14 @@ class StudioWorkflowV2:
                                 if not isinstance(node_input, str)
                                 else node_input,
                             )
+                            if prior:
+                                prior_str = "\n\n".join(
+                                    p
+                                    if isinstance(p, str)
+                                    else json.dumps(p, ensure_ascii=False, default=str)
+                                    for p in prior
+                                )
+                                task += "\nCompleted upstream nodes:\n" + prior_str
                             if node.get("invocation_instruction"):
                                 task += "\n\n" + node["invocation_instruction"]
                             if node.get("external_agent_id") is not None:
@@ -1304,7 +1335,7 @@ class StudioWorkflowV2:
                                 else json.dumps(node_input, ensure_ascii=False),
                             },
                             run_id,
-                            [],
+                            prior if kind == "decision" else [],
                         )
                         try:
                             return json.loads(value)

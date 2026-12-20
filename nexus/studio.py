@@ -158,6 +158,217 @@ def make_studio_handler(
                 raise TeamAccessError("Resource is private to another user")
             return record
 
+        def direct_a2a_allowed(self):
+            if service.team or launch is None:
+                return True
+            if self.desktop_session() or secrets.compare_digest(
+                self.headers.get("X-Nexus-Studio-Token", ""), token
+            ):
+                return True
+            raise PermissionError("A2A authorization required")
+
+        def handle_a2a_direct_directory(self, target_kind):
+            try:
+                self.direct_a2a_allowed()
+                origin = (
+                    service.team.public_url if service.team else "http://" + self.headers["Host"]
+                )
+                if self.headers.get("Origin") not in {None, origin}:
+                    raise PermissionError("Cross-origin A2A requests are not supported")
+                version = service.a2a.version(self.headers.get("A2A-Version") or "1.0")
+                return self.send_payload(
+                    200, service.a2a.directory(target_kind, origin, version, self.actor)
+                )
+            except PermissionError:
+                return self.send_payload(403, {"error": "A2A authorization required"})
+            except (ValueError, TypeError) as exc:
+                return self.send_payload(400, {"error": str(exc)})
+
+        def handle_a2a_direct_rest(self, target_kind, target_id, subpath):
+            from nexus.core.studio_a2a_http import error_response, request_operation
+            from nexus.core.studio_a2a_server import A2AError
+
+            def reply(status, value):
+                return self.send_bytes(
+                    status,
+                    json.dumps(value, ensure_ascii=False).encode(),
+                    "application/a2a+json; charset=utf-8",
+                )
+
+            try:
+                self.direct_a2a_allowed()
+                origin = (
+                    service.team.public_url if service.team else "http://" + self.headers["Host"]
+                )
+                if self.headers.get("Origin") not in {None, origin}:
+                    raise PermissionError
+                version = service.a2a.version(self.headers.get("A2A-Version") or "1.0")
+                if version != "1.0":
+                    raise A2AError(-32009, "HTTP+JSON supports A2A 1.0; use JSON-RPC for 0.3")
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 <= length <= 24 * 1024 * 1024:
+                    return reply(
+                        *error_response(status=413, message="A2A request must be at most 24 MiB")
+                    )
+                body = {}
+                if length:
+                    if self.command == "GET":
+                        raise A2AError(-32602, "GET request bodies are not supported")
+                    if self.headers.get_content_type() not in {
+                        "application/json",
+                        "application/a2a+json",
+                    }:
+                        return reply(*error_response(status=415, message="Expected JSON"))
+                    try:
+                        body = json.loads(self.rfile.read(length))
+                    except (ValueError, UnicodeDecodeError):
+                        raise A2AError(-32700, "Invalid JSON") from None
+                operation, params = request_operation(
+                    self.command,
+                    subpath,
+                    parse_qs(urlparse(self.path).query, keep_blank_values=True),
+                    body,
+                )
+                read_only = operation in {"card", "get", "list"}
+                record = service.a2a.authorize_target(
+                    target_kind, target_id, self.actor, read_only=read_only
+                )
+                result, streaming = service.a2a.invoke(record, operation, params, version, origin)
+                service.a2a.authorize_target(
+                    target_kind, target_id, self.actor, read_only=read_only
+                )
+                if not streaming:
+                    return reply(200, result)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    for event in service.a2a.updates(
+                        record,
+                        result,
+                        version,
+                        "",
+                        reauthorize=lambda: service.a2a.authorize_target(
+                            target_kind, target_id, self.team_principal(), read_only=False
+                        ),
+                    ):
+                        self.wfile.write(("data: " + json.dumps(event) + "\n\n").encode())
+                        self.wfile.flush()
+                except (PermissionError, ValueError, OSError):
+                    pass  # Reconnect to this task ID; never repeat the send.
+            except PermissionError as exc:
+                reply(*error_response(status=403, message=str(exc) or "A2A authorization required"))
+            except FileNotFoundError:
+                reply(*error_response(status=404, message="A2A target not found"))
+            except (ValueError, TypeError, KeyError) as error:
+                if isinstance(error, A2AError) and error.code == -32601:
+                    reply(*error_response(status=404, message="Operation not found"))
+                else:
+                    reply(*error_response(error))
+
+        def handle_a2a_direct(self, target_kind, target_id, *, card=False):
+            from nexus.core.studio_a2a_server import A2AError
+
+            request_id = None
+            try:
+                self.direct_a2a_allowed()
+                origin = (
+                    service.team.public_url if service.team else "http://" + self.headers["Host"]
+                )
+                if self.headers.get("Origin") not in {None, origin}:
+                    raise PermissionError("Cross-origin A2A requests are not supported")
+                version = service.a2a.version(self.headers.get("A2A-Version"))
+                if card:
+                    record = service.a2a.authorize_target(
+                        target_kind, target_id, self.actor, read_only=True
+                    )
+                    return self.send_payload(200, service.a2a.card(record, origin, version))
+                service.a2a.authorize_target(target_kind, target_id, self.actor, read_only=True)
+                if self.headers.get_content_type() not in {
+                    "application/json",
+                    "application/a2a+json",
+                }:
+                    return self.send_payload(415, {"error": "Expected JSON"})
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 24 * 1024 * 1024:
+                    return self.send_payload(413, {"error": "A2A request must be at most 24 MiB"})
+                try:
+                    request = json.loads(self.rfile.read(length))
+                except (ValueError, UnicodeDecodeError):
+                    raise A2AError(-32700, "Invalid JSON") from None
+                if isinstance(request, dict) and type(request.get("id")) in {str, int}:
+                    request_id = request["id"]
+                method = request.get("method") if isinstance(request, dict) else None
+                read_only = method in {
+                    "GetExtendedAgentCard",
+                    "GetTask",
+                    "ListTasks",
+                    "agent/getAuthenticatedExtendedCard",
+                    "tasks/get",
+                }
+                record = service.a2a.authorize_target(
+                    target_kind, target_id, self.actor, read_only=read_only
+                )
+                result, streaming = service.a2a.dispatch(record, request, version, origin)
+                service.a2a.authorize_target(
+                    target_kind, target_id, self.actor, read_only=read_only
+                )
+                if not streaming:
+                    return self.send_payload(
+                        200, {"jsonrpc": "2.0", "id": request_id, "result": result}
+                    )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                try:
+                    for event in service.a2a.updates(
+                        record,
+                        result,
+                        version,
+                        "",
+                        reauthorize=lambda: service.a2a.authorize_target(
+                            target_kind, target_id, self.team_principal(), read_only=False
+                        ),
+                    ):
+                        self.wfile.write(
+                            (
+                                "data: "
+                                + json.dumps({"jsonrpc": "2.0", "id": request_id, "result": event})
+                                + "\n\n"
+                            ).encode()
+                        )
+                        self.wfile.flush()
+                except (PermissionError, ValueError, OSError):
+                    pass  # Client recovers by task ID; never create another task here.
+            except PermissionError as exc:
+                self.send_payload(403, {"error": str(exc) or "A2A authorization required"})
+            except FileNotFoundError:
+                self.send_payload(404, {"error": "A2A target not found"})
+            except (ValueError, TypeError, KeyError) as exc:
+                self.send_payload(
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {
+                            "code": exc.code if isinstance(exc, A2AError) else -32602,
+                            "message": str(exc)
+                            if isinstance(exc, ValueError)
+                            else "Invalid parameters",
+                        },
+                    },
+                )
+
         def handle_a2a_rest(self, route):
             from nexus.core.studio_a2a_http import error_response, request_operation
             from nexus.core.studio_a2a_server import A2AError
@@ -332,7 +543,19 @@ def make_studio_handler(
                 return upgrade(self, service.external.link)
             self.actor = self.team_principal()
             if route.startswith("/api/a2a/"):
-                if route.strip("/").split("/")[3:4] == ["rest"]:
+                a2a_parts = route.strip("/").split("/")
+                if len(a2a_parts) >= 3 and a2a_parts[2] in {"agents", "workflows"}:
+                    target_kind = "agent" if a2a_parts[2] == "agents" else "workflow"
+                    if len(a2a_parts) == 3:
+                        return self.handle_a2a_direct_directory(target_kind)
+                    if len(a2a_parts) == 5 and a2a_parts[4] == "agent-card.json":
+                        return self.handle_a2a_direct(target_kind, a2a_parts[3], card=True)
+                    if len(a2a_parts) >= 6 and a2a_parts[4] == "rest":
+                        return self.handle_a2a_direct_rest(
+                            target_kind, a2a_parts[3], "/".join(a2a_parts[5:])
+                        )
+                    return self.send_payload(404, {"error": "A2A endpoint not found"})
+                if a2a_parts[3:4] == ["rest"]:
                     return self.handle_a2a_rest(route)
                 return self.handle_a2a(route, card=True)
             if route == "/api/mcp":
@@ -751,6 +974,7 @@ def make_studio_handler(
                         request,
                         principal_id=principal_id,
                         actor=auth["actor"],
+                        origin=expected,
                     )
                 if result is None:
                     return self.send_payload(202, {}, headers=response_headers)
@@ -782,8 +1006,15 @@ def make_studio_handler(
             if route == "/api/mcp":
                 self.actor = self.team_principal()
                 return self.handle_unified_mcp()
-            if route.startswith("/api/a2a/") and parts[3:4] == ["rest"]:
-                return self.handle_a2a_rest(route)
+            if route.startswith("/api/a2a/"):
+                self.actor = self.team_principal()
+                if len(parts) >= 6 and parts[2] in {"agents", "workflows"} and parts[4] == "rest":
+                    target_kind = "agent" if parts[2] == "agents" else "workflow"
+                    return self.handle_a2a_direct_rest(
+                        target_kind, parts[3], "/".join(parts[5:])
+                    )
+                if parts[3:4] == ["rest"]:
+                    return self.handle_a2a_rest(route)
             if len(parts) == 3 and parts[0] == "api" and parts[1] in {"agents", "workflows"}:
                 if not self.desktop_session():
                     return self.send_payload(401, _DESKTOP_SESSION_REQUIRED)
@@ -854,7 +1085,16 @@ def make_studio_handler(
             route = urlparse(self.path).path
             parts = route.strip("/").split("/")
             if route.startswith("/api/a2a/"):
-                if route.strip("/").split("/")[3:4] == ["rest"]:
+                if len(parts) >= 3 and parts[2] in {"agents", "workflows"}:
+                    target_kind = "agent" if parts[2] == "agents" else "workflow"
+                    if len(parts) == 4:
+                        return self.handle_a2a_direct(target_kind, parts[3], card=False)
+                    if len(parts) >= 6 and parts[4] == "rest":
+                        return self.handle_a2a_direct_rest(
+                            target_kind, parts[3], "/".join(parts[5:])
+                        )
+                    return self.send_payload(404, {"error": "A2A endpoint not found"})
+                if parts[3:4] == ["rest"]:
                     return self.handle_a2a_rest(route)
                 return self.handle_a2a(route)
             if route == "/api/mcp":

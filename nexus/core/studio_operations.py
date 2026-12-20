@@ -328,7 +328,9 @@ class StudioOperations:
             raise ValueError("Entrypoint is disabled")
         self.studio.resource_lifecycle.assert_launch("entrypoints:" + identity)
         context = {
-            key: payload[key] for key in ("artifact_ids", "workflow_input") if key in payload
+            key: payload[key]
+            for key in ("artifact_ids", "workflow_input", "session_id", "_api_token")
+            if key in payload
         }
         if "workflow_input" not in context and isinstance(payload, dict):
             context["workflow_input"] = {
