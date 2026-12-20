@@ -232,3 +232,61 @@ def test_graph_v2_falls_back_to_expanded_task_and_prefers_workflow_input(tmp_pat
         assert "out:explicit-input" in out_2
     finally:
         service.close()
+
+
+def test_steps_workflow_to_graph_v2_converts_validates_and_propagates_context(tmp_path):
+    from nexus.core.studio_workflow_v2 import steps_workflow_to_graph_v2
+
+    service, calls = _make_service(tmp_path)
+    try:
+        legacy_doc = {
+            "apiVersion": "nexus-arc/v1",
+            "kind": "Workflow",
+            "metadata": {"name": "Migrated", "description": "Two-step pipeline"},
+            "steps": [
+                {
+                    "id": "step_one",
+                    "name": "Step One",
+                    "agent_type": "worker",
+                    "prompt_template": "Collect: {task}",
+                },
+                {
+                    "id": "step_two",
+                    "name": "Step Two",
+                    "agent_type": "worker",
+                    "prompt_template": "Analyze: {task}",
+                },
+            ],
+        }
+        converted = steps_workflow_to_graph_v2(legacy_doc)
+        assert converted["graph"]["version"] == 2
+        assert "steps" not in converted
+        service.save_definition(
+            "workflows",
+            {"name": converted["metadata"]["name"], "graph": converted["graph"]},
+        )
+        run = _wait(
+            service,
+            service.start_run({"kind": "workflow", "workflow_id": "migrated", "task": "alpha"}),
+        )
+        assert run["status"] == "completed", run
+        assert len(calls) == 2
+        assert "Completed upstream nodes:" in calls[1]
+        assert "out:Collect: alpha" in calls[1]
+    finally:
+        service.close()
+
+
+def test_steps_workflow_to_graph_v2_rejects_unsupported_legacy_fields():
+    from nexus.core.studio_workflow_v2 import steps_workflow_to_graph_v2
+
+    for bad_field in ("routes", "parallel", "approval_gate"):
+        doc = {
+            "metadata": {"name": "Bad"},
+            "steps": [{"id": "s1", "agent_type": "worker", bad_field: True}],
+        }
+        with pytest.raises(ValueError, match="Unsupported legacy step fields"):
+            steps_workflow_to_graph_v2(doc)
+
+    with pytest.raises(ValueError, match="without an existing graph"):
+        steps_workflow_to_graph_v2({"graph": {"version": 2, "nodes": [], "edges": []}})

@@ -22,6 +22,64 @@ from nexus.core.studio_workflow_validation import (
 )
 
 
+def steps_workflow_to_graph_v2(document: dict) -> dict:
+    """Convert a sequential ``steps:`` workflow YAML document into a Graph v2 document.
+
+    Refuses legacy-only step fields (routes, parallel, approval gates, conditions)
+    rather than dropping behavior silently.
+    """
+    if not isinstance(document, dict) or "graph" in document:
+        raise ValueError("Expected a steps-based workflow document without an existing graph")
+    steps = document.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 40:
+        raise ValueError("Workflow must define between 1 and 40 steps")
+    unsupported = {
+        "routes",
+        "parallel",
+        "parallel_with",
+        "approval_gate",
+        "condition",
+        "on_success",
+        "on_failure",
+    }
+    nodes, edges = [], []
+    previous_id = "START"
+    for idx, step in enumerate(steps):
+        if not isinstance(step, dict):
+            raise ValueError("Each workflow step must be an object")
+        bad = sorted(unsupported & set(step))
+        if bad:
+            raise ValueError(
+                "Unsupported legacy step fields for automatic conversion: " + ", ".join(bad)
+            )
+        step_id = step.get("id")
+        if not isinstance(step_id, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", step_id):
+            raise ValueError(f"Invalid step id: {step_id!r}")
+        agent_id = step.get("agent_type") or step.get("agent_id")
+        if not isinstance(agent_id, str) or not agent_id:
+            raise ValueError(f"Step {step_id} is missing agent_type")
+        prompt = step.get("prompt_template") or step.get("prompt") or "{task}"
+        node = {
+            "id": step_id,
+            "name": str(step.get("name") or step_id),
+            "kind": "agent",
+            "agent_id": agent_id,
+            "prompt": str(prompt),
+            "position": {"x": 60 + (idx % 4) * 260, "y": 80 + (idx // 4) * 180},
+        }
+        if step.get("retry") is not None:
+            node["retries"] = int(step["retry"])
+        nodes.append(node)
+        edges.append({"source": previous_id, "target": step_id})
+        previous_id = step_id
+    return {
+        "apiVersion": document.get("apiVersion", "nexus-arc/v1"),
+        "kind": document.get("kind", "Workflow"),
+        "metadata": deepcopy(document.get("metadata") or {}),
+        "graph": {"version": 2, "nodes": nodes, "edges": edges},
+    }
+
+
 def resolve(value, context):
     if context.get("_mapping_language") == "interop-template/v1":
         from nexus.core.studio_interop_values import resolve_value
