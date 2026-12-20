@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from nexus.core.studio import StudioService
-from nexus.core.studio_integrations import arc_capabilities, integration_catalog
+from nexus.core.studio_integrations import integration_catalog, runtime_capabilities
 from nexus.core.studio_team import NexusTeamPolicy
 from nexus.studio import make_studio_handler
 
@@ -51,7 +51,7 @@ def test_discovery_does_not_import_adapters_or_resolve_secrets(monkeypatch):
     assert names["linkedin"]["studio_area"] == "campaigns"
     assert all(not item["active_transport"] and item["connection_count"] == 0 for item in items)
     assert "never-return-this-token" not in json.dumps(items)
-    assert {item["id"] for item in arc_capabilities()} == {
+    assert {item["id"] for item in runtime_capabilities()} == {
         "memory",
         "checkpoints",
         "agents",
@@ -118,8 +118,7 @@ def test_inventory_http_routes_obey_existing_shared_auth_and_assets(tmp_path, sh
     thread.start()
     try:
         headers = {"Host": "studio.example.test" if shared else f"127.0.0.1:{server.server_port}"}
-        payloads = {}
-        for route in ["/api/integrations", "/api/capabilities", "/api/arc-capabilities"]:
+        for route in ["/api/integrations", "/api/capabilities"]:
             request = urllib.request.Request(
                 f"http://127.0.0.1:{server.server_port}" + route, headers=headers
             )
@@ -129,11 +128,7 @@ def test_inventory_http_routes_obey_existing_shared_auth_and_assets(tmp_path, sh
                 assert error.value.code == 401
             else:
                 with urllib.request.urlopen(request, timeout=3) as response:
-                    data = json.load(response)["items"]
-                    assert data
-                    payloads[route] = data
-        if not shared:
-            assert payloads["/api/capabilities"] == payloads["/api/arc-capabilities"]
+                    assert json.load(response)["items"]
         asset = urllib.request.Request(
             f"http://127.0.0.1:{server.server_port}/integrations.js", headers=headers
         )
@@ -149,6 +144,6 @@ def test_inventory_http_routes_obey_existing_shared_auth_and_assets(tmp_path, sh
 
 def test_inventory_sources_are_shipped_framework_files():
     root = Path(__file__).resolve().parents[1]
-    for item in integration_catalog() + arc_capabilities():
+    for item in integration_catalog() + runtime_capabilities():
         for source in item["sources"]:
             assert source.startswith("nexus/") and (root / source).is_file()

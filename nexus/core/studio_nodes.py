@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import time
 
 from nexus.core.studio_catalog import _text
 from nexus.core.studio_connections import READ_ACTIONS
@@ -226,50 +225,3 @@ class StudioNodeTypes:
             effect["reviewed_by"] = actor["nexus_id"] if actor else "desktop"
             self.studio._write(path, effect)
             return effect
-
-    def wrapper(self, invoke, node, run_id, payload):
-        async def execute(context, node_input=None):
-            for attempt in range(node.get("retries", 0) + 1):
-                started = time.monotonic()
-                status = "completed"
-                self.studio.execution.record(
-                    run_id,
-                    "node",
-                    node_id=node["id"],
-                    node_name=node.get("name", node["id"]),
-                    phase=node["kind"],
-                    status="running",
-                    tool=node.get("tool_id"),
-                )
-                try:
-                    return await invoke(context, node_input)
-                except BaseException as exc:
-                    status = "cancelled" if isinstance(exc, asyncio.CancelledError) else "failed"
-                    if not isinstance(exc, Exception) or attempt >= node.get("retries", 0):
-                        raise
-                finally:
-                    event = {
-                        "id": f"{run_id}-{hashlib.sha256(node['id'].encode()).hexdigest()[:16]}-{attempt}",
-                        "run_id": run_id,
-                        "owner_id": payload.get("requester_nexus_id"),
-                        "node_id": node["id"],
-                        "kind": node["kind"],
-                        "attempt": attempt + 1,
-                        "status": status,
-                        "duration_seconds": round(time.monotonic() - started, 3),
-                    }
-                    self.studio._write(self.studio._path("node-traces", event["id"]), event)
-                    self.studio.execution.record(
-                        run_id,
-                        "node",
-                        node_id=node["id"],
-                        node_name=node.get("name", node["id"]),
-                        phase=node["kind"],
-                        status=status,
-                        source_id=event["id"],
-                        duration_seconds=event["duration_seconds"],
-                        tool=node.get("tool_id"),
-                    )
-                await asyncio.sleep(min(2**attempt, 4))
-
-        return execute

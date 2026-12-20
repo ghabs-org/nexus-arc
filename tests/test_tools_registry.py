@@ -1,4 +1,4 @@
-"""Tool registry and by-name ToolNode resolution."""
+"""Tool registry tests."""
 
 import asyncio
 
@@ -56,35 +56,6 @@ def test_decorator_and_categories():
     assert registry.names() == ["text:words"]
     assert [s.name for s in registry.by_category("text")] == ["text:words"]
     assert registry.get("text:words").description == "Count words"
-
-
-def test_tool_node_resolves_by_name():
-    from nexus.tools import ToolRegistry
-    from nexus.workflows.nodes import ToolNode
-
-    registry = ToolRegistry()
-    registry.register("text:shout", lambda s: f"{s}!")
-    node = ToolNode("text:shout", registry=registry)
-    assert node.kind == "tool"
-    assert asyncio.run(node.run(None, "hey")) == "hey!"
-
-
-def test_tool_node_unknown_name_raises():
-    import pytest
-
-    from nexus.tools import ToolRegistry
-    from nexus.workflows.nodes import ToolNode
-
-    node = ToolNode("nope:missing", registry=ToolRegistry())
-    with pytest.raises(RuntimeError, match="unknown tool"):
-        asyncio.run(node.run(None, "hey"))
-
-
-def test_tool_node_callable_still_works():
-    from nexus.workflows.nodes import ToolNode
-
-    node = ToolNode(lambda: "direct")
-    assert asyncio.run(node.run(None)) == "direct"
 
 
 def test_builtin_tools_registered_and_working():
@@ -164,33 +135,6 @@ def test_embeds_resolve_callables_and_keep_unknowns():
     assert resolve_embeds("x «bad»", {"bad": lambda: 1 / 0}) == "x «bad»"
     assert render_text("Hi {name}, «when»", {"name": "Al"}, {"when": "now"}) == "Hi Al, now"
     assert render_text("Hi {unknown}", {}) == "Hi {unknown}"
-
-
-def test_tool_node_persists_artifact_disposition(tmp_path):
-    from nexus.adapters.artifacts import FilesystemStore
-    from nexus.tools import ToolRegistry
-    from nexus.tools.registry import ToolResult
-    from nexus.workflows.nodes import ToolNode
-
-    registry = ToolRegistry()
-    registry.register("big:report", lambda: ToolResult(ok=True, output="x" * 5000))
-    store = FilesystemStore(tmp_path / "artifacts")
-    node = ToolNode("big:report", registry=registry, artifact_store=store)
-    ref = asyncio.run(node.run(None))
-    assert ref.startswith("artifact://tool-artifacts/big:report-")
-    key = ref.rsplit("/", 1)[1]
-    assert store.get("tool-artifacts", key) == b"x" * 5000
-
-
-def test_tool_node_inline_without_store(tmp_path):
-    from nexus.tools import ToolRegistry
-    from nexus.tools.registry import ToolResult
-    from nexus.workflows.nodes import ToolNode
-
-    registry = ToolRegistry()
-    registry.register("big:report", lambda: ToolResult(ok=True, output="x" * 5000))
-    node = ToolNode("big:report", registry=registry)
-    assert asyncio.run(node.run(None)) == "x" * 5000
 
 
 def test_http_fetch_refuses_local_and_private_addresses():

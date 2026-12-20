@@ -380,9 +380,6 @@ def integration_catalog(studio=None):
     return items
 
 
-def arc_capabilities():
+def runtime_capabilities():
     """Return available runtime capabilities exposed in Studio, with current limits stated."""
     return deepcopy(list(_CAPABILITIES))
-
-
-runtime_capabilities = arc_capabilities

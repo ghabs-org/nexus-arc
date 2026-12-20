@@ -267,38 +267,74 @@ def test_real_structured_tool_nodes_emit_start_and_completion(studio):
 
 
 def test_node_failure_is_recorded_without_private_exception(studio):
-    from nexus.core.studio_nodes import StudioNodeTypes
+    from nexus.tools import tool_registry
 
     saved_run(studio)
+    tool_name = f"test:fail_node_{id(studio)}"
 
-    async def fail(*_):
+    async def fail():
         raise RuntimeError("private credential secret")
 
-    wrapped = StudioNodeTypes(studio).wrapper(
-        fail, {"id": "bad", "name": "Bad", "kind": "tool"}, "run-one", {}
-    )
-    with pytest.raises(RuntimeError):
-        asyncio.run(wrapped(None))
+    tool_registry.register(tool_name, fail, category="test", description="fail")
+    try:
+        document = {
+            "graph": {
+                "nodes": [{"id": "bad", "name": "Bad", "kind": "tool", "tool_id": tool_name}],
+                "edges": [{"source": "START", "target": "bad"}],
+            }
+        }
+        with pytest.raises(RuntimeError):
+            asyncio.run(
+                studio.graph.execute(
+                    "run-one",
+                    {"kind": "workflow", "workflow_id": "wf", "task": "go"},
+                    document,
+                )
+            )
+    finally:
+        tool_registry._tools.pop(tool_name, None)
     events = studio.execution.snapshot("run-one", None)["timeline"]
     assert [event["status"] for event in events] == ["running", "failed"]
     assert "private" not in json.dumps(events)
 
 
 def test_cancelled_node_is_never_reported_completed_or_retried(studio):
-    from nexus.core.studio_nodes import StudioNodeTypes
+    from nexus.tools import tool_registry
 
     saved_run(studio)
     calls = []
+    tool_name = f"test:cancel_node_{id(studio)}"
 
-    async def cancelled(*_):
+    async def cancelled():
         calls.append(True)
         raise asyncio.CancelledError()
 
-    wrapped = StudioNodeTypes(studio).wrapper(
-        cancelled, {"id": "cancel", "kind": "tool", "retries": 3}, "run-one", {}
-    )
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(wrapped(None))
+    tool_registry.register(tool_name, cancelled, category="test", description="cancel")
+    try:
+        document = {
+            "graph": {
+                "nodes": [
+                    {
+                        "id": "cancel",
+                        "name": "Cancel",
+                        "kind": "tool",
+                        "tool_id": tool_name,
+                        "retries": 3,
+                    }
+                ],
+                "edges": [{"source": "START", "target": "cancel"}],
+            }
+        }
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(
+                studio.graph.execute(
+                    "run-one",
+                    {"kind": "workflow", "workflow_id": "wf", "task": "go"},
+                    document,
+                )
+            )
+    finally:
+        tool_registry._tools.pop(tool_name, None)
     assert len(calls) == 1
     assert [
         event["status"] for event in studio.execution.snapshot("run-one", None)["timeline"]

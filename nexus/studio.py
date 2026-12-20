@@ -658,8 +658,11 @@ def make_studio_handler(
                             parse_qs(urlparse(self.path).query),
                         ),
                     )
-                if route in {"/api/integrations", "/api/capabilities", "/api/arc-capabilities"}:
-                    from nexus.core.studio_integrations import integration_catalog, runtime_capabilities
+                if route in {"/api/integrations", "/api/capabilities"}:
+                    from nexus.core.studio_integrations import (
+                        integration_catalog,
+                        runtime_capabilities,
+                    )
 
                     return self.send_payload(
                         200,

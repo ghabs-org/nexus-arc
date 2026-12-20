@@ -6,8 +6,7 @@ Quick Build, chat with saved agents, execute workflows, manage connections,
 inspect results and resume approved work. **Workspace tools** is the user-facing
 name for memory, checkpoints, coordination, campaigns, analytics, transcription,
 decisions, file storage and execution controls. Existing `#workbench/...` links
-remain valid. Runtime capability discovery is served at `/api/capabilities`
-(with `/api/arc-capabilities` retained as an alias).
+remain valid. Runtime capability discovery is served at `/api/capabilities`.
 
 **Release notes** in the menu opens bundled, versioned product history. Studio
 assistant and **Find local answer** use the same notes for new-feature or
