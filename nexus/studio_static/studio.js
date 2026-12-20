@@ -55,7 +55,10 @@ function agentOptions(selected=""){
 }
 function renderAgents(){
   $("agent-count").textContent=state.agents.length;
-  const builtinHtml=`<div class="section-subheading"><span class="eyebrow">STANDARD ROLES</span><h2>Built-in specialists</h2><p>Ready-made platform assistants available in every workspace.</p></div><div class="resource-grid"><article class="resource-card"><div class="card-meta">${badge("BUILT-IN")}<span>General assistant</span></div><h2>General assistant</h2><p>Direct conversation with your selected provider and tools. Flexible general-purpose assistant for any task.</p><div class="card-meta"><span>Provider default model</span><span>· Interactive chat</span></div><div class="card-actions"><button data-agent="">Start conversation</button></div></article><article class="resource-card"><div class="card-meta">${badge("BUILT-IN")}<span>Platform help</span></div><h2>Studio assistant</h2><p>Answers platform questions and reads, lists and edits workspace files. Every change waits for your Apply and is versioned in git.</p><div class="card-meta"><span>Platform documentation</span><span>· Workspace files</span><span>· Changes need approval</span></div><div class="card-actions"><button data-agent="studio-assistant">Start conversation</button><a class="button-link secondary" href="#assistant">Help center</a></div></article></div>`;
+  const builtinMap=Object.fromEntries((state.builtinAgents||[]).map(item=>[item.id,item]));
+  const genExposed=Boolean(builtinMap["general-assistant"]?.a2a_exposed);
+  const studioExposed=Boolean(builtinMap["studio-assistant"]?.a2a_exposed);
+  const builtinHtml=`<div class="section-subheading"><span class="eyebrow">STANDARD ROLES</span><h2>Built-in specialists</h2><p>Ready-made platform assistants available in every workspace.</p></div><div class="resource-grid"><article class="resource-card"><div class="card-meta">${badge("BUILT-IN")}${genExposed?badge("A2A","ready"):""}<span>General assistant</span></div><h2>General assistant</h2><p>Direct conversation with your selected provider and tools. Flexible general-purpose assistant for any task.</p><div class="card-meta"><span>Provider default model</span><span>· Interactive chat</span></div><label class="check-label"><input type="checkbox" data-builtin-a2a="general-assistant" ${genExposed?"checked":""}> Expose via A2A</label><div class="card-actions"><button data-agent="">Start conversation</button>${genExposed?'<button class="secondary" data-a2a-target="general-assistant" data-a2a-kind="agents">A2A</button>':""}</div></article><article class="resource-card"><div class="card-meta">${badge("BUILT-IN")}${studioExposed?badge("A2A","ready"):""}<span>Platform help</span></div><h2>Studio assistant</h2><p>Answers platform questions and reads, lists and edits workspace files. Every change waits for your Apply and is versioned in git.</p><div class="card-meta"><span>Platform documentation</span><span>· Workspace files</span><span>· Changes need approval</span></div><label class="check-label"><input type="checkbox" data-builtin-a2a="studio-assistant" ${studioExposed?"checked":""}> Expose via A2A</label><div class="card-actions"><button data-agent="studio-assistant">Start conversation</button>${studioExposed?'<button class="secondary" data-a2a-target="studio-assistant" data-a2a-kind="agents">A2A</button>':""}<a class="button-link secondary" href="#assistant">Help center</a></div></article></div>`;
   const customCards=state.agents.length?`<div class="resource-grid">${state.agents.map(item=>{
     const doc=item.document||{},meta=doc.metadata||{},spec=doc.spec||{};
     if(item.error)return `<article class="resource-card"><h2>${escapeHtml(item.id)}</h2>${badge("Invalid definition","failed")}<p>${escapeHtml(item.error)}</p></article>`;
@@ -593,7 +596,25 @@ async function promptNewSkill(targetSelect=null, extraSkills=[], targetList=null
 // Model fields are rendered by many views; link new ones and follow provider changes.
 let modelLinkQueued=false;
 new MutationObserver(()=>{if(modelLinkQueued)return;modelLinkQueued=true;requestAnimationFrame(()=>{modelLinkQueued=false;linkModelInputs();});}).observe(document.body,{childList:true,subtree:true});
-document.addEventListener("change",event=>{
+document.addEventListener("change",async event=>{
+  if(event.target.dataset?.builtinA2a){
+    const box=event.target,id=box.dataset.builtinA2a,next=box.checked;
+    box.disabled=true;
+    try{
+      const updated=await api(`/api/agents/builtin/${encodeURIComponent(id)}/a2a`,{a2a_exposed:next});
+      const list=[...(state.builtinAgents||[])];
+      const idx=list.findIndex(item=>item.id===id);
+      if(idx>=0)list[idx]=updated;else list.push(updated);
+      state.builtinAgents=list;
+      renderAgents();
+      notify(`${updated.name} ${next?"exposed via A2A":"removed from A2A"}`);
+    }catch(error){
+      box.checked=!next;
+      box.disabled=false;
+      notify(error.message);
+    }
+    return;
+  }
   if(event.target.id==="activity-notifications-optin"||event.target.id==="inbox-notifications-optin"){
     setNotificationsOptedIn(event.target.checked);
     return;
@@ -864,7 +885,7 @@ function renderRuns(){
   $("activity-content").innerHTML=runs.length?runs.map(r=>`<article class="activity-row" data-search="${escapeHtml(r.workflow_definition_id||"")}"><div class="activity-copy"><h2>${escapeHtml(r.task)}</h2><p>${escapeHtml(r.kind)} · ${escapeHtml(providerName(r.provider))} · ${escapeHtml(new Date(r.created_at).toLocaleString())}${r.step?" · "+escapeHtml(r.step):""}${r.rerun_of?" · re-run of "+escapeHtml(r.rerun_of.step_name):""}</p></div>${badge(r.status,r.status)}<button class="secondary" data-run="${escapeHtml(r.id)}">Details</button></article>`).join(""):empty("No matching activity",emptyMessages[filter]||"No items found for this filter.");
   if($("activity-search-input")?.value)filterResourceCards("activity-content","activity-search-input","activity");
 }
-async function refreshDefinitions(){const [agents,workflows]=await Promise.all([api("/api/agents"),api("/api/workflows")]);state.agents=agents.items;state.workflows=workflows.items;renderAgents();renderWorkflows();}
+async function refreshDefinitions(){const [agents,workflows]=await Promise.all([api("/api/agents"),api("/api/workflows")]);state.agents=agents.items;state.builtinAgents=agents.builtin_agents||[];state.workflows=workflows.items;renderAgents();renderWorkflows();}
 async function refreshSessions(){state.sessions=(await api("/api/sessions")).items;renderSessions();}
 async function refreshRuns(){state.runs=(await api("/api/runs")).items;renderRuns();if(typeof checkPendingApprovalsForNotification==="function")checkPendingApprovalsForNotification();}
 function addMessage(role,text,provider="",runId=null,citations=[],structured=[],retrievalNotice=null){
@@ -1323,7 +1344,8 @@ document.addEventListener("click",async event=>{
       const contextHint=isAgent?'<p>Reuse the same <code>contextId</code> across messages to continue a multi-turn conversation.</p>':"";
       const curl=`curl -X POST "${restUrl}" \\\n  -H "Content-Type: application/a2a+json" \\\n  -H "A2A-Version: 1.0"${state.mode==="team"?' \\\n  -H "Authorization: Bearer nxs_YOUR_TOKEN"':""} \\\n  -d '{"message":{"role":"ROLE_USER","messageId":"msg-1",${isAgent?'"contextId":"conv-1",':""}"parts":[{"text":"Hello"}]}}'`;
       const item=(state[kind]||[]).find(x=>x.id===id);
-      const name=item?.document?.metadata?.name||id;
+      const builtin=kind==="agents"?(state.builtinAgents||[]).find(x=>x.id===id):null;
+      const name=item?.document?.metadata?.name||builtin?.name||id;
       showDetail(`A2A · ${name}`,`<p>${authNote}</p>${contextHint}<h3>Agent Card</h3><pre>${escapeHtml(cardUrl)}</pre><h3>JSON-RPC endpoint (1.0 &amp; 0.3)</h3><pre>${escapeHtml(base)}</pre><h3>HTTP+JSON REST endpoint (1.0)</h3><pre>${escapeHtml(restUrl)}</pre><h3>Directory</h3><pre>${escapeHtml(dirUrl)}</pre><h3>Example request</h3><pre>${escapeHtml(curl)}</pre>`);
       return;
     }

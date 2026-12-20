@@ -474,3 +474,191 @@ def test_team_mode_api_token_roles_revocation_and_unexpose(tmp_path):
         server.shutdown()
         server.server_close()
         studio.close()
+
+
+def test_builtin_agents_opt_in_a2a_and_mcp_exposure(tmp_path, monkeypatch):
+    mcp_token = "test-builtin-mcp-token-with-32-chars"
+    monkeypatch.setenv("NEXUS_STUDIO_MCP_TOKEN", mcp_token)
+    calls = []
+    studio = StudioService(
+        tmp_path,
+        provider_factory=lambda _n: _make_provider(calls, prefix="builtin-reply")(),
+    )
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_studio_handler(studio, "csrf"))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    try:
+        # Both built-in agents start unexposed
+        st, agents_resp, _ = _http(origin, "/api/agents")
+        assert st == 200
+        builtins = {item["id"]: item for item in agents_resp["builtin_agents"]}
+        assert set(builtins) == {"general-assistant", "studio-assistant"}
+        assert builtins["general-assistant"]["a2a_exposed"] is False
+        assert builtins["studio-assistant"]["a2a_exposed"] is False
+        assert _http(origin, "/api/a2a/agents")[1]["items"] == []
+        assert _http(origin, "/api/a2a/agents/studio-assistant/agent-card.json")[0] == 403
+        assert _http(origin, "/api/a2a/agents/general-assistant/agent-card.json")[0] == 403
+
+        # Opt both in via POST /api/agents/builtin/<id>/a2a
+        headers = {"X-Nexus-Studio-Token": "csrf", "Content-Type": "application/json"}
+        for aid in ("studio-assistant", "general-assistant"):
+            st, toggled, _ = _http(
+                origin,
+                f"/api/agents/builtin/{aid}/a2a",
+                body={"a2a_exposed": True},
+                headers=headers,
+            )
+            assert st == 200 and toggled["a2a_exposed"] is True
+
+        # Appears in directory and serves A2A 1.0 & 0.3 cards
+        st, listed, _ = _http(origin, "/api/a2a/agents")
+        assert st == 200
+        ids = {item["id"] for item in listed["items"]}
+        assert {"general-assistant", "studio-assistant"} <= ids
+        for aid in ("studio-assistant", "general-assistant"):
+            st, card10, _ = _http(
+                origin,
+                f"/api/a2a/agents/{aid}/agent-card.json",
+                headers={"A2A-Version": "1.0"},
+            )
+            assert st == 200 and card10["supportedInterfaces"]
+            st, card03, _ = _http(
+                origin,
+                f"/api/a2a/agents/{aid}/agent-card.json",
+                headers={"A2A-Version": "0.3"},
+            )
+            assert st == 200 and card03["protocolVersion"] == "0.3.0"
+
+        # Multi-turn chat on studio-assistant sets studio_assistant=True
+        st, r1, _ = _http(
+            origin,
+            "/api/a2a/agents/studio-assistant/rest/message:send",
+            body={
+                "message": {
+                    "role": "ROLE_USER",
+                    "messageId": "sa-1",
+                    "contextId": "sa-ctx",
+                    "parts": [{"text": "Where are workflows saved?"}],
+                }
+            },
+        )
+        assert st == 200 and r1["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
+        run1 = studio.run(r1["task"]["id"])
+        assert run1.get("studio_assistant") is True
+
+        # Second turn reuses contextId
+        st, r2, _ = _http(
+            origin,
+            "/api/a2a/agents/studio-assistant/rest/message:send",
+            body={
+                "message": {
+                    "role": "ROLE_USER",
+                    "messageId": "sa-2",
+                    "contextId": "sa-ctx",
+                    "parts": [{"text": "Summarize that"}],
+                }
+            },
+        )
+        assert st == 200 and "Where are workflows saved?" in calls[1].prompt
+
+        # General assistant runs without agent_id or studio_assistant
+        st, g1, _ = _http(
+            origin,
+            "/api/a2a/agents/general-assistant/rest/message:send",
+            body={
+                "message": {
+                    "role": "ROLE_USER",
+                    "messageId": "ga-1",
+                    "contextId": "ga-ctx",
+                    "parts": [{"text": "Say hi"}],
+                }
+            },
+        )
+        assert st == 200 and g1["task"]["status"]["state"] == "TASK_STATE_COMPLETED"
+        grun = studio.run(g1["task"]["id"])
+        assert not grun.get("studio_assistant") and not grun.get("agent_id")
+
+        # Unified MCP exposes both built-in targets automatically
+        st, mcp_resp, _ = _http(
+            origin,
+            "/api/mcp",
+            body={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "a2a_list_targets", "arguments": {"target_kind": "agent"}},
+            },
+            headers={
+                "Authorization": f"Bearer {mcp_token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            },
+        )
+        assert st == 200 and not mcp_resp["result"]["isError"]
+        assert {"general-assistant", "studio-assistant"} <= {
+            item["id"] for item in mcp_resp["result"]["structuredContent"]["items"]
+        }
+
+        # Turning off revokes immediately
+        st, off, _ = _http(
+            origin,
+            "/api/agents/builtin/studio-assistant/a2a",
+            body={"a2a_exposed": False},
+            headers=headers,
+        )
+        assert st == 200 and off["a2a_exposed"] is False
+        assert _http(origin, "/api/a2a/agents/studio-assistant/agent-card.json")[0] == 403
+    finally:
+        server.shutdown()
+        server.server_close()
+        studio.close()
+
+
+def test_builtin_agents_a2a_toggle_requires_builder_role(tmp_path):
+    manager = NexusIdentity()
+    policy = NexusTeamPolicy(
+        project_key="sample",
+        public_url="https://studio.example.test",
+        login_url="https://studio.example.test/login?next=/",
+        bindings={"owner": "owner", "operator": "operator", "viewer": "viewer"},
+        manager=manager,
+        environment_resolver=lambda _id: ({"OPENAI_API_KEY": "key"}, None),
+    )
+    studio = StudioService(
+        tmp_path / "project", team_policy=policy, state_dir=tmp_path / "private-state"
+    )
+    try:
+        owner = {"nexus_id": "owner", "role": "owner"}
+        op_tok = studio.api_tokens.create({"name": "op", "role": "operator"}, owner)
+        vw_tok = studio.api_tokens.create({"name": "vw", "role": "viewer"}, owner)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_studio_handler(studio, "csrf-root"))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        origin = f"http://127.0.0.1:{server.server_port}"
+        try:
+            base_headers = {
+                "Host": "studio.example.test",
+                "Origin": "https://studio.example.test",
+                "Content-Type": "application/json",
+            }
+            for tok in (op_tok, vw_tok):
+                h = {**base_headers, "Authorization": f"Bearer {tok['token']}"}
+                st, _, _ = _http(
+                    origin,
+                    "/api/agents/builtin/studio-assistant/a2a",
+                    body={"a2a_exposed": True},
+                    headers=h,
+                )
+                assert st == 403
+            oh = {**base_headers, "Authorization": f"Bearer {studio.api_tokens.create({'name': 'ow', 'role': 'owner'}, owner)['token']}"}
+            st, res, _ = _http(
+                origin,
+                "/api/agents/builtin/studio-assistant/a2a",
+                body={"a2a_exposed": True},
+                headers=oh,
+            )
+            assert st == 200 and res["a2a_exposed"] is True
+        finally:
+            server.shutdown()
+            server.server_close()
+    finally:
+        studio.close()

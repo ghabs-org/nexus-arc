@@ -743,7 +743,10 @@ def make_studio_handler(
                         return
                 if route in {"/api/agents", "/api/workflows"}:
                     kind = route.rsplit("/", 1)[1]
-                    return self.send_payload(200, {"items": service.definitions(kind)})
+                    body = {"items": service.definitions(kind)}
+                    if kind == "agents":
+                        body["builtin_agents"] = service.a2a.builtin_agents()
+                    return self.send_payload(200, body)
                 if route in {"/api/sessions", "/api/runs", "/api/builds"}:
                     return self.send_payload(
                         200,
@@ -1349,6 +1352,17 @@ def make_studio_handler(
                         return self.send_payload(
                             200, service.catalog.archive(parts[2], parts[3], payload)
                         )
+                if (
+                    len(parts) == 5
+                    and parts[:3] == ["api", "agents", "builtin"]
+                    and parts[4] == "a2a"
+                ):
+                    return self.send_payload(
+                        200,
+                        service.a2a.set_builtin_a2a(
+                            parts[3], payload.get("a2a_exposed"), self.actor
+                        ),
+                    )
                 if route in {"/api/agents", "/api/workflows"}:
                     return self.send_payload(
                         201, service.save_definition(route.rsplit("/", 1)[1], payload)

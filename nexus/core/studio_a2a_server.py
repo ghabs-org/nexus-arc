@@ -15,6 +15,25 @@ import time
 from nexus.core.studio_a2a_content import OUTPUT_MODES, artifacts, validate_modes
 from nexus.core.studio_catalog import _text
 
+BUILTIN_AGENTS = {
+    "general-assistant": {
+        "name": "General assistant",
+        "description": (
+            "Direct conversation with your selected provider and tools. "
+            "Flexible general-purpose assistant for any task."
+        ),
+        "tags": ["text", "built-in", "chat"],
+    },
+    "studio-assistant": {
+        "name": "Studio assistant",
+        "description": (
+            "Answers platform questions and reads, lists and proposes edits to "
+            "workspace files. Every change waits for your Apply and is versioned in git."
+        ),
+        "tags": ["text", "built-in", "help", "workspace"],
+    },
+}
+
 
 class A2AError(ValueError):
     def __init__(self, code, message):
@@ -86,6 +105,69 @@ class StudioA2AServer:
             },
         }
 
+    def builtin_exposed(self, agent_id):
+        if agent_id not in BUILTIN_AGENTS:
+            return False
+        path = self.studio._path("builtin-agents", agent_id)
+        if not path.exists():
+            return False
+        return bool(self.studio._read(path).get("a2a_exposed"))
+
+    def builtin_agents(self):
+        return [
+            {
+                "id": aid,
+                "name": meta["name"],
+                "description": meta["description"],
+                "a2a_exposed": self.builtin_exposed(aid),
+            }
+            for aid, meta in BUILTIN_AGENTS.items()
+        ]
+
+    def set_builtin_a2a(self, agent_id, exposed, actor=None):
+        if agent_id not in BUILTIN_AGENTS:
+            raise FileNotFoundError("Built-in agent not found")
+        if type(exposed) is not bool:
+            raise ValueError("a2a_exposed must be true or false")
+        meta = BUILTIN_AGENTS[agent_id]
+        with self.studio.lock:
+            self.studio._write(
+                self.studio._path("builtin-agents", agent_id),
+                {
+                    "id": agent_id,
+                    "a2a_exposed": exposed,
+                    "updated_by": actor.get("nexus_id") if isinstance(actor, dict) else None,
+                    "updated_at": time.time(),
+                },
+            )
+        return {
+            "id": agent_id,
+            "name": meta["name"],
+            "description": meta["description"],
+            "a2a_exposed": exposed,
+        }
+
+    def _builtin_record(self, agent_id, actor=None):
+        meta = BUILTIN_AGENTS[agent_id]
+        return {
+            "id": f"direct:agent:{agent_id}",
+            "name": meta["name"],
+            "description": meta["description"],
+            "owner_id": actor["nexus_id"] if actor else None,
+            "api_token_id": actor.get("token_id") if actor else None,
+            "direct": True,
+            "builtin": True,
+            "route_prefix": f"/api/a2a/agents/{agent_id}",
+            "data": {
+                "target_kind": "agent",
+                "target_id": agent_id,
+                "builtin": True,
+                "enabled": True,
+                "a2a_enabled": True,
+                "a2a_push_enabled": False,
+            },
+        }
+
     def authorize_target(self, target_kind, target_id, actor=None, *, read_only=False):
         if target_kind not in {"agent", "workflow"}:
             raise ValueError("Unsupported A2A target kind")
@@ -93,6 +175,10 @@ class StudioA2AServer:
 
         target_id = _identity(target_id)
         self._assert_direct_actor(actor, read_only=read_only)
+        if target_kind == "agent" and target_id in BUILTIN_AGENTS:
+            if not self.builtin_exposed(target_id):
+                raise PermissionError("Agent is not exposed via A2A")
+            return self._builtin_record(target_id, actor)
         collection = "agents" if target_kind == "agent" else "workflows"
         doc = self.studio.definition(collection, target_id)
         exposed = (
@@ -110,6 +196,24 @@ class StudioA2AServer:
         self._assert_direct_actor(actor, read_only=True)
         collection = "agents" if target_kind == "agent" else "workflows"
         items = []
+        if target_kind == "agent":
+            for agent_id in BUILTIN_AGENTS:
+                if not self.builtin_exposed(agent_id):
+                    continue
+                record = self._builtin_record(agent_id, actor)
+                items.append(
+                    {
+                        "id": agent_id,
+                        "kind": "agent",
+                        "builtin": True,
+                        "name": record["name"],
+                        "description": record["description"],
+                        "card_url": origin + record["route_prefix"] + "/agent-card.json",
+                        "endpoint_url": origin + record["route_prefix"],
+                        "rest_url": origin + record["route_prefix"] + "/rest",
+                        "card": self.card(record, origin, version),
+                    }
+                )
         for entry in self.studio.definitions(collection):
             if "error" in entry:
                 continue
@@ -165,7 +269,17 @@ class StudioA2AServer:
                 }
             ],
         }
-        if record["data"]["target_kind"] == "agent":
+        if record.get("builtin"):
+            meta = BUILTIN_AGENTS[record["data"]["target_id"]]
+            common["skills"] = [
+                {
+                    "id": record["data"]["target_id"],
+                    "name": meta["name"],
+                    "description": meta["description"],
+                    "tags": list(meta["tags"]),
+                }
+            ]
+        elif record["data"]["target_kind"] == "agent":
             from nexus.core.studio_agent_settings import validate_settings
 
             target = self.studio.definition("agents", record["data"]["target_id"])

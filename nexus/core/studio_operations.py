@@ -294,6 +294,26 @@ class StudioOperations:
                 or doc.get("metadata", {}).get("name")
                 or f"Run workflow {data['target_id']}"
             )
+        if data.get("target_kind") == "agent" and data.get("target_id") == "studio-assistant":
+            return self.studio.start_run(
+                {
+                    **(context or {}),
+                    "kind": "chat",
+                    "studio_assistant": True,
+                    "worker_tools": "none",
+                    "task": _text(effective_task, "Task", 16000),
+                    "requester_nexus_id": requester,
+                }
+            )
+        if data.get("target_kind") == "agent" and data.get("target_id") == "general-assistant":
+            return self.studio.start_run(
+                {
+                    **(context or {}),
+                    "kind": "chat",
+                    "task": _text(effective_task, "Task", 16000),
+                    "requester_nexus_id": requester,
+                }
+            )
         extra = {}
         if "workflow_input" in data and data["workflow_input"] is not None:
             extra["workflow_input"] = data["workflow_input"]
