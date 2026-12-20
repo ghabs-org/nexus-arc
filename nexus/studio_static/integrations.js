@@ -202,7 +202,7 @@ async function refreshIntegrationCatalog(){
 }
 async function refreshArcCapabilities(){
   try{
-    const items=(await api("/api/arc-capabilities")).items;
+    const items=(await api("/api/capabilities")).items;
     $("arc-capabilities-content").innerHTML=items.map(item=>`<details class="arc-capability"><summary>${escapeHtml(item.name)}</summary><p>${escapeHtml(item.summary)}</p><p class="workspace-scope">${escapeHtml(item.scope)}</p><button class="secondary" data-wb-area="${escapeHtml(item.studio_area||item.id)}">Open controls</button></details>`).join("");
     $("arc-capabilities-error").textContent="";
   }catch(error){$("arc-capabilities-error").textContent=error.message;}
@@ -217,7 +217,7 @@ document.addEventListener("click",async event=>{
     if(!identity)return;
     const item=integrations.items.find(item=>item.id===identity);if(!item)return;
     if(button.dataset.integrationCreate){await openLibraryEditor(undefined,item);return;}
-    showDetail(item.name,`<p>${escapeHtml(item.summary)}</p>${badge(item.status)}<h3>Existing capabilities</h3><ul>${item.capabilities.map(value=>`<li>${escapeHtml(value)}</li>`).join("")}</ul><h3>Studio setup</h3><p>${escapeHtml(item.setup)}</p>${item.studio_support==="studio"?`<p>${item.connection_count} saved connections · ${item.enabled_count} enabled. Account or endpoint access is checked only when you run a connection test.</p>`:'<p class="callout">This entry describes existing ARC support. Browsing it does not connect an account or enable actions.</p>'}`);
+    showDetail(item.name,`<p>${escapeHtml(item.summary)}</p>${badge(item.status)}<h3>Existing capabilities</h3><ul>${item.capabilities.map(value=>`<li>${escapeHtml(value)}</li>`).join("")}</ul><h3>Studio setup</h3><p>${escapeHtml(item.setup)}</p>${item.studio_support==="studio"?`<p>${item.connection_count} saved connections · ${item.enabled_count} enabled. Account or endpoint access is checked only when you run a connection test.</p>`:'<p class="callout">This entry describes a built-in runtime integration. Browsing it does not connect an account or enable actions.</p>'}`);
   }catch(error){$("integration-error").textContent=error.message;}
 });
 window.addEventListener("studio-resource-saved",event=>{if(event.detail.kind==="connectors"){integrations.pane="saved";updateIntegrationVisibility();}});

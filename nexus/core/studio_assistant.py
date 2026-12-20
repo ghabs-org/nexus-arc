@@ -54,6 +54,12 @@ TOPICS = (
         "#workflows",
         "To fix a run, inspect its step output and execution trace in Task details. If an agent step failed or skipped a tool result, edit its instructions or skills in Agents, or adjust the graph in Workflows, then start the workflow again from Workflows. Select Fix in conversation in Task details to discuss the output in a new chat.",
     ),
+    (
+        "architecture",
+        "How Nexus Studio and Nexus ARC fit together",
+        "#workspace",
+        "Nexus ARC and Nexus Studio are one product: Nexus ARC is the core agentic runtime (workflows, graph execution, connectors, credentials, audit, A2A and MCP server), and Nexus Studio is its unified web, desktop and CLI workspace and control plane. Saved agents and workflows can opt in to direct A2A endpoints (/api/a2a/agents/<id> and /api/a2a/workflows/<id>) and Unified MCP tools (a2a_list_targets, a2a_send_message, a2a_get_task).",
+    ),
 )
 
 

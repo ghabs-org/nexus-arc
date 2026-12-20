@@ -1,10 +1,13 @@
 # Nexus Studio
 
-A local or authenticated team workspace over Nexus ARC. Start with Quick Build,
-chat with saved agents, execute workflows, manage connections, inspect results and
-resume approved work. **Workspace tools** is the user-facing name for memory,
-checkpoints, coordination, campaigns, analytics, transcription, decisions, file
-storage and execution controls. Existing `#workbench/...` links remain valid.
+Nexus Studio is the unified workspace and control plane for **Nexus ARC** — one
+product where **Studio is the UI** and **ARC is the core runtime**. Start with
+Quick Build, chat with saved agents, execute workflows, manage connections,
+inspect results and resume approved work. **Workspace tools** is the user-facing
+name for memory, checkpoints, coordination, campaigns, analytics, transcription,
+decisions, file storage and execution controls. Existing `#workbench/...` links
+remain valid. Runtime capability discovery is served at `/api/capabilities`
+(with `/api/arc-capabilities` retained as an alias).
 
 **Release notes** in the menu opens bundled, versioned product history. Studio
 assistant and **Find local answer** use the same notes for new-feature or
@@ -373,6 +376,17 @@ bind to the exact configuration revision and account; editing settings invalidat
 that proof. Team setup requires owner access and links to the existing Nexus login
 and account service. Bot registrations and service/OAuth consent still happen in
 the service's own settings. The guide does not silently register apps or grant scopes.
+
+## Direct opt-in A2A agents & workflows
+
+Any saved agent or workflow can opt in to direct A2A exposure by enabling
+**Expose via A2A** in its editor (or canvas metadata). Exposed targets appear in
+`/api/a2a/agents` and `/api/a2a/workflows`, serve their agent card at
+`/agent-card.json`, and accept A2A JSON-RPC + SSE as well as HTTP+JSON 1.0 REST
+requests with persistent multi-turn `contextId` chat. New agents receive a
+default `agent_card`, and enabling exposure on legacy agents generates one
+automatically. Unified MCP also exposes `a2a_list_targets`, `a2a_send_message`,
+and `a2a_get_task` over the same authorization and `contextId` layer.
 
 ## Incoming A2A text gateway
 

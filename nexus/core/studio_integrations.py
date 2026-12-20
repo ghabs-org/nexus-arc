@@ -1,4 +1,4 @@
-"""Side-effect-free inventory of shipped ARC integrations and Studio coverage.
+"""Side-effect-free inventory of unified Nexus ARC runtime integrations and Studio controls.
 
 Discovery never loads optional adapters, reads credentials, starts bots, or probes
 external services. A catalog entry is not an authenticated connection.
@@ -102,7 +102,7 @@ _INTEGRATIONS = (
             "nexus/adapters/notifications/discord.py",
             "nexus/adapters/social/discord_publisher.py",
         ],
-        "Configure a fixed bot channel and signed Discord interaction entrypoint for commands and approval buttons. Campaigns also support explicit webhook publishing. Ordinary Gateway messages use the existing ARC bot runtime.",
+        "Configure a fixed bot channel and signed Discord interaction entrypoint for commands and approval buttons. Campaigns also support explicit webhook publishing. Ordinary Gateway messages continue through the headless bot adapter if deployed.",
     ),
     _integration(
         "linkedin",
@@ -201,7 +201,7 @@ _INTEGRATIONS = (
         "s3",
         "Amazon S3",
         "Storage",
-        "Object storage for framework artifacts.",
+        "Object storage for workspace artifacts.",
         ["Store and retrieve artifacts", "List artifacts", "Delete artifacts"],
         ["nexus/adapters/artifacts/__init__.py"],
         "Install the s3 extra, add an S3 profile under File storage, test a temporary object, then activate it for new uploads. Credentials stay in environment references.",
@@ -210,7 +210,7 @@ _INTEGRATIONS = (
         "gcs",
         "Google Cloud Storage",
         "Storage",
-        "Object storage for framework artifacts.",
+        "Object storage for workspace artifacts.",
         ["Store and retrieve artifacts", "List artifacts", "Delete artifacts"],
         ["nexus/adapters/artifacts/__init__.py"],
         "Install the gcs extra, add and test a Google Cloud Storage profile under File storage, then activate it for new uploads. Configure the service account on the server.",
@@ -219,7 +219,7 @@ _INTEGRATIONS = (
         "azure",
         "Azure Blob Storage",
         "Storage",
-        "Object storage for framework artifacts.",
+        "Object storage for workspace artifacts.",
         ["Store and retrieve artifacts", "List artifacts", "Delete artifacts"],
         ["nexus/adapters/artifacts/__init__.py"],
         "Install the azure extra, add an Azure profile with a connection-string environment reference, test it, then activate it under File storage.",
@@ -376,10 +376,13 @@ def integration_catalog(studio=None):
         elif item["studio_support"] == "deployment":
             item["status"] = "Deployment setup"
         else:
-            item["status"] = "Available in ARC"
+            item["status"] = "Runtime capability"
     return items
 
 
 def arc_capabilities():
-    """Return available Studio controls, with their current limits stated."""
+    """Return available runtime capabilities exposed in Studio, with current limits stated."""
     return deepcopy(list(_CAPABILITIES))
+
+
+runtime_capabilities = arc_capabilities

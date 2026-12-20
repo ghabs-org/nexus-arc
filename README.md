@@ -1,6 +1,6 @@
 # Nexus ARC (Agentic Runtime Core)
 
-**Authenticated integration and orchestration layer for AI agents**
+**One product, two layers: the ARC core runtime and the Nexus Studio workspace**
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
@@ -9,21 +9,24 @@
 
 ## What is Nexus ARC?
 
-Nexus ARC (Agentic Runtime Core) is a **Git-native workflow engine that is evolving into the authenticated integration
-layer for AI agents**.
+Nexus ARC (Agentic Runtime Core) and **Nexus Studio** are **one product**:
 
-It still does the orchestration work Nexus was built for:
+- **Nexus ARC** is the **core engine**: workflow orchestration, graph execution, connectors, credentials, audit trails, direct opt-in A2A endpoints, and the Unified MCP server.
+- **Nexus Studio** is the **unified UI and control plane** (web, desktop, and CLI) over ARC.
 
-- multi-step workflows
-- stateful execution
+It handles the orchestration work Nexus was built for:
+
+- multi-step workflows and DAG execution
+- stateful execution with checkpoints and human approval gates
 - retries, timeouts, and fallback
 - Git-native traceability through issues, comments, PRs, and reviews
 
-But in practice Nexus is also becoming the place where agents safely interact with real external systems:
+And it provides the place where agents safely interact with real external systems and clients:
 
 - **OAuth and credentialed integrations**
 - **connector/adaptor logic for third-party APIs**
-- **bridge endpoints for trusted operator surfaces such as OpenClaw**
+- **direct opt-in A2A endpoints** (`/api/a2a/agents/<id>`, `/api/a2a/workflows/<id>`) with multi-turn `contextId` chat
+- **Unified MCP tools** (`a2a_list_targets`, `a2a_send_message`, `a2a_get_task`) and bridge endpoints for operator surfaces such as OpenClaw
 - **policy, audit, and workflow-aware external actions**
 
 ### Why this matters
@@ -61,10 +64,12 @@ Nexus ARC is where Jarvis gets safe, reusable access to authenticated systems.
 
 ### Current product shape
 
-- ✅ **Workflow orchestration**: multi-step execution with persistent state
+- ✅ **Nexus Studio workspace (UI)**: web, desktop, and CLI control plane over ARC core (`nexus studio --dir ./my-workspace`)
+- ✅ **Workflow orchestration**: multi-step YAML and DAG execution with persistent state and checkpoints
+- ✅ **Direct A2A & Unified MCP**: opt-in per-agent/workflow A2A endpoints with multi-turn `contextId` chat and MCP tools
 - ✅ **Reliability**: retries, timeouts, graceful failure handling
 - ✅ **Git-native auditability**: traceable artifacts in your dev platform
-- ✅ **Bridge/operator control**: OpenClaw-friendly operator endpoints
+- ✅ **Bridge/operator control**: OpenClaw-friendly operator endpoints and optional headless bot adapters
 - ✅ **Pluggable architecture**: storage, git platforms, notification systems
 - 🚧 **Connector model**: explicit credential-aware integrations as first-class building blocks
 - ✅ **LinkedIn connector foundation**: OAuth onboarding, stored auth status inspection, profile/me retrieval, and publishing now share a reusable client/service layer
@@ -90,7 +95,7 @@ Nexus ARC is where Jarvis gets safe, reusable access to authenticated systems.
 
 ## Quick Start
 
-### Local agent workspace
+### Nexus Studio (UI over ARC core)
 
 ```sh
 nexus studio --dir ./my-workspace

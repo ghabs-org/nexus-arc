@@ -13,36 +13,37 @@ that lets agents interact with external systems safely.
 
 ### Responsibility split
 
-A useful working model is:
+**Nexus ARC** and **Nexus Studio** are one product:
 
-- **OpenClaw / operator surfaces**
-  - chat UX
-  - agent runtime
-  - user interaction
-  - notifications and command entrypoints
+- **Nexus Studio (UI & control plane)**
+  - web, desktop, and CLI workspace over ARC core
+  - Quick Build, visual workflow canvas, agent/connector configuration, approval inbox, and activity views
+  - direct opt-in A2A endpoints (`/api/a2a/agents/<id>`, `/api/a2a/workflows/<id>`) and Unified MCP tools
 
-- **Nexus ARC**
-  - workflow state and orchestration
-  - bridge/control endpoints
+- **Nexus ARC Core (runtime engine)**
+  - workflow state, DAG/YAML execution, and checkpoints
+  - bridge/control endpoints and optional headless bot adapters (Telegram/Discord)
   - connector and adapter logic
   - OAuth / token / credential handling
   - policy and audit boundaries for external actions
 
-This split matters because it keeps the conversational/runtime shell separate from the business logic and auth logic of
-real integrations.
+- **External operator surfaces (e.g., OpenClaw)**
+  - optional chat UX and notification channels calling into ARC/Studio endpoints
+
+This split keeps the user-facing workspace and external operator shells cleanly separated from workflow execution, auth, and integration logic inside ARC core.
 
 ### Current stack view
 
 ```text
 ┌──────────────────────────────────────────────────────────────┐
-│         Operator / Runtime Surfaces                          │
-│ OpenClaw • CLI • webhooks • trusted automation callers       │
+│            Nexus Studio UI & External Callers                │
+│  Web • Desktop • CLI • A2A • Unified MCP • OpenClaw • Bots   │
 └────────────────────────────┬─────────────────────────────────┘
                              │
                              ▼
 ┌──────────────────────────────────────────────────────────────┐
-│                  Nexus ARC Control Plane                     │
-│      command bridge • operator APIs • workflow triggers      │
+│                  Nexus ARC Core Control Plane                │
+│  Studio API • A2A/MCP servers • command bridge • triggers    │
 └────────────────────────────┬─────────────────────────────────┘
                              │
                              ▼

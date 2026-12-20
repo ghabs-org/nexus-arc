@@ -83,3 +83,9 @@ data/
 
 # Local distribution artifacts
 /releases/
+
+# Local Impeccable / harness hook state
+.impeccable/config.local.json
+.impeccable/hook.cache.json
+.gemini/
+.claude/settings.local.json

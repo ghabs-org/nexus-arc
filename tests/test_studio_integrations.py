@@ -118,7 +118,8 @@ def test_inventory_http_routes_obey_existing_shared_auth_and_assets(tmp_path, sh
     thread.start()
     try:
         headers = {"Host": "studio.example.test" if shared else f"127.0.0.1:{server.server_port}"}
-        for route in ["/api/integrations", "/api/arc-capabilities"]:
+        payloads = {}
+        for route in ["/api/integrations", "/api/capabilities", "/api/arc-capabilities"]:
             request = urllib.request.Request(
                 f"http://127.0.0.1:{server.server_port}" + route, headers=headers
             )
@@ -128,7 +129,11 @@ def test_inventory_http_routes_obey_existing_shared_auth_and_assets(tmp_path, sh
                 assert error.value.code == 401
             else:
                 with urllib.request.urlopen(request, timeout=3) as response:
-                    assert json.load(response)["items"]
+                    data = json.load(response)["items"]
+                    assert data
+                    payloads[route] = data
+        if not shared:
+            assert payloads["/api/capabilities"] == payloads["/api/arc-capabilities"]
         asset = urllib.request.Request(
             f"http://127.0.0.1:{server.server_port}/integrations.js", headers=headers
         )

@@ -4,13 +4,13 @@
 
 ## Elevator Pitch (30 seconds)
 
-**"Nexus ARC is a Git-native orchestration framework that is evolving into the authenticated integration layer for AI agents. It runs multi-step workflows, keeps a durable audit trail in Git artifacts, and gives agent systems a safe place for connectors, credentials, and policy-aware external actions. Think Temporal meets GitHub Actions for AI agents — plus the integration backbone they actually need in production."**
+**"Nexus ARC and Nexus Studio are one product: ARC is the Git-native orchestration core and authenticated integration layer for AI agents, and Studio is its unified web, desktop, and CLI workspace. It runs multi-step workflows, exposes opt-in A2A and MCP endpoints, keeps a durable audit trail in Git artifacts, and gives agent systems a safe place for connectors, credentials, and policy-aware external actions."**
 
 ---
 
 ## One-Liner
 
-**"Git-native workflows, authenticated connectors, and durable audit trails for AI agents."**
+**"One unified workspace (Studio) and Git-native runtime core (ARC) for AI agents, workflows, and authenticated connectors."**
 
 ---
 
