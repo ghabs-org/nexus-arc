@@ -1113,3 +1113,27 @@ button.quiet:hover{background:var(--raised);color:var(--ink)}
   .social-settings .social-buttons{flex-wrap:wrap;gap:8px}
   .linkedin-account form button{width:100%}
 }
+
+/* One-time API token reveal dialog */
+.token-reveal-dialog{width:min(560px,calc(100vw - 24px));padding:clamp(20px,4vw,28px)}
+.token-reveal-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.token-reveal-head h2{margin:0;font-size:20px;font-weight:600;line-height:1.25;letter-spacing:-0.02em;color:var(--ink)}
+.token-reveal-head .close-dialog{flex:none;min-width:32px;min-height:32px;padding:4px;border-radius:var(--radius-control);line-height:1;font-size:18px}
+.token-reveal-head .close-dialog:hover{background:var(--line);color:var(--ink)}
+.token-reveal-head .close-dialog:active{background:var(--selected);color:var(--ink)}
+.token-reveal-warning{margin:0 0 16px;font-size:13px;line-height:1.55;color:var(--muted)}
+.token-reveal-meta{display:flex;flex-wrap:wrap;gap:12px 24px;margin:0 0 16px;padding:10px 14px;background:var(--canvas);border:1px solid var(--line);border-radius:var(--radius-control)}
+.token-reveal-meta div{display:grid;gap:2px;min-width:0}
+.token-reveal-meta dt{font-size:11px;color:var(--muted)}
+.token-reveal-meta dd{margin:0;font-size:12px;font-weight:500;color:var(--ink);overflow-wrap:anywhere}
+.token-reveal-box{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;background:var(--canvas);border:1px solid var(--control);border-radius:var(--radius-control)}
+.token-reveal-value{flex:1;min-width:0;font-family:var(--mono);font-size:13px;line-height:1.5;color:var(--ink);overflow-wrap:anywhere;user-select:all}
+.token-copy-btn{flex:none;min-height:36px;white-space:nowrap}
+.token-copy-status{min-height:18px;margin:8px 0 0;font-size:12px;line-height:1.4;color:var(--green)}
+.token-copy-status.is-fallback{color:var(--muted)}
+.token-reveal-hint{margin:12px 0 0;font-size:12px;line-height:1.5;color:var(--muted)}
+.token-reveal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px;padding-top:14px;border-top:1px solid var(--line)}
+@media(max-width:540px){
+  .token-reveal-box{flex-direction:column;align-items:stretch;gap:10px}
+  .token-copy-btn,.token-reveal-actions button{min-height:44px;width:100%}
+}

@@ -177,6 +177,56 @@ document.addEventListener("click",async event=>{const button=event.target.closes
 }catch(error){wbError(error);notify(error.message);}});
 document.addEventListener("input",event=>{if(event.target.classList.contains("wb-option-name"))refreshDecisionDefaults();});
 $("wb-memory-search").addEventListener("input",renderMemory);$("wb-memory-archived").addEventListener("change",renderMemory);$("wb-analytics-hours").addEventListener("change",refreshWorkbench);
+function showCreatedTokenDialog(made,trigger){
+  for(const existing of document.querySelectorAll(".token-reveal-dialog"))existing.remove();
+  const token=String(made?.token||"");
+  const name=String(made?.name||"API token");
+  const role=String(made?.role||"viewer");
+  const parsedExpiry=made?.expires_at?new Date(made.expires_at):null;
+  const expiresText=parsedExpiry&&!Number.isNaN(parsedExpiry.getTime())?parsedExpiry.toLocaleDateString(undefined,{year:"numeric",month:"short",day:"numeric"}):"Not set";
+  const dialog=document.createElement("dialog");
+  dialog.className="token-reveal-dialog";
+  dialog.setAttribute("aria-labelledby","token-reveal-title");
+  dialog.setAttribute("aria-describedby","token-reveal-warning");
+  dialog.innerHTML=`<div class="token-reveal-head"><h2 id="token-reveal-title">API token created</h2><button type="button" class="quiet close-dialog" aria-label="Close token dialog">&times;</button></div><p id="token-reveal-warning" class="token-reveal-warning">Copy this token now and store it safely. For security, it will not be shown again after you close this dialog.</p><dl class="token-reveal-meta"><div><dt>Name</dt><dd>${escapeHtml(name)}</dd></div><div><dt>Role</dt><dd>${escapeHtml(role)}</dd></div><div><dt>Expires</dt><dd>${escapeHtml(expiresText)}</dd></div></dl><div class="token-reveal-box"><code class="token-reveal-value" tabindex="0"></code><button type="button" class="token-copy-btn">Copy token</button></div><p class="token-copy-status" role="status" aria-live="polite"></p><p class="field-help token-reveal-hint">Send as <code>Authorization: Bearer &lt;token&gt;</code> in API, A2A, or MCP requests.</p><footer class="token-reveal-actions"><button type="button" class="secondary" data-token-done>Done</button></footer>`;
+  const code=dialog.querySelector(".token-reveal-value");
+  const copyBtn=dialog.querySelector(".token-copy-btn");
+  const status=dialog.querySelector(".token-copy-status");
+  code.textContent=token;
+  let resetTimer=null;
+  copyBtn.onclick=async()=>{
+    if(resetTimer){clearTimeout(resetTimer);resetTimer=null;}
+    try{
+      if(!navigator.clipboard?.writeText)throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(token);
+      copyBtn.textContent="Copied";
+      status.classList.remove("is-fallback");
+      status.textContent="Token copied to clipboard.";
+    }catch{
+      const sel=window.getSelection?.();
+      if(sel){
+        if(typeof sel.selectAllChildren==="function")sel.selectAllChildren(code);
+        else{const range=document.createRange();range.selectNodeContents(code);sel.removeAllRanges();sel.addRange(range);}
+      }
+      copyBtn.textContent="Token selected";
+      status.classList.add("is-fallback");
+      status.textContent="Clipboard access was blocked. Token is selected; press Ctrl+C or Cmd+C to copy.";
+    }
+    resetTimer=setTimeout(()=>{copyBtn.textContent="Copy token";resetTimer=null;},2200);
+  };
+  dialog.querySelector(".close-dialog").onclick=()=>dialog.close();
+  dialog.querySelector("[data-token-done]").onclick=()=>dialog.close();
+  dialog.onclose=()=>{
+    if(resetTimer){clearTimeout(resetTimer);resetTimer=null;}
+    code.textContent="";
+    dialog.remove();
+    if(trigger&&trigger.isConnected)trigger.focus();
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  copyBtn.focus();
+  return dialog;
+}
 document.addEventListener("submit",async event=>{const form=event.target;if(!form.id.startsWith("wb-"))return;event.preventDefault();const button=form.querySelector('button[type="submit"]')||form.querySelector("button");if(button)button.disabled=true;$("wb-error").textContent="";try{const data=Object.fromEntries(new FormData(form));
  if(form.id==="wb-memory-import-form"){const file=new FormData(form).get("export_file");if(!file?.size||file.size>900*1024)throw new Error("Choose a memory export no larger than 900 KiB.");await api("/api/workbench/memory/import",{document:JSON.parse(await file.text())});await refreshSessions();await refreshWorkbench();}
  if(form.id==="wb-memory-form"){await api(`/api/workbench/memory/${encodeURIComponent(form.dataset.id)}/edit`,{title:data.title,archived:new FormData(form).has("archived")});$("detail").close();await refreshSessions();await refreshWorkbench();}
@@ -190,7 +240,7 @@ document.addEventListener("submit",async event=>{const form=event.target;if(!for
  if(form.id==="wb-transcription-form"){const file=new FormData(form).get("audio");if(!file||!file.size||file.size>4*1024*1024)throw new Error("Choose nonempty audio no larger than 4 MiB.");const encoded=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(",")[1]);reader.onerror=()=>reject(new Error("Could not read audio."));reader.readAsDataURL(file);});await wbRun(await api("/api/workbench/transcriptions",{filename:file.name,content_base64:encoded,language:data.language}));}
  if(form.id==="wb-decision-form"){data.options={};for(const row of document.querySelectorAll(".wb-decision-option")){const name=row.querySelector(".wb-option-name").value.trim();if(name in data.options)throw new Error("Option names must be distinct.");data.options[name]=row.querySelector(".wb-option-description").value;}data.threshold=Number(data.threshold);await wbRun(await api("/api/workbench/decisions",data));}
  if(form.id==="wb-storage-form"){data.options=JSON.parse(data.options);await api("/api/workbench/storage/save",data);form.reset();await refreshWorkbench();}
- if(form.id==="wb-token-form"){const made=await api("/api/workbench/apitokens/create",{name:form.elements.name.value,role:form.elements.role.value,expires_days:Number(form.elements.expires_days.value)});form.reset();$("wb-token-new").textContent=`Copy this token now; it is not shown again: ${made.token}`;await refreshTokens();}
+ if(form.id==="wb-token-form"){const made=await api("/api/workbench/apitokens/create",{name:form.elements.name.value,role:form.elements.role.value,expires_days:Number(form.elements.expires_days.value)});form.reset();$("wb-token-new").textContent=`Created API token "${made.name}" (${made.role}). It is shown once in the dialog.`;showCreatedTokenDialog(made,button);await refreshTokens();}
  if(form.id==="wb-spend-form"){const usd=name=>form.elements[name].value===""?null:Number(form.elements[name].value);await api("/api/workbench/spendlimits/save",{revision:wb.spend.revision,monthly_usd:usd("monthly_usd"),warn_percent:Number(form.elements.warn_percent.value),account_usd:wb.spend.account?usd("account_usd"):null,accounts:wb.spend.accounts||{}});await refreshWorkbench();}
  if(form.id==="wb-controls-form"){for(const name of ["max_prompt_chars","summary_max_chars","cooldown_seconds"])data[name]=Number(data[name]);data.prompt_budget_enabled=new FormData(form).has("prompt_budget_enabled");data.fallback_providers=String(data.fallback_providers||"").split(/[\s,]+/).filter(Boolean);data.revision=wb.controlsRevision;await api("/api/workbench/controls/save",data);await refreshWorkbench();}
  if(form.id==="wb-budget-preview"){const result=await api("/api/workbench/controls/preview",{text:data.text});$("wb-budget-result").textContent=`${result.original_chars} → ${result.final_chars} characters · summarized ${result.summarized} · truncated ${result.truncated}\n\n${result.text}`;}
