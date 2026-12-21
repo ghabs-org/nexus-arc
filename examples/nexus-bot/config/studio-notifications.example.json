@@ -1,0 +1,21 @@
+{
+  "workflow-result": {
+    "kind": "workflow",
+    "mode": "preview",
+    "workflow_id": "dev-resource-check",
+    "trigger": "step",
+    "connector_id": "ops-notifications",
+    "connector_revision": 1,
+    "channel": "C0123456789"
+  },
+  "dev-cpu": {
+    "kind": "gcp",
+    "mode": "preview",
+    "target": "api-dev",
+    "metric": "cpu_utilization_p95",
+    "threshold": 0.8,
+    "connector_id": "ops-notifications",
+    "connector_revision": 1,
+    "channel": "C0123456789"
+  }
+}

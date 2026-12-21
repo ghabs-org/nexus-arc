@@ -982,9 +982,11 @@ class StudioOperations:
 
         self.worker = threading.Thread(target=loop, daemon=True, name="nexus-schedules")
         self.worker.start()
+        self.studio.notifications.start()
 
     def close(self):
         self.stop_event.set()
+        self.studio.notifications.close()
         if self.worker:
             self.worker.join(timeout=2)
         from nexus.tools import tool_registry

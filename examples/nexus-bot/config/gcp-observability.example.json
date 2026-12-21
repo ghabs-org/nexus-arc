@@ -1,0 +1,17 @@
+{
+  "queue-consumer-dev": {
+    "kind": "gke",
+    "project": "example-gcp-dev",
+    "location": "europe-west1",
+    "cluster": "dev-cluster",
+    "namespace": "workers",
+    "pod_prefix": "events-consumer-",
+    "container": "consumer"
+  },
+  "api-dev": {
+    "kind": "cloud_run",
+    "project": "example-gcp-dev",
+    "location": "europe-west1",
+    "service": "example-api"
+  }
+}

@@ -77,6 +77,10 @@ function renderGraphCanvas(){
 function selectGraphNode(id){
   graphEditor.selected=id;const node=graphEditor.nodes.find(node=>node.id===id);renderGraphCanvas();
   $("graph-node-fields").innerHTML=node?`<div class="graph-node-settings"><label>Node name<input id="graph-node-name" value="${escapeHtml(node.name)}"></label>${node.kind==="agent"?`<label>Saved agent<select id="graph-node-agent">${state.agents.filter(item=>item.document).map(item=>`<option value="${escapeHtml(item.id)}" ${node.agent_id===item.id?"selected":""}>${escapeHtml(item.document.metadata?.name||item.id)}</option>`).join("")}${(graphEditor.meta.version===2?state.linkedAgents||[]:[]).map(item=>`<option value="link:${escapeHtml(item.id)}" ${node.external_agent_id===item.id?"selected":""}>${escapeHtml(item.name)} (linked agent)</option>`).join("")}</select></label><label class="graph-node-prompt">Instructions · use {task}<textarea id="graph-node-prompt">${escapeHtml(node.prompt||"{task}")}</textarea></label>`:node.kind==="tool"?`<label>Registered tool<select id="graph-node-tool">${state.tools.map(tool=>`<option value="${escapeHtml(tool.id)}" ${node.tool_id===tool.id?"selected":""}>${escapeHtml(tool.id)}</option>`).join("")}</select></label><label class="graph-node-prompt">${graphEditor.meta.version===2?"Keyword arguments (JSON; data references supported)":"Keyword arguments (JSON) · {task} and {previous} supported"}<textarea id="graph-node-arguments">${escapeHtml(graphEditor.argumentText[node.id]??JSON.stringify(node.kwargs||{},null,2))}</textarea></label>`:node.kind==="approval"?'<p>Workflow stops here until an operator approves. Rejecting cancels the run.</p>':""}${node.kind==="decision"?`<label>Decision model preset<select id="graph-node-decision-model"><option value="">Custom / inline configuration</option>${(state.decisionmodels||[]).map(dm=>`<option value="${escapeHtml(dm.id)}" ${(node.decision?.decision_model_id===dm.id||node.decision_model_id===dm.id)?"selected":""}>${escapeHtml(dm.name)} (${escapeHtml(dm.data.backend)} · ${escapeHtml(dm.data.model)})</option>`).join("")}</select></label>`:""}${["decision","integration","delay"].includes(node.kind)?`<label class="graph-node-prompt">Step configuration (JSON)<textarea id="graph-node-config">${escapeHtml(graphEditor.argumentText[node.id]??JSON.stringify(Object.fromEntries(Object.entries(node).filter(([key])=>!["id","name","kind","position","retries","input","input_schema","output_schema","timeout_seconds","depends_on"].includes(key))),null,2))}</textarea></label><p>Integration changes must directly follow approval gates. Decision edges match the named choice exactly.</p>`:""}<label>Automatic retries (0-3)<input id="graph-node-retries" type="number" min="0" max="3" value="${node.retries||0}"></label><button type="button" class="secondary" id="graph-remove-node">Remove node</button></div>`:"";
+  if(node?.kind==="notify"){
+    $("graph-node-fields").querySelector(".graph-node-settings").insertAdjacentHTML("beforeend", `<label>Operator notification rule<input id="graph-node-notification-rule" maxlength="64" value="${escapeHtml(node.notification_rule||"")}"></label><p class="muted">Uses the approved channel from Studio server configuration. No connector secrets or message text are set here.</p>`);
+    $("graph-node-notification-rule").addEventListener("input",event=>{node.notification_rule=event.target.value.trim();});
+  }
   renderAdvancedNodeSettings(node);
 }
 async function openGraph(id){
@@ -94,7 +98,7 @@ async function openGraph(id){
   $("graph-error").textContent="";$("graph-node-fields").replaceChildren();$("graph-editor").showModal();renderGraphCanvas();renderGraphScope();updateGraphHistoryControls();
 }
 function addGraphNode(kind){
-  if(["map","loop","workflow","switch","input"].includes(kind)&&graphEditor.meta.version!==2)throw new Error("Advanced nodes need a new version-2 workflow; legacy graphs keep their format.");
+  if(["map","loop","workflow","switch","input","notify"].includes(kind)&&graphEditor.meta.version!==2)throw new Error("Advanced nodes need a new version-2 workflow; legacy graphs keep their format.");
   if(graphEditor.nodes.length>=40)throw new Error("Maximum 40 nodes.");
   const first=state.agents.find(item=>item.document),linked=graphEditor.meta.version===2&&(state.linkedAgents||[])[0];if(kind==="agent"&&!first&&!linked)throw new Error("Create an agent first.");
   pushGraphHistory();
@@ -103,6 +107,7 @@ function addGraphNode(kind){
   if(kind==="tool"){node.tool_id="text:wordcount";node.args=[];node.kwargs={text:graphEditor.meta.version===2?{ref:"input"}:"{task}"};}
   if(kind==="decision")node.decision={instructions:"Choose the best route",options:{research:"Gather evidence",review:"Check evidence"},default:"review",threshold:0.6,backend:"openrouter"};
   if(kind==="integration"){node.connector_id="saved-connection-id";node.action="list_issues";node.arguments={};}
+  if(kind==="notify")node.notification_rule="workflow-result";
   if(kind==="delay")node.delay_seconds=1;
   if(kind==="map"){node.items={ref:"input"};node.max_items=Math.min(100,graphEditor.policy.map_items);node.concurrency=Math.min(4,graphEditor.policy.map_concurrency);node.body=identityGraph();}
   if(kind==="loop"){node.max_iterations=Math.min(100,graphEditor.policy.loop_iterations);node.condition={left:{ref:"iteration"},op:"lt",right:0};node.body=identityGraph();}
@@ -132,7 +137,7 @@ document.addEventListener("click",async event=>{
   try{
     if(button.id==="create-graph")await openGraph();if(button.dataset.editGraph)await openGraph(button.dataset.editGraph);
     if(button.id==="graph-undo")undoGraph();if(button.id==="graph-redo")redoGraph();
-    if(button.id==="graph-add-decision")addGraphNode("decision");if(button.id==="graph-add-integration")addGraphNode("integration");if(button.id==="graph-add-delay")addGraphNode("delay");
+    if(button.id==="graph-add-decision")addGraphNode("decision");if(button.id==="graph-add-integration")addGraphNode("integration");if(button.id==="graph-add-notify")addGraphNode("notify");if(button.id==="graph-add-delay")addGraphNode("delay");
     if(button.dataset.graphAdvanced)addGraphNode(button.dataset.graphAdvanced);
     if(button.dataset.graphBody)enterGraphScope("body",button.dataset.graphBody);
     if(button.dataset.graphHandler)enterGraphScope(button.dataset.graphHandler);

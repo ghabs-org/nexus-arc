@@ -391,3 +391,11 @@ Runtime guardrail environment variables:
   }
 }
 ```
+
+### Google Cloud observability
+
+The optional [GCP observability connector](GCP-OBSERVABILITY.md) exposes scoped
+read-only GKE and Cloud Run health checks through an operator-installed stdio
+MCP server.
+
+For operator-configured workflow results and GCP alerts, see [Studio Notify](STUDIO-NOTIFICATIONS.md).

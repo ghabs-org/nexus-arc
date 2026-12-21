@@ -267,6 +267,9 @@ class StudioService:
         from nexus.core.studio_messaging import StudioMessaging
 
         self.messaging = StudioMessaging(self)
+        from nexus.core.studio_notifications import StudioNotifications
+
+        self.notifications = StudioNotifications(self)
         from nexus.core.studio_openclaw import StudioOpenClaw
 
         self.openclaw = StudioOpenClaw(self)
@@ -1154,6 +1157,8 @@ class StudioService:
             "created_at": _now(),
             "updated_at": _now(),
         }
+        if kind == "workflow":
+            record["workflow_id"] = payload["workflow_id"]
         if payload.get("studio_assistant"):
             record["studio_assistant"] = True
         from nexus.core.trace_context import current_trace_id

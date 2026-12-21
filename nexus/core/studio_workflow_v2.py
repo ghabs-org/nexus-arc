@@ -267,6 +267,7 @@ class StudioWorkflowV2:
                 "images",
                 "when",
                 "task_type",
+                "notification_rule",
             }:
                 raise ValueError("Unsupported structured workflow node fields")
             identity = node.get("id")
@@ -303,6 +304,7 @@ class StudioWorkflowV2:
                 "agent",
                 "tool",
                 "integration",
+                "notify",
                 "approval",
                 "delay",
                 "decision",
@@ -404,6 +406,14 @@ class StudioWorkflowV2:
                     node["tool_id"], self.studio
                 ):
                     raise PermissionError("Tool is not enabled in this workspace")
+            if kind == "notify":
+                from nexus.core.studio_notifications import rule_id
+
+                rule_id(node.get("notification_rule"))
+                if any(field in node for field in ("connector_id", "action", "arguments", "tool")):
+                    raise ValueError("Notify destinations and messages are operator-configured")
+            elif "notification_rule" in node:
+                raise ValueError("notification_rule applies only to Notify")
             if kind in {"integration", "decision", "delay"}:
                 from nexus.core.studio_nodes import StudioNodeTypes
 
@@ -1334,6 +1344,8 @@ class StudioWorkflowV2:
                 )
 
                 async def work():
+                    if kind == "notify":
+                        return self.studio.notifications.mark_step(run_id, node["notification_rule"])
                     if kind == "map":
                         items = resolve(node["items"], local)
                         if not isinstance(items, list) or len(items) > node["max_items"]:

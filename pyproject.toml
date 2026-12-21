@@ -136,6 +136,10 @@ azure = [
 mcp = [
     "mcp>=1.0",
 ]
+gcp-observability = [
+    "google-auth[requests]>=2.0",
+    "mcp>=1.12,<2",
+]
 nexus-bot = [
     "nexus-arc[nexus-bot-runtime,nexus-bot-chat,nexus-bot-voice]",
 ]
