@@ -150,7 +150,9 @@ class StudioExternalAgents:
             if not token or "\r" in token or "\n" in token:
                 raise ValueError("External-agent credential is not configured for your account")
             headers["Authorization"] = "Bearer " + token
-        return headers
+        from nexus.core.trace_context import inject_headers
+
+        return inject_headers(headers)
 
     def request(self, url, data, actor, body=None, *, binary_limit=None):
         # Validate every request, including endpoints obtained from remote cards.

@@ -118,7 +118,11 @@ class StudioExecution:
                 # must not become visible even to the run owner's account.
                 return [
                     row
-                    for row in studio.records(collection, limit=None)
+                    for row in (
+                        studio.sql_state.run_rows(collection, run_id)
+                        if studio.sql_state
+                        else studio.records(collection, limit=None)
+                    )
                     if row.get("run_id") == run_id
                     and (row.get("owner_id") or "desktop") == expected_owner
                     and (not studio.team or studio.team.visible(row, actor))
@@ -300,6 +304,15 @@ class StudioExecution:
             node_count = len(graph["nodes"])
             graph["nodes"] = graph["nodes"][:1000]
             visible_nodes = {node["id"] for node in graph["nodes"]}
+            from nexus.core.studio_insights import diagnose
+            from nexus.core.studio_telemetry import _trace_id
+
+            effects = (
+                rows("integration-effects")
+                if run.get("status") in {"failed", "interrupted"}
+                else []
+            )
+            findings = diagnose(run, traces, invocations, canonical, effects)
             graph["edges"] = [
                 edge
                 for edge in graph["edges"]
@@ -308,6 +321,8 @@ class StudioExecution:
             states = {key: value for key, value in states.items() if key in visible_nodes}
             return {
                 "version": 2,
+                "trace_id": run.get("trace_id") or _trace_id(run_id),
+                "findings": findings,
                 "run_id": run_id,
                 "status": _label(run.get("status", "unknown")),
                 "graph": graph,

@@ -238,6 +238,16 @@ class StudioSQLState:
         if not count and not missing_ok:
             raise FileNotFoundError("Studio record not found")
 
+    def run_rows(self, collection, run_id):
+        # Keep unrelated workflow contents out of the replay process.
+        with self.transaction() as conn:
+            query = self.sa.select(self.table.c.body).where(
+                self.table.c.namespace == self.namespace,
+                self.table.c.collection == collection,
+                self.table.c.body["run_id"].as_string() == run_id,
+            )
+            return list(conn.execute(query).scalars())
+
     def records(self, collection):
         with self.transaction() as conn:
             return list(

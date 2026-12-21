@@ -107,8 +107,10 @@ class StudioNotifications:
         self.monitoring = None
         self.stop = threading.Event()
         self.worker = None
-        # The first rollout is scoped to a standalone, operator-managed Studio.
-        self.enabled = bool(self.rules_path) and studio.team is None
+        self.pending = set()
+        self.rescan = None
+        self.operator = os.getenv("NEXUS_STUDIO_NOTIFICATION_OWNER") if studio.team else None
+        self.enabled = bool(self.rules_path) and (not studio.team or bool(self.operator))
 
     def start(self):
         if not self.enabled or self.worker is not None:
@@ -130,11 +132,140 @@ class StudioNotifications:
         if self.worker:
             self.worker.join(timeout=2)
 
+    def changed(self, run):
+        if self.enabled and run.get("kind") == "workflow" and run.get("status") in _TERMINAL:
+            if self.studio.sql_state:
+                self.studio._write(
+                    self.studio._path("notification-pending", run["id"]),
+                    {"id": run["id"], "updated_at": run.get("updated_at"), "status": run["status"]},
+                )
+                return
+            with self.studio.lock:
+                if self.rescan is not None:
+                    self.pending.add(run["id"])
+
+    def _reviewer(self, actor):
+        if self.studio.team:
+            if not actor or actor.get("role") != "owner" or actor.get("token_id"):
+                raise PermissionError("Notification history requires an owner session")
+            self.studio.team.assert_execution(actor["nexus_id"])
+
+    def overview(self, history=False, actor=None):
+        if history:
+            self._reviewer(actor)
+        result = {"enabled": self.enabled, "rules": [], "deliveries": []}
+        result["running"] = bool(self.worker and self.worker.is_alive())
+        if not self.enabled:
+            result["reason"] = (
+                "Configure notification rules and owner"
+                if self.studio.team
+                else "No operator rules file"
+            )
+            return result
+        try:
+            rules = _load(self.rules_path)
+        except Exception:
+            result.update(enabled=False, reason="Check operator rules file")
+            return result
+        for identity, rule in rules.items():
+            try:
+                self._connection(rule)
+                ready = True
+            except Exception:
+                ready = False
+            active = (
+                rule["kind"] != "workflow"
+                or self.studio._path("notification-rules", _digest(identity, rule)).exists()
+            )
+            result["rules"].append(
+                {
+                    "id": identity,
+                    "ready": ready and active,
+                    "state": "blocked" if not ready else "ready" if active else "initializing",
+                    "mode": rule["mode"],
+                    "workflow_id": rule.get("workflow_id"),
+                    "trigger": rule.get("trigger"),
+                }
+            )
+        if history:
+            result["deliveries"] = self.studio.records("notification-deliveries")
+            for row in result["deliveries"]:
+                if self.expired_claim(row):
+                    row["status"] = "uncertain"
+
+        return result
+
+    @staticmethod
+    def expired_claim(row):
+        stamp = _timestamp(row.get("updated_at"))
+        return (
+            row.get("status") == "claimed"
+            and stamp is not None
+            and datetime.now(UTC) - stamp > timedelta(minutes=5)
+        )
+
+    def validate(self, workflow_id, document):
+        nodes = [n for n in document.get("graph", {}).get("nodes", []) if n.get("kind") == "notify"]
+        if not nodes:
+            return
+        status = self.overview()
+        for node in nodes:
+            self.require_rule(workflow_id, node["notification_rule"], status)
+
+    @staticmethod
+    def require_rule(workflow_id, identity, status):
+        if not any(
+            r["ready"] and r["workflow_id"] == workflow_id and r["id"] == identity
+            for r in status["rules"]
+        ):
+            raise ValueError(
+                "Notify unavailable. "
+                + status.get(
+                    "reason", "Check workflow rule, scheduler activation and connector revision"
+                )
+            )
+
+    def reconcile(self, payload, actor=None):
+        self._reviewer(actor)
+        if not self.enabled:
+            raise PermissionError("Notifications unavailable")
+        action = payload.get("action")
+        if action not in ("acknowledge", "retry"):
+            raise ValueError("Choose acknowledge or retry")
+        with self.studio.lock:
+            identity = rule_id(payload.get("rule"))
+            rule = _load(self.rules_path).get(identity)
+            if not rule or rule["mode"] != "live":
+                raise ValueError("Live rule unavailable")
+            path = self.studio._path(
+                "notification-deliveries", _digest(identity, rule, payload.get("event"))
+            )
+            row = self.studio._read(path)
+            if (row["status"] != "uncertain" and not self.expired_claim(row)) or row[
+                "updated_at"
+            ] != payload.get("updated_at"):
+                raise ValueError("Delivery changed. Refresh first")
+            if action == "retry":
+                if payload.get("confirmed_missing") is not True:
+                    raise ValueError("Check the destination before retrying")
+                data = self._connection(rule)
+                row["attempts"] = row.get("attempts", 1) + 1
+            row["reviewed_by"] = actor["nexus_id"] if actor else "desktop"
+            row.update(
+                status="claimed" if action == "retry" else "acknowledged",
+                updated_at=datetime.now(UTC).isoformat(),
+            )
+            self.studio._write(path, row)
+        if action == "retry":
+            self._deliver((path, row), rule, data)
+        return {"status": row["status"]}
+
     def mark_step(self, run_id, identity):
         rule_id(identity)
         # A step always records an intent. Only the operator's matching rule can deliver it.
         with self.studio.lock:
             run = self.studio.run(run_id)
+            self.require_rule(run.get("workflow_id"), identity, self.overview())
             steps = run.get("notification_steps", [])
             if identity not in steps:
                 self.studio._update_run(run_id, notification_steps=[*steps, identity])
@@ -143,6 +274,14 @@ class StudioNotifications:
     def _connection(self, rule):
         record = self.studio.catalog.get("connectors", rule["connector_id"])
         data = record["data"]
+        if self.studio.team:
+            team = self.studio.team
+            if (
+                team.bindings.get(self.operator) != "owner"
+                or data.get("credential_scope") != "service"
+            ):
+                raise PermissionError("Hosted delivery needs an owner and service credentials")
+            team.assert_execution(self.operator)
         channel_pattern = _CHANNEL_IDS.get(data.get("type"))
         if (
             record["revision"] != rule["connector_revision"]
@@ -168,7 +307,9 @@ class StudioNotifications:
             "mode": rule["mode"],
             "text": text,
             "status": "preview" if rule["mode"] == "preview" else "claimed",
-            "updated_at": now.isoformat(),
+            "updated_at": datetime.now(UTC).isoformat()
+            if rule["mode"] == "live"
+            else now.isoformat(),
         }
         self.studio._write(path, record)
         if record["status"] == "preview":
@@ -181,6 +322,9 @@ class StudioNotifications:
             return
         path, record = claim
         try:
+            with self.studio.lock:
+                if self.studio._read(path) != record or self.expired_claim(record):
+                    return
             if (
                 self.stop.is_set()
                 or _load(self.rules_path).get(record["rule"]) != rule
@@ -192,6 +336,7 @@ class StudioNotifications:
                     self.studio.connections.execute(
                         rule["connector_id"],
                         {"action": "send", "arguments": {"text": record["text"]}},
+                        **({"actor": self.operator} if self.studio.team else {}),
                         approved=True,
                         expected_data=data,
                     ),
@@ -207,7 +352,9 @@ class StudioNotifications:
         else:
             record["status"] = "sent"
         with self.studio.lock:
-            self.studio._write(path, record)
+            current = self.studio._read(path)
+            if current.get("status") == "claimed" and current["updated_at"] == record["updated_at"]:
+                self.studio._write(path, record)
 
     def _workflow(self, identity, rule, data, now, runs):
         key = _digest(identity, rule)
@@ -302,11 +449,30 @@ class StudioNotifications:
             return
         now = now or datetime.now(UTC)
         rules = _load(self.rules_path)
-        runs = (
-            self.studio.records("runs", limit=None)
-            if any(rule["kind"] == "workflow" for rule in rules.values())
-            else []
+        runs = []
+        shared = (
+            self.studio.records("notification-pending", limit=None) if self.studio.sql_state else []
         )
+        blocked = False
+        if not any(rule["kind"] == "workflow" for rule in rules.values()):
+            with self.studio.lock:
+                self.pending.clear()
+                self.rescan = None
+        else:
+            # Rebuild on restart and periodically catch writes from other processes.
+            with self.studio.lock:
+                pending, self.pending = self.pending, set()
+                scan = self.rescan is None or now >= self.rescan
+                if scan:
+                    self.rescan = now + timedelta(minutes=5)
+            if scan:
+                runs = self.studio.records("runs", limit=None)
+            else:
+                for identity in pending | {r["id"] for r in shared}:
+                    try:
+                        runs.append(self.studio.run(identity))
+                    except FileNotFoundError:
+                        continue
         for identity, rule in rules.items():
             if self.stop.is_set():
                 break
@@ -317,6 +483,15 @@ class StudioNotifications:
                 else:
                     self._gcp(identity, rule, data, now)
             except Exception:
+                if rule["kind"] == "workflow":
+                    blocked = True
                 log.warning(
                     "Notification rule %s is blocked; check its configured connector", identity
                 )
+
+        if not blocked and not self.stop.is_set():
+            for row in shared:
+                with self.studio.lock:
+                    path = self.studio._path("notification-pending", row["id"])
+                    if path.exists() and self.studio._read(path) == row:
+                        path.unlink(missing_ok=True)

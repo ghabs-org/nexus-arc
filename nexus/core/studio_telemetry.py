@@ -153,6 +153,10 @@ class StudioTelemetry:
         owner = actor["nexus_id"] if self.studio.team and actor else None
         rows = {}
         providers = {}
+        breakdown = {}
+        from nexus.core.studio_routing import estimate_cost
+
+        table = self.pricing_table(actor)
         for inv in self.studio.records("invocation-traces", limit=None):
             if str(inv.get("created_at") or "") < since:
                 continue
@@ -162,6 +166,30 @@ class StudioTelemetry:
             prompt = usage.get("prompt_tokens", 0)
             completion = usage.get("completion_tokens", 0)
             tokens = usage.get("total_tokens", prompt + completion)
+            cost, source = estimate_cost(
+                table, inv.get("provider"), inv.get("model"), prompt, completion
+            )
+            if source == "tariff" and not {"prompt_tokens", "completion_tokens"} <= usage.keys():
+                cost = None
+            for dimension in ("agent", "workflow_id", "provider"):
+                name = inv.get(dimension) or "Unattributed"
+                group = breakdown.setdefault(
+                    (dimension, name),
+                    {
+                        "dimension": dimension,
+                        "name": name,
+                        "calls": 0,
+                        "tokens": 0,
+                        "unknown": 0,
+                        "usd": 0.0,
+                        "seconds": 0.0,
+                    },
+                )
+                group["calls"] += 1
+                group["tokens"] += tokens
+                group["unknown"] += int(cost is None)
+                group["usd"] = round(group["usd"] + (cost or 0), 6)
+                group["seconds"] += inv.get("duration_seconds") or 0
             key = (str(inv["created_at"])[:10], inv.get("provider") or "unknown", inv.get("model") or "default")
             row = rows.setdefault(key, {
                 "day": key[0], "provider": key[1], "model": key[2], "invocations": 0,
@@ -179,7 +207,10 @@ class StudioTelemetry:
         self._add_costs(rows, providers, actor)
         return {
             "days": days,
-            "items": sorted(rows.values(), key=lambda r: (r["day"], r["provider"], r["model"]), reverse=True),
+            "breakdown": list(breakdown.values()),
+            "items": sorted(
+                rows.values(), key=lambda r: (r["day"], r["provider"], r["model"]), reverse=True
+            ),
             "providers": sorted(providers.values(), key=lambda r: -r["total_tokens"]),
         }
 
@@ -231,7 +262,7 @@ class StudioTelemetry:
         nodes = rows("node-traces")
         tools = rows("tool-traces")
 
-        trace_id_hex = _trace_id(run_id)
+        trace_id_hex = run.get("trace_id") or _trace_id(run_id)
         root_span_id = _span_id(f"run-{run_id}")
 
         spans = []

@@ -9,6 +9,14 @@ class StudioFeatures:
 
     def get(self, parts, query, actor):
         studio = self.studio
+        if parts == ["connector-health"]:
+            from nexus.core.studio_preflight import connector_health
+
+            return connector_health(studio, actor)
+        if len(parts) == 3 and parts[0] == "workflows" and parts[2] == "simulate":
+            from nexus.core.studio_preflight import simulate
+
+            return simulate(studio, parts[1], actor)
         if parts == ["overview"]:
             from nexus.core.studio_overview import StudioOverview
 
@@ -43,6 +51,7 @@ class StudioFeatures:
             return {
                 "version": 1,
                 "effective": dict(studio.workflow_limits),
+                "run_limits": dict(studio.run_limits),
                 "defaults": DEFAULT_LIMITS,
                 "ceilings": HARD_LIMITS,
                 "configuration": "Administrator server configuration; queued runs pin their limits",
@@ -152,6 +161,14 @@ class StudioFeatures:
         raise FileNotFoundError("Studio feature route not found")
 
     def post(self, parts, data, actor):
+        if len(parts) == 2 and parts[0] == "connector-health":
+            from nexus.core.studio_monitor import probe
+
+            return 200, probe(self.studio, parts[1], data, actor)
+        if len(parts) == 3 and parts[0] == "workflows" and parts[2] == "simulate":
+            from nexus.core.studio_preflight import rehearse
+
+            return 200, rehearse(self.studio, parts[1], actor, data)
         if len(parts) == 3 and parts[0] == "runs" and parts[2] == "retry":
             return 202, self.studio.retry.queue(parts[1], data, actor)
         if len(parts) == 3 and parts[0] == "runs" and parts[2] == "rerun-step":

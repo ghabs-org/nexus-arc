@@ -157,6 +157,7 @@ test("sendMessage sets studio_assistant: true and worker_tools: none when Studio
 
   const runsSubmitted = [];
   const context = vm.createContext({
+    renderRunMessage() {},
     $: (id) => elements.get(id) || { value: "", disabled: false },
     state: { busy: false, sessionId: null, agents: [] },
     location: { pathname: "/" },

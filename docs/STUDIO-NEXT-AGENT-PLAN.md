@@ -1,6 +1,8 @@
 # Nexus Studio implementation plan
 
-Updated: **10 November 2026**. Delivery status: **open**.
+The [21 December operations review](STUDIO-MISSION.md) covers local changes to workflow recovery, notification delivery, diagnostics and operator limits. Hosted acceptance and packaging remain unverified.
+
+Previous release review: **10 November 2026**. Delivery status: **open**.
 
 Current source includes bundled [release history](STUDIO-RELEASE-NOTES.md),
 read-only subscription status checks, automatic model routing and its configurable

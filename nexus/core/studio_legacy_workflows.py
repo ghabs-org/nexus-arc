@@ -286,6 +286,7 @@ class StudioLegacyWorkflows:
                 "provider",
                 "model",
                 "effort",
+                "workflow_id",
                 "reference_context",
                 "artifact_refs",
                 "agent_snapshots",

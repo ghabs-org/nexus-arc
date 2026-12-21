@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 
@@ -82,10 +83,14 @@ class StudioObservability:
         stream=None,
         parent_id=None,
     ):
+        from nexus.core.studio_run_limits import reserve, settle
         from nexus.core.studio_workbench import now
 
         # Before the call: a reached monthly limit refuses it; running calls finish.
         self.studio.spend_limits.check(payload.get("requester_nexus_id"))
+        policy = getattr(self.studio, "run_limits", {})
+        metered = policy.keys() & {"seconds", "calls", "tokens", "usd"}
+        timeout = reserve(self.studio, run_id, policy) if metered else None
         effective_parent = (
             parent_id
             or payload.get("parent_id")
@@ -99,6 +104,7 @@ class StudioObservability:
             "provider": provider_name,
             "model": context.model_override,
             "agent": context.agent_name,
+            "workflow_id": payload.get("workflow_id"),
             "prompt_chars": len(context.prompt),
             "created_at": now(),
         }
@@ -126,9 +132,8 @@ class StudioObservability:
             return self.studio.conversations.delta(run_id, text, record["id"])
 
         try:
-            result = (
-                await stream(context, delta) if streaming else await provider.execute_agent(context)
-            )
+            call = stream(context, delta) if streaming else provider.execute_agent(context)
+            result = await asyncio.wait_for(call, timeout) if timeout else await call
             record.update(
                 status="completed" if result.success else "failed", output_chars=len(result.output)
             )
@@ -145,6 +150,8 @@ class StudioObservability:
             record["status"] = "interrupted-or-failed"
             raise
         finally:
+            if metered:
+                settle(self.studio, record, policy)
             if streaming:
                 self.studio.conversations.finish(run_id, record["id"], result)
             record.update(duration_seconds=round(time.monotonic() - started, 3), updated_at=now())

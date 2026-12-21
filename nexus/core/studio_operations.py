@@ -982,11 +982,16 @@ class StudioOperations:
 
         self.worker = threading.Thread(target=loop, daemon=True, name="nexus-schedules")
         self.worker.start()
+        from nexus.core.studio_monitor import start
+
+        self.health_worker = start(self.studio, self.stop_event)
         self.studio.notifications.start()
 
     def close(self):
         self.stop_event.set()
         self.studio.notifications.close()
+        if getattr(self, "health_worker", None):
+            self.health_worker.join(timeout=2)
         if self.worker:
             self.worker.join(timeout=2)
         from nexus.tools import tool_registry

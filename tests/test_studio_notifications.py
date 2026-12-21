@@ -237,3 +237,89 @@ def test_preview_is_not_replayed_when_enabled(setup):
     studio.notifications.tick(now + timedelta(seconds=4))
     assert not sent
     assert [r["status"] for r in studio.records("notification-deliveries")] == ["preview"]
+
+
+def test_incremental_reconciliation_and_binding_safety(setup, monkeypatch):
+    studio, config, sent, record = setup
+    write(config, "ops", kind="workflow", workflow_id="dev", trigger="terminal", mode="live")
+    now = datetime.now(UTC)
+    worker = studio.notifications
+    assert worker.overview()["rules"][0]["state"] == "initializing"
+    with pytest.raises(ValueError, match="scheduler"):
+        worker.validate(
+            "dev", {"graph": {"nodes": [{"kind": "notify", "notification_rule": "ops"}]}}
+        )
+    worker.tick(now)
+    assert worker.overview()["rules"][0]["ready"]
+    studio._write(
+        studio._path("runs", "lost"),
+        {
+            "id": "lost",
+            "kind": "workflow",
+            "workflow_id": "dev",
+            "status": "failed",
+            "created_at": (now + timedelta(seconds=1)).isoformat(),
+        },
+    )
+
+    async def lost(*a, **kw):
+        raise TimeoutError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(studio.connections, "execute", lost)
+        patch.setattr(studio, "records", lambda *a, **kw: pytest.fail("history rescan"))
+        worker.tick(now + timedelta(seconds=2))
+    row = worker.overview(True)["deliveries"][0]
+    assert row["status"] == "uncertain"
+    request = {**row, "action": "retry"}
+    with pytest.raises(ValueError):
+        worker.reconcile(request)
+    request["confirmed_missing"] = True
+    record["revision"] = 2
+    with pytest.raises(PermissionError):
+        worker.reconcile(request)
+    record["revision"] = 1
+    assert worker.reconcile(request)["status"] == "sent"
+    with pytest.raises(ValueError):
+        worker.reconcile(request)
+    assert len(sent) == 1
+
+
+def test_unavailable_rule_blocks_launch_but_allows_planning(setup):
+    studio, config, sent, _ = setup
+    studio.save_definition(
+        "workflows",
+        {
+            "name": "dev",
+            "id": "dev",
+            "graph": {
+                "version": 2,
+                "nodes": [{"id": "alert", "kind": "notify", "notification_rule": "ops"}],
+            },
+        },
+    )
+    report = studio.features.get(["workflows", "dev", "simulate"], {}, None)
+    assert "Blocked" in report["plan"][0]["reason"]
+    with pytest.raises(ValueError, match="Notify unavailable"):
+        studio.start_run({"kind": "workflow", "workflow_id": "dev", "task": "check"})
+    assert not sent and not studio.records("runs")
+
+
+def test_expired_delivery_claim_needs_explicit_review(setup):
+    studio, config, sent, _ = setup
+    from nexus.core.studio_notifications import _load
+
+    write(config, "ops", kind="workflow", workflow_id="sample", trigger="terminal", mode="live")
+    worker = studio.notifications
+    rule = _load(config)["ops"]
+    path, record = worker._claim(
+        "ops", rule, "example", "Workflow sample: failed.", datetime.now(UTC)
+    )
+    record["updated_at"] = (datetime.now(UTC) - timedelta(minutes=10)).isoformat()
+    studio._write(path, record)
+    worker.tick()
+    assert not sent
+    row = worker.overview(True)["deliveries"][0]
+    assert row["status"] == "uncertain"
+    assert worker.reconcile({**row, "action": "acknowledge"})["status"] == "acknowledged"
+    assert not sent

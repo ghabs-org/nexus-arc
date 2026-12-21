@@ -6,7 +6,7 @@ import copy
 import hashlib
 import json
 
-REPEATABLE = {"chat", "build", "design", "tool"}
+REPEATABLE = {"chat", "build", "design", "tool", "workflow"}
 
 
 class StudioRunRetry:
@@ -64,6 +64,20 @@ class StudioRunRetry:
                 blocked = (
                     "No resumable checkpoint or saved retry request is available for this run."
                 )
+            elif (
+                state is None
+                and run["kind"] == "workflow"
+                and (
+                    run.get("status") != "interrupted"
+                    or run.get("graph_nodes")
+                    or any(
+                        row.get("run_id") == run_id
+                        and row.get("kind") in {"node", "tool", "invocation"}
+                        for row in studio.records("execution-events", limit=None)
+                    )
+                )
+            ):
+                blocked = "Workflow execution started without a reusable checkpoint. Review external actions first."
             elif (
                 run["kind"] == "chat"
                 and request
@@ -142,6 +156,7 @@ class StudioRunRetry:
                             "chat": "Answer message",
                             "design": "Generate draft",
                             "tool": "Run tool",
+                            "workflow": "Restart before first checkpoint",
                         }[run["kind"]],
                         "kind": run["kind"],
                     }
@@ -259,6 +274,8 @@ class StudioRunRetry:
             if run_id in studio.active_tasks or request and request.get("status") == "running":
                 raise ValueError("The previous worker is finishing. Retry after it stops.")
             path, state = self.workflow_state(run_id)
+            if state and state.get("graph"):
+                studio.notifications.validate(run.get("workflow_id"), state)
             original_state = copy.deepcopy(state)
             original_run = copy.deepcopy(run)
             from nexus.core.studio import _now
@@ -312,6 +329,14 @@ class StudioRunRetry:
                     saved = copy.deepcopy(request["payload"])
                     session_id = (request.get("session_id") or "") if run["kind"] == "chat" else ""
                     build_id = saved.get("build_id")
+                    if run["kind"] == "workflow":
+                        key = saved["workflow_id"]
+                        studio.resource_lifecycle.assert_launch("workflows:" + key)
+                        if studio.definition("workflows", key) != saved["workflow_snapshot"]:
+                            raise ValueError(
+                                "Workflow changed since interruption. Review the current version"
+                            )
+                        studio.notifications.validate(key, saved["workflow_snapshot"])
                     if saved.get("agent_id"):
                         studio.resource_lifecycle.assert_launch("agents:" + saved["agent_id"])
                     if run["kind"] == "build":

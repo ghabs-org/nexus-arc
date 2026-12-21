@@ -102,3 +102,17 @@ __all__ = [
     "parse_traceparent",
     "trace_span",
 ]
+
+
+@contextmanager
+def recorded_span(trace_id: str, span_id: str) -> Iterator[SpanContext]:
+    """Bind the same span identity used by Studio's persisted OTLP export."""
+    parent = current_span()
+    span = SpanContext(
+        trace_id, span_id, parent.span_id if parent and parent.trace_id == trace_id else None
+    )
+    token = _current.set(span)
+    try:
+        yield span
+    finally:
+        _current.reset(token)

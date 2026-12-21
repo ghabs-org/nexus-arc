@@ -36,6 +36,7 @@ _ASSETS = {
     "/theme.js": ("theme.js", "text/javascript; charset=utf-8"),
     "/drafts.js": ("drafts.js", "text/javascript; charset=utf-8"),
     "/conversation-content.js": ("conversation-content.js", "text/javascript; charset=utf-8"),
+    "/mission.js": ("mission.js", "text/javascript; charset=utf-8"),
     "/features.js": ("features.js", "text/javascript; charset=utf-8"),
     "/workspace-access.js": ("workspace-access.js", "text/javascript; charset=utf-8"),
     "/experience.js": ("experience.js", "text/javascript; charset=utf-8"),
@@ -747,6 +748,19 @@ def make_studio_handler(
                     if kind == "agents":
                         body["builtin_agents"] = service.a2a.builtin_agents()
                     return self.send_payload(200, body)
+                if route in {"/api/notification-rules", "/api/notification-center"}:
+                    return self.send_payload(
+                        200,
+                        service.notifications.overview(
+                            route.endswith("center")
+                            and (
+                                not service.team
+                                or self.actor.get("role") == "owner"
+                                and not self.actor.get("token_id")
+                            ),
+                            self.actor,
+                        ),
+                    )
                 if route in {"/api/sessions", "/api/runs", "/api/builds"}:
                     return self.send_payload(
                         200,
@@ -1394,6 +1408,10 @@ def make_studio_handler(
                             parts[2], payload.get("decision"),
                             checkpoint=payload.get("evaluation_checkpoint"),
                         ),
+                    )
+                if route == "/api/notification-center":
+                    return self.send_payload(
+                        200, service.notifications.reconcile(payload, self.actor)
                     )
                 if route == "/api/runs":
                     return self.send_payload(

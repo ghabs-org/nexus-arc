@@ -1,6 +1,12 @@
 # Studio Notify and GCP alerts
 
-Standalone, operator-managed Studio only. No rules run by default. This is separate
+No rules run by default. Standalone Studio uses operator-managed rules. Hosted
+Studio additionally requires `NEXUS_STUDIO_NOTIFICATION_OWNER` set to the Nexus ID
+of a project owner on the server and workers. Configure the connector with
+`credential_scope` set to `service` and supply the service credential on the worker.
+Owners can inspect and reconcile deliveries from Mission Control in an interactive
+session. Other accounts see rule readiness only. A removed owner, disabled
+connector or changed revision blocks delivery. This is separate
 from channel replies and ordinary Integration actions, which still require approval
 for external writes.
 
@@ -14,7 +20,7 @@ for external writes.
    `nexus-arc[gcp-observability]` and configure the Studio server's read-only ADC
    and `NEXUS_GCP_TARGETS_FILE` as in [GCP observability](GCP-OBSERVABILITY.md).
 3. Set `NEXUS_STUDIO_NOTIFICATION_RULES_FILE` to the absolute path and start Studio.
-   Leave both rules in `preview`. Run your workflow and check Studio's server logs
+   Leave both rules in `preview`. Wait for the binding in **Activity → Mission Control**. Run your workflow and check the notification center
    and `notification-deliveries` state records. Preview does not contact chat platforms.
 4. To opt in to posting after reviewing the destination and generated messages,
    change one rule to `live`, start a **new** dev run, and verify one message lands
@@ -23,7 +29,7 @@ for external writes.
 
 ## Workflow results
 
-For Graph v2, **+ Notify** takes only a literal rule ID (e.g. `workflow-result`).
+For Graph v2, **+ Notify** lists active operator rules for this workflow. Select a rule such as `workflow-result`. A missing or inactive binding blocks launch.
 It records the request at that point and posts only once the run ends. With
 `trigger: "step"`, successful runs post only if they reached that Notify step;
 failed, cancelled and interrupted runs still post if they never got there. With

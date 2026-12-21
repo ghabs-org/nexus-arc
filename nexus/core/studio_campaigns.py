@@ -59,7 +59,11 @@ class StudioCampaigns:
         return member_target(linkedin_connector_service.get_auth_status(nexus_id=identity))
 
     def linkedin_options(self, actor=None):
-        personal = self.personal_target(self.workbench.owner(actor))
+        try:
+            personal = self.personal_target(self.workbench.owner(actor))
+        except ValueError:
+            # Missing optional account configuration must not hide existing drafts.
+            personal = None
         try:
             pages = list(routes().values())
         except ValueError:

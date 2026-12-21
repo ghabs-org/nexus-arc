@@ -1,6 +1,7 @@
 {
   "format": "nexus-studio-implementation-roadmap/v1",
-  "updated": "2026-11-10",
+  "updated": "2026-12-21",
+  "operations_review": "See STUDIO-MISSION.md for local scope, constraints and remaining live checks. Release gates remain open.",
   "scope": "Current action queue; historical checkpoints retain their own scope",
   "status": {
     "supported_catalog_entries": 27,

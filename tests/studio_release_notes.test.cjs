@@ -18,7 +18,7 @@ test('release page preserves explicit evidence limits and renders content as tex
   const data={notice:'Source history, not installed-version proof',entries:[{version:'1.0.5',title:'<img src=x onerror=alert(1)>',date:null,status:'local-install',changes:['Status badges'],limitations:['No DMG'],evidence:['docs/check.json']}]};
   ctx.renderReleaseNotes(data);
   const section=nodes['release-notes-content'].children[0];
-  assert.equal(section.children[0].textContent,'1.0.5 — <img src=x onerror=alert(1)>');
+  assert.equal(section.children[0].textContent,'1.0.5 · <img src=x onerror=alert(1)>');
   assert.equal(section.children[1].textContent,'Date not established · local-install');
   assert.equal(section.scrolled,true);
   assert.match(nodes['release-notes-notice'].textContent,/not installed-version proof/);

@@ -268,7 +268,12 @@ class StudioService:
 
         self.messaging = StudioMessaging(self)
         from nexus.core.studio_notifications import StudioNotifications
+        from nexus.core.studio_run_limits import limits
 
+        from nexus.core.studio_readiness_tuning import ReadinessTuning
+
+        self.readiness_tuning = ReadinessTuning()
+        self.run_limits = limits()
         self.notifications = StudioNotifications(self)
         from nexus.core.studio_openclaw import StudioOpenClaw
 
@@ -396,7 +401,10 @@ class StudioService:
         from nexus.core.studio_state import SQLRecordPath
 
         if isinstance(path, SQLRecordPath):
-            return self.sql_state.put(path.collection, path.identity, value)
+            self.sql_state.put(path.collection, path.identity, value)
+            if path.collection == "runs" and hasattr(self, "notifications"):
+                self.notifications.changed(value)
+            return
         if not (
             path.resolve().is_relative_to(self.root) or path.resolve().is_relative_to(self.state)
         ):
@@ -406,6 +414,8 @@ class StudioService:
         try:
             temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
             temporary.replace(path)
+            if path.parent == self.state / "runs" and hasattr(self, "notifications"):
+                self.notifications.changed(value)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -968,6 +978,32 @@ class StudioService:
     def start_run(self, payload: dict, *, callback_origin=None, step_rerun=None) -> dict:
         """Queue an explicitly selected agent/chat/workflow/tool; no implicit provider fallback."""
         payload = dict(payload)
+        # Bind retryable submissions to the authenticated actor, token and exact request.
+        submission = payload.pop("idempotency_key", None)
+        receipt_path = None
+        if submission is not None:
+            if not isinstance(submission, str) or not re.fullmatch(
+                r"[a-zA-Z0-9_-]{16,80}", submission
+            ):
+                raise ValueError("Use a unique 16 to 80 character submission key")
+            scope = [payload.get("requester_nexus_id"), payload.get("_api_token"), submission]
+            receipt_path = self._path(
+                "launch-receipts", hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+            )
+            fingerprint = hashlib.sha256(
+                json.dumps([payload, step_rerun], sort_keys=True).encode()
+            ).hexdigest()
+
+        def existing():
+            if receipt_path is None or not receipt_path.exists():
+                return None
+            receipt = self._read(receipt_path)
+            if receipt["fingerprint"] != fingerprint:
+                raise ValueError("Submission key already used with different inputs")
+            if not self._path("runs", receipt["run_id"]).exists():
+                raise ValueError("Launch receipt has no run. Review Activity before resubmitting")
+            return self.run(receipt["run_id"])
+
         if "session_title" in payload:
             from nexus.core.studio_catalog import _text
 
@@ -1030,6 +1066,11 @@ class StudioService:
                 raise PermissionError("Nexus project access is required")
             self.team.authorize({"nexus_id": identity, "role": role}, "/api/runs", payload)
             payload["_role"] = role
+        if receipt_path is not None:
+            with self.lock:
+                previous = existing()
+                if previous:
+                    return previous
         if payload.get("kind") in {
             "delegation",
             "campaign",
@@ -1038,6 +1079,10 @@ class StudioService:
             "external",
         }:
             self.workbench.jobs.prepare(payload)
+            if payload["kind"] == "delegation" and len(payload["agent_ids"]) > self.run_limits.get(
+                "delegates", 4
+            ):
+                raise ValueError("Run delegation budget exceeded")
         payload = self.catalog.expand(payload)
         if payload.get("kind") == "external":
             payload = self.external.prepare_payload(payload)
@@ -1076,6 +1121,7 @@ class StudioService:
             launch_revisions[launch_key] = self.resource_lifecycle.assert_launch(launch_key)
             payload["_workflow_limits"] = dict(self.workflow_limits)
             payload["workflow_snapshot"] = self.definition("workflows", payload.get("workflow_id"))
+            self.notifications.validate(payload["workflow_id"], payload["workflow_snapshot"])
             payload["workflow_snapshots"] = {
                 item["id"]: item["document"]
                 for item in self.definitions("workflows")
@@ -1161,11 +1207,10 @@ class StudioService:
             record["workflow_id"] = payload["workflow_id"]
         if payload.get("studio_assistant"):
             record["studio_assistant"] = True
+        from nexus.core.studio_telemetry import _trace_id
         from nexus.core.trace_context import current_trace_id
 
-        trace_id = current_trace_id()
-        if trace_id:
-            record.setdefault("trace_id", trace_id)
+        record["trace_id"] = current_trace_id() or _trace_id(run_id)
         if kind == "speech":
             record.update(
                 speech_profile=payload["speech_profile"],
@@ -1180,6 +1225,9 @@ class StudioService:
                 for item in payload["artifact_refs"]
             ]
         with self.lock:
+            previous = existing()
+            if previous:
+                return previous
             for launch_key, launch_revision in launch_revisions.items():
                 if self.resource_lifecycle.assert_launch(launch_key) != launch_revision:
                     raise ValueError("Resource changed while queuing; review its current revision")
@@ -1209,6 +1257,8 @@ class StudioService:
                 claim = self.workbench.reserve_launch(payload)
                 if kind == "speech":
                     self.speech.bind_input(run_id, payload)
+                if receipt_path is not None:
+                    self._write(receipt_path, {"run_id": run_id, "fingerprint": fingerprint})
                 self._write(self._path("runs", run_id), record)
                 self.retry.remember(run_id, payload, session_id if kind == "chat" else "")
                 self.executor.submit(self._execute, run_id, dict(payload), session_id)
@@ -1275,7 +1325,22 @@ class StudioService:
             try:
                 if self.closing:
                     raise asyncio.CancelledError
-                await self._execute_async(run_id, payload, session_id)
+                from nexus.core.studio_run_limits import deadline
+                from nexus.core.studio_telemetry import _span_id, _trace_id
+                from nexus.core.trace_context import recorded_span
+
+                trace = self.run(run_id).get("trace_id") or _trace_id(run_id)
+                timeout = asyncio.timeout(deadline(self, run_id))
+                with recorded_span(trace, _span_id("run-" + run_id)):
+                    try:
+                        async with timeout:
+                            await self._execute_async(run_id, payload, session_id)
+                    except TimeoutError as exc:
+                        if timeout.expired():
+                            raise ValueError(
+                                "Run time budget exhausted. Review any external actions"
+                            ) from exc
+                        raise
             except StudioPausedError:
                 additions = (
                     {"cleanup_status": "waiting"}
@@ -1382,10 +1447,9 @@ class StudioService:
         effort = str(raw_effort).strip().lower() if raw_effort else None
         if effort and effort not in EFFORT_LEVELS:
             raise ValueError(f"Effort must be one of {', '.join(EFFORT_LEVELS)}")
+        from nexus.core.provider_dispatch import dispatch_with_fallback
         from nexus.core.studio_routing import AUTO
         from nexus.core.studio_workflow_retry import ProviderLimitError
-
-        from nexus.core.provider_dispatch import dispatch_with_fallback
 
         decision, plan = None, [(requested, model)]
         if requested == AUTO:
@@ -1394,8 +1458,17 @@ class StudioService:
             )
         if not evaluation_slot:  # evaluations and experiments compare exact providers
             plan = self._with_fallbacks(plan, payload)
+        if "fallbacks" in self.run_limits:
+            plan = plan[: 1 + self.run_limits["fallbacks"]]
         dispatch_state: dict = {"attempts": [], "used": None, "result": None, "executed": False}
         started = time.monotonic()
+
+        probes = []
+        ceiling = self.run_limits.get("probe_seconds", 10)
+
+        async def check_readiness(name, provider):
+            key = (payload.get("requester_nexus_id"), name)
+            return await self.readiness_tuning.check(key, provider, ceiling, probes)
 
         async def _resolve(provider_name: str, _candidate_model: str | None):
             return (
@@ -1434,6 +1507,8 @@ class StudioService:
                 fallback_enabled=True,
                 fallback_on_limit=True,
                 fallback_on_error=False,
+                availability_timeout=ceiling if len(plan) > 1 else None,
+                readiness_check=None if evaluation_slot else check_readiness,
                 on_limit=lambda name: self._observe_limit(payload, name),
                 on_error=_handle_error,
                 state=dispatch_state,
@@ -1460,6 +1535,12 @@ class StudioService:
             dispatch_state["executed"] = False  # a stop is not a model failure
             raise
         finally:
+            if probes and not evaluation_slot:
+                with self.lock:
+                    prior = self.run(run_id).get("readiness_checks", [])
+                    self._update_run(run_id, readiness_checks=(prior + probes)[-32:])
+            if dispatch_state["attempts"] and not evaluation_slot:
+                self._update_run(run_id, attempts=dispatch_state["attempts"])
             if decision and dispatch_state["executed"] and not evaluation_slot:
                 await self._report_router_outcome(
                     payload,

@@ -1137,3 +1137,16 @@ button.quiet:hover{background:var(--raised);color:var(--ink)}
   .token-reveal-box{flex-direction:column;align-items:stretch;gap:10px}
   .token-copy-btn,.token-reveal-actions button{min-height:44px;width:100%}
 }
+
+/* Activity operations and keyboard navigation */
+#mission-results { display:grid; gap:.4rem; margin-block:1rem; max-height:55vh; overflow:auto }
+#mission-results button { text-align:left; overflow-wrap:anywhere; white-space:normal }
+#mission-query { width:100% }
+#mission-body { overflow-wrap:anywhere }
+#mission-body .card-actions { align-items:center; flex-wrap:wrap; gap:.8rem }
+#mission-body .card-actions a { text-transform:capitalize }
+#mission-body .library-row { flex-wrap:wrap; gap:.65rem }
+#mission-body .library-row > div { flex:1 1 16rem; min-width:0 }
+#mission-body details, #run-rerun-controls details { margin-block:.65rem }
+#mission-body summary, #run-rerun-controls summary { cursor:pointer; padding-block:.45rem }
+#run-retry-controls ~ h3 small, #run-execution h3 small { overflow-wrap:anywhere }

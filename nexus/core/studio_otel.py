@@ -54,6 +54,7 @@ def record_model(
                 if key in counts
             },
         }
+    row["workflow_id"] = studio.run(run_id).get("workflow_id")
     studio._write(studio._path("invocation-traces", identity), row)
     studio.execution.record(
         run_id,

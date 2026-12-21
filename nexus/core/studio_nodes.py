@@ -160,6 +160,14 @@ class StudioNodeTypes:
             with self.studio.lock:
                 if effect_path.exists():
                     effect = self.studio._read(effect_path)
+                    if (effect["connector_id"], effect["action"], effect["arguments"]) != (
+                        node["connector_id"],
+                        node["action"],
+                        rendered_arguments,
+                    ):
+                        raise ValueError(
+                            "Saved action inputs changed. Review before starting a new run"
+                        )
                     if effect["status"] == "completed":
                         return effect["output"]
                     if effect["status"] != "reviewed-retry":
@@ -209,6 +217,8 @@ class StudioNodeTypes:
             run = self.studio.run(effect["run_id"])
             if run["status"] in {"running", "queued"}:
                 raise ValueError("Wait for this run to stop before resolving its action")
+            if effect.get("status") not in {"attempting", "uncertain"}:
+                raise ValueError("This external action has already been reviewed")
             if payload.get("confirm") is not True or payload.get("outcome") not in {
                 "completed",
                 "retry",

@@ -523,6 +523,7 @@ class StudioConnections:
                         remote_request_url,
                         validate_destination,
                     )
+                    from nexus.core.trace_context import inject_headers
                     from nexus.tools.mcp_remote import remote_mcp
 
                     validate_destination(data["url"], data.get("allow_private", False))
@@ -530,8 +531,17 @@ class StudioConnections:
                         return await remote_mcp(
                             remote_request_url(self.studio, data, actor),
                             data["transport"],
-                            headers=await asyncio.to_thread(
-                                remote_headers, self.studio, data, actor, connector_id=identity
+                            headers=inject_headers(
+                                dict(
+                                    await asyncio.to_thread(
+                                        remote_headers,
+                                        self.studio,
+                                        data,
+                                        actor,
+                                        connector_id=identity,
+                                    )
+                                    or {}
+                                )
                             ),
                             tool=None if action == "discover" else payload.get("tool"),
                             arguments=arguments,

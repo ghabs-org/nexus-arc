@@ -249,6 +249,9 @@ class StudioJobs:
                 task = context.task
                 if context.prior_outputs:
                     task += "\nPrior specialist outputs:\n" + context.prior_summary()
+                from nexus.core.studio_run_limits import delegate
+
+                delegate(studio, run_id)
                 studio.execution.record(run_id, "delegation", agent_id=self.name, status="running")
                 status = "failed"
                 try:

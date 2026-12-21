@@ -374,7 +374,7 @@ function renderExecutionReplay(root,data,run){
   if(selectedEvent){const selectedIndex=data.timeline.findIndex(event=>event.id===selectedEvent);if(selectedIndex>=0)replay.cursor=selectedIndex+1;}
   data.replay={...data.replay,previous_cursor:data.timeline[0]?.sequence>1?data.timeline[0].id:null};
   if(replay.live)replay.cursor=data.timeline.length;replay.cursor=Math.min(replay.cursor,data.timeline.length);
-  const heading=document.createElement("h3");heading.textContent="Execution history";
+  const heading=document.createElement("h3");heading.textContent="Execution history";if(data.trace_id){const trace=document.createElement("small");trace.textContent=" · Trace "+data.trace_id;heading.append(trace);}
   const controls=document.createElement("div");controls.className="card-actions";controls.style.flexWrap="wrap";
   const makeButton=(text,label)=>{const button=document.createElement("button");button.type="button";button.className="secondary";button.textContent=text;button.setAttribute("aria-label",label);controls.append(button);return button;};
   const previous=makeButton("Previous","Previous execution event"),play=makeButton("Play","Play recorded execution events"),next=makeButton("Next","Next execution event"),live=makeButton("Live","Show latest execution events");
@@ -448,15 +448,19 @@ async function renderStepRerunActions(root,run){
 <fieldset><legend>After this step</legend><label class="check-label"><input type="radio" name="mode" value="continue" checked><span>${graph?'Run the steps that depend on it again':'Run the later steps again'}</span></label><label class="check-label"><input type="radio" name="mode" value="only"><span>${graph?'Keep the saved outputs of the steps that depend on it':"Keep the later steps' saved outputs"}</span></label></fieldset>
 ${plan.requires_effect_review?'<label class="check-label"><input type="checkbox" name="confirm_effects"><span>This run recorded external actions. Repeating these steps is safe.</span></label>':''}
 <p class="form-error" role="alert"></p><button type="submit">Re-run step</button>`;
+    let priorSignature,submission;
     form.onsubmit=async event=>{
       event.preventDefault();const data=new FormData(form),button=form.querySelector('button[type=submit]');
       button.disabled=true;form.querySelector('.form-error').textContent='';
       try{
-        const queued=await featureApi(`runs/${encodeURIComponent(run.id)}/rerun-step`,{step_id:data.get('step_id'),note:data.get('note')||'',mode:data.get('mode'),...(plan.requires_effect_review?{confirm_effects:data.get('confirm_effects')==='on'}:{})});
+        const signature=JSON.stringify([...data.entries()]);
+        if(priorSignature!==signature&&globalThis.crypto?.randomUUID){priorSignature=signature;submission=crypto.randomUUID();}
+        const queued=await featureApi(`runs/${encodeURIComponent(run.id)}/rerun-step`,{step_id:data.get('step_id'),idempotency_key:submission,note:data.get('note')||'',mode:data.get('mode'),...(plan.requires_effect_review?{confirm_effects:data.get('confirm_effects')==='on'}:{})});
         showRun(queued);await refreshRuns();
         pollRun(queued.id,updateRunDetail).catch(failure=>updateRunDetail(failure.run||{id:queued.id,status:'failed',error:failure.message})).finally(()=>refreshRuns().catch(()=>{}));
       }catch(failure){form.querySelector('.form-error').textContent=failure.message;button.disabled=false;}
     };
+    if(typeof attachDebugger==="function")attachDebugger(section,form,plan,run);
     section.append(form);
   }catch(failure){if(section.isConnected){const error=document.createElement('p');error.className='form-error';error.textContent=failure.message;section.append(error);}}
 }
@@ -488,6 +492,12 @@ updateRunDetail=function(run){
   if(executionRequests.has(run.id)||(["running","queued"].includes(run.status)&&Date.now()-(executionTimes.get(run.id)||0)<1000))return;executionTimes.set(run.id,Date.now());
   const request=featureApi(`runs/${encodeURIComponent(run.id)}/execution`).then(data=>{if(state.detailRunId!==run.id||root!==$("run-execution"))return;const signature=JSON.stringify([data.timeline,data.states,run.status,run.cancel_requested,run.awaiting_input,run.evaluation_checkpoint]);if(root.dataset.signature===signature)return;root.dataset.signature=signature;
     const focused=document.activeElement?.getAttribute("aria-label");renderExecutionReplay(root,data,run);if(focused)Array.from(root.querySelectorAll("[aria-label]")).find(element=>element.getAttribute("aria-label")===focused)?.focus();
+    if(data.findings?.length){
+      const notes=document.createElement("section");
+      notes.className="arc-capability";
+      notes.innerHTML="<h3>Run diagnostics</h3>"+data.findings.map(item=>`<p><strong>${escapeHtml(item.title)}</strong> · ${escapeHtml(item.evidence)}</p><p>${escapeHtml(item.remedy)}</p>`).join("");
+      root.prepend(notes);
+    }
     renderRunRetryActions(root,run);
     renderStepRerunActions(root,run);
     if(["running","queued","waiting"].includes(run.status)||(run.status==="interrupted"&&run.cancellation_cleanup)){const stop=document.createElement("button");stop.className="secondary";stop.dataset.executionAction="true";const pendingCleanup=run.cancellation_cleanup&&run.status==="waiting",interruptedCleanup=run.cancellation_cleanup&&run.status==="interrupted";stop.textContent=pendingCleanup?"Skip this cleanup step":interruptedCleanup?"Continue cleanup":run.cancel_requested?"Stop requested":"Stop task";stop.disabled=!!run.cancel_requested&&!pendingCleanup&&!interruptedCleanup;stop.onclick=async()=>{try{await featureApi(`runs/${run.id}/cancel`,{});stop.textContent="Stop requested";stop.disabled=true;pollRun(run.id,updateRunDetail).catch(error=>notify(error.message));}catch(error){notify(error.message);}};root.append(stop);}

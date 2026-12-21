@@ -9,7 +9,12 @@
       "status": "unreleased",
       "title": "Changes awaiting a new release",
       "changes": [
-        "Standalone Studio adds a Notify workflow step and operator-managed completion and GCP alert rules for Telegram, Discord and Slack. Rules can record previews before live delivery is enabled.",
+        "Studio learns provider readiness timings per account and adjusts the wait before a configured fallback. Run diagnostics show the learned limit and flag slowdowns.",
+        "Graph v2 supports sample execution with simulated step outputs. Run diagnostics show failed and repeated steps, provider fallbacks and slow operations. Repeated launch requests can reuse a saved receipt.",
+        "Owners can schedule read-only connector checks and configure hosted notifications with service credentials. SQL workers share pending delivery records. Stale claims require explicit review.",
+        "Activity adds Mission Control for recent runs, connector setup, usage, operator limits and notification review. Press Ctrl or Command + K to find commands.",
+        "Workflows add a static dry run, revision comparisons and step previews. Notify checks the configured binding before execution. Operators can review uncertain deliveries and explicitly confirm a retry.",
+        "Studio adds a Notify workflow step and operator-managed completion and GCP alert rules for Telegram, Discord and Slack. Rules can record previews before live delivery is enabled.",
         "LinkedIn now offers Publish as myself alongside profile-only and managed-page access. Campaign review shows the connected member and checks that the author still matches before publishing.",
         "OAuth app settings now let you copy and compare redirect URLs without editing credentials. Administrators can check the saved client ID.",
         "Designated administrators can register shared LinkedIn, X and Meta OAuth apps in Connectors and see the callback URL for each provider.",

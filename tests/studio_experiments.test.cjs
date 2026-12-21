@@ -47,9 +47,9 @@ test('waiting experiment controls identify the case and bind decisions to its pa
 });
 test('approval actions submit the checkpoint rendered with that button',async()=>{
  let listener,submitted;
- const context=vm.createContext({$:()=>({addEventListener(){}}),document:{addEventListener:(name,callback)=>{if(name==='click')listener=callback;}},api:async(path,data)=>{submitted={path,data};return {status:'waiting'};},showRun:()=>{},notify:message=>{throw Error(message);}});
+ const context=vm.createContext({$:()=>({addEventListener(){}}),document:{addEventListener:(name,callback)=>{if(name==='click')listener=callback;}},api:async(path,data)=>{submitted={path,data};return {status:'waiting'};},showRun:()=>{},refreshRuns:async()=>{},notify:message=>{throw Error(message);}});
  vm.runInContext(fs.readFileSync('nexus/studio_static/graph.js','utf8'),context);
- await listener({target:{closest:selector=>selector==="button"?({dataset:{approveRun:'run',evaluationCheckpoint:'reviewed-pause'}}):null}});
+ await listener({target:{closest:selector=>selector==="button"?({closest:()=>null,dataset:{approveRun:'run',evaluationCheckpoint:'reviewed-pause'}}):null}});
  assert.equal(submitted.path,'/api/runs/run/resume');assert.equal(submitted.data.decision,'approve');assert.equal(submitted.data.evaluation_checkpoint,'reviewed-pause');
 });
 test('typed input forms submit the checkpoint and preserve structured values',async()=>{

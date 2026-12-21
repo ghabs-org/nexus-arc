@@ -1,6 +1,8 @@
 # Nexus Studio delivery status
 
-Updated: **10 November 2026**. Delivery: **open**.
+The [21 December operations review](STUDIO-MISSION.md) covers local changes to workflow recovery, notification delivery, diagnostics and operator limits. Hosted acceptance and packaging remain unverified.
+
+Previous release review: **10 November 2026**. Delivery: **open**.
 
 Use the [current implementation plan](STUDIO-NEXT-AGENT-PLAN.md) for next work and
 [structured roadmap](STUDIO-ROADMAP.json) for task IDs, prerequisites and acceptance.

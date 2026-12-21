@@ -54,27 +54,47 @@ class StudioStepRerun:
             if state is not None:
                 for node in state.get("graph", {}).get("nodes", []):
                     key = self.graph_key(state, node["id"]) if kind == "graph" else node["id"]
+                    failure = state.get("failed_nodes", {}).get("root") == node["id"]
                     steps.append(
                         {
                             "id": node["id"],
                             "name": node.get("name", node["id"]),
                             "kind": node.get("kind", "agent"),
-                            "status": state.get("nodes", {}).get(key, "not run"),
+                            "status": "failed"
+                            if failure
+                            else state.get("nodes", {}).get(key, "not run"),
                             "has_output": key in state.get("outputs", {}),
                         }
                     )
+            if not blocked:
+                for step in steps:
+                    key = self.graph_key(state, step["id"]) if kind == "graph" else step["id"]
+                    step["output_preview"] = str(state.get("outputs", {}).get(key, ""))[:2000]
+                    if key in state.get("input_previews", {}):
+                        step["input_preview"] = state["input_previews"][key]
+                    step["route"] = str(state.get("decision_routes", {}).get(key, ""))[:200]
+                    step["dependencies"] = [
+                        edge["source"]
+                        for edge in state["graph"].get("edges", [])
+                        if edge["target"] == step["id"]
+                    ]
             effects = [
                 row
                 for row in studio.records("integration-effects", limit=None)
                 if row.get("run_id") == run_id
             ]
+            if any(row.get("status") not in {"completed", "reviewed-retry"} for row in effects):
+                blocked = (
+                    "Review the uncertain external action under Workspace tools before re-running."
+                )
             return {
                 "run_id": run_id,
                 "format": kind,
                 "can_rerun": not blocked and bool(steps),
                 "blocked_reason": blocked,
                 "steps": steps,
-                "requires_effect_review": bool(effects),
+                "requires_effect_review": bool(effects)
+                or any(step["kind"] == "tool" for step in steps),
             }
 
     @staticmethod
@@ -101,6 +121,7 @@ class StudioStepRerun:
             raise ValueError("Choose a step from this run.")
         run, state, kind = self.source(run_id, actor)
         if kind == "graph":
+            studio.notifications.validate(state["workflow_id"], {"graph": state["graph"]})
             again = {step_id} | (set() if mode == "only" else self.downstream(state, step_id))
             reused = [s for s in plan["steps"] if s["id"] not in again]
             if note.strip() and plan["steps"][index]["kind"] != "agent":
@@ -132,7 +153,14 @@ class StudioStepRerun:
         saved = state["payload"]
         payload = {
             key: saved[key]
-            for key in ("task", "provider", "model", "effort", "requester_nexus_id")
+            for key in (
+                "task",
+                "provider",
+                "model",
+                "effort",
+                "requester_nexus_id",
+                "workflow_input",
+            )
             if key in saved
         }
         if saved.get("artifact_refs"):
@@ -157,6 +185,8 @@ class StudioStepRerun:
                 "note": note.strip(),
                 "names": [step["name"] for step in plan["steps"]],
             }
+        if data.get("idempotency_key"):
+            payload["idempotency_key"] = data["idempotency_key"]
         queued = studio.start_run(payload, step_rerun=step_rerun)
         rerun_of = {
             "run_id": run_id,
@@ -232,7 +262,7 @@ class StudioStepRerun:
             state["limits"] = source["limits"]
         if graph.get("version") == 2:
             state["started"] = {}
-        for field in ("decision_routes", "skip_reasons"):
+        for field in ("decision_routes", "skip_reasons", "input_previews"):
             if field in source:
                 state[field] = kept(source[field])
         return state

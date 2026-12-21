@@ -7,6 +7,7 @@ handling, and attempt recording live in one place.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -37,6 +38,8 @@ async def dispatch_with_fallback(
     fallback_enabled: bool = True,
     fallback_on_limit: bool = True,
     fallback_on_error: bool = False,
+    availability_timeout: float | None = None,
+    readiness_check: Callable | None = None,
     on_limit: Callable[[str], Any] | None = None,
     on_error: Callable[[str, str | None, Exception], Any] | None = None,
     state: dict[str, Any] | None = None,
@@ -78,7 +81,28 @@ async def dispatch_with_fallback(
             attempts.append(attempt_record(provider_name, candidate_model, "unavailable"))
             continue
 
-        if not await provider.check_availability():
+        try:
+            if readiness_check and fallback_enabled and index + 1 < len(plan):
+                ready = await readiness_check(provider_name, provider)
+            else:
+                check = provider.check_availability()
+                ready = (
+                    await asyncio.wait_for(check, availability_timeout)
+                    if availability_timeout
+                    else await check
+                )
+        except (TimeoutError, ConnectionError, OSError) as exc:
+            if not availability_timeout or not fallback_enabled or index + 1 == len(plan):
+                raise
+            attempts.append(
+                attempt_record(
+                    provider_name,
+                    candidate_model,
+                    "probe timeout" if isinstance(exc, TimeoutError) else "connection failed",
+                )
+            )
+            continue
+        if not ready:
             attempts.append(attempt_record(provider_name, candidate_model, "not ready"))
             continue
 

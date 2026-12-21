@@ -1059,6 +1059,9 @@ class AgentLinkHub:
         studio.execution.record(run_id, "delegation", agent_id=peer, status="running")
         status, frame = "failed", {"type": "peer_result", "subtaskId": sub}
         try:
+            from nexus.core.studio_run_limits import delegate
+
+            delegate(studio, run_id)
             if call.get("linked"):
                 depth = task.body.get("callDepth", 0) + 1
                 if depth > LIMITS["maxCallDepth"]:

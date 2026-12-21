@@ -629,6 +629,8 @@ class StudioWorkflowV2:
         root = validator.validate(graph, agent_ids=agents, limits=limits)
 
         def visit(part, depth, chain):
+            if payload.get("workflow_id"):
+                self.studio.notifications.validate(payload["workflow_id"], {"graph": part})
             if depth >= limits["nesting_depth"]:
                 raise ValueError(f"Workflow nesting exceeds {limits['nesting_depth']} levels")
             for node in part["nodes"]:
@@ -1111,6 +1113,7 @@ class StudioWorkflowV2:
                                     "provider",
                                     "model",
                                     "effort",
+                                    "workflow_id",
                                     "reference_context",
                                     "artifact_refs",
                                     "agent_snapshots",
@@ -1235,6 +1238,10 @@ class StudioWorkflowV2:
                 node_input = resolve(
                     node.get("input", {"ref": "input"}), {**local, "_interop_input_mapping": True}
                 )
+                if scope == "root":
+                    state.setdefault("input_previews", {})[key] = json.dumps(
+                        node_input, ensure_ascii=False
+                    )[:2000]
                 local["input"] = node_input
                 validate_schema(node.get("input_schema"), node_input)
                 kind = node["kind"]
@@ -1343,7 +1350,18 @@ class StudioWorkflowV2:
                     tool=node.get("tool_id"),
                 )
 
+                trace_key = run_id + "-" + hashlib.sha256(key.encode()).hexdigest()[:24]
+
                 async def work():
+                    from nexus.core.studio_telemetry import _span_id, _trace_id
+                    from nexus.core.trace_context import current_trace_id, recorded_span
+
+                    with recorded_span(
+                        current_trace_id() or _trace_id(run_id), _span_id(trace_key)
+                    ):
+                        return await run_node()
+
+                async def run_node():
                     if kind == "notify":
                         return self.studio.notifications.mark_step(run_id, node["notification_rule"])
                     if kind == "map":
@@ -1579,6 +1597,7 @@ class StudioWorkflowV2:
                             result = await self.studio._invoke(
                                 {
                                     **payload,
+                                    "parent_id": trace_key,
                                     "agent_id": node["agent_id"],
                                     "router_step": node["id"],
                                     **(
@@ -1637,6 +1656,9 @@ class StudioWorkflowV2:
                         except (ValueError, TypeError):
                             return value
 
+                from nexus.core.studio_workbench import now
+
+                trace_start = now()
                 started, status = time.monotonic(), "failed"
                 try:
                     if "retry_policy" in node:
@@ -1707,7 +1729,8 @@ class StudioWorkflowV2:
                     raise
                 finally:
                     trace = {
-                        "id": run_id + "-" + hashlib.sha256(key.encode()).hexdigest()[:24],
+                        "id": trace_key,
+                        "created_at": trace_start,
                         "run_id": run_id,
                         "owner_id": payload.get("requester_nexus_id"),
                         "node_id": key,
