@@ -475,11 +475,15 @@ function linkPromptForm(run,requested){
   form.onsubmit=event=>{event.preventDefault();const data=new FormData(form),answers=prompt.questions.map((question,index)=>String(data.get(`q${index}-other`)||"").trim()||data.getAll(`q${index}`).join(", "));if(answers.some(answer=>!answer))return notify("Answer every question");send(answers.length===1?answers[0]:answers);};
   return form;
 }
+function isDuplicateWorkflowJson(run,part){
+  if(!run||run.kind!=="workflow"||part?.type!=="json"||typeof parseWorkflowOutput!=="function"||!parseWorkflowOutput(run)?.wasJson)return false;
+  try{return JSON.stringify(part.data)===JSON.stringify(JSON.parse(run.output));}catch{return false;}
+}
 const basicRunDetail=updateRunDetail;
 updateRunDetail=function(run){
   basicRunDetail(run);if(state.detailRunId!==run.id||!$("run-output"))return;
   if(!["failed","interrupted"].includes(run.status))$('run-retry-controls')?.remove();
-  if(typeof renderStructuredContent==="function")renderStructuredContent($("run-output"),(run.structured_content||[]).filter(part=>run.kind!=="external"||part.type!=="text"));
+  if(typeof renderStructuredContent==="function")renderStructuredContent($("run-output"),(run.structured_content||[]).filter(part=>(run.kind!=="external"||part.type!=="text")&&!isDuplicateWorkflowJson(run,part)));
   let root=$("run-execution");if(!root){root=document.createElement("section");root.id="run-execution";$("run-output").after(root);}
   if(executionRequests.has(run.id)||(["running","queued"].includes(run.status)&&Date.now()-(executionTimes.get(run.id)||0)<1000))return;executionTimes.set(run.id,Date.now());
   const request=featureApi(`runs/${encodeURIComponent(run.id)}/execution`).then(data=>{if(state.detailRunId!==run.id||root!==$("run-execution"))return;const signature=JSON.stringify([data.timeline,data.states,run.status,run.cancel_requested,run.awaiting_input,run.evaluation_checkpoint]);if(root.dataset.signature===signature)return;root.dataset.signature=signature;

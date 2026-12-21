@@ -1180,6 +1180,41 @@ function cleanupRunStatus(run){
   const reasons={CleanupEffectUncertainError:"Previous attempt may have changed external data. Step was not repeated.",CleanupRejected:"Skipped after your response.",LegacyScopeCapturesUnavailable:"Older save lacks nested cleanup context. Review previous external effects."};
   return status+(run.workflow_warnings?.length?`<p role="status">${run.workflow_warnings.length} cleanup warning(s). Review execution history before starting another run.</p><ul>${run.workflow_warnings.map(w=>`<li>${escapeHtml(String(w.node_id).split("/").at(-1))}: ${escapeHtml(reasons[w.error_type]||"Step could not finish; review its recorded effects.")}</li>`).join("")}</ul>`:"");
 }
+function formatWorkflowStepValue(value){
+  if(typeof value==="string")return value;
+  if(value===null||value===undefined)return "";
+  if(typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===1&&value.approved===true)return "Approved.";
+  return "```json\n"+JSON.stringify(value,null,2)+"\n```";
+}
+function parseWorkflowOutput(run){
+  if(!run||run.kind!=="workflow"||typeof run.output!=="string")return null;
+  const trimmed=run.output.trim();
+  if(!trimmed||(!trimmed.startsWith("{")&&!trimmed.startsWith('"')))return null;
+  let parsed;
+  try{parsed=JSON.parse(trimmed);}catch{return null;}
+  if(typeof parsed==="string")return {sections:null,text:parsed,wasJson:true};
+  if(parsed&&typeof parsed==="object"&&!Array.isArray(parsed)){
+    const keys=Object.keys(parsed);
+    if(!keys.length)return null;
+    const nodes=(typeof state!=="undefined"?(state.workflows||[]):[]).find(w=>w.id===run.workflow_definition_id)?.document?.graph?.nodes||[];
+    const seen=new Set(),ordered=[];
+    for(const node of nodes){
+      if(node&&Object.prototype.hasOwnProperty.call(parsed,node.id)&&!seen.has(node.id)){
+        seen.add(node.id);
+        ordered.push([node.id,String(node.name||node.id)]);
+      }
+    }
+    for(const key of keys){
+      if(!seen.has(key)){seen.add(key);ordered.push([key,key]);}
+    }
+    return {
+      sections:ordered.map(([id,name])=>({name,text:formatWorkflowStepValue(parsed[id])})),
+      text:null,
+      wasJson:true
+    };
+  }
+  return null;
+}
 function splitStepOutput(output,names){
   // Workflow output joins completed steps as "name\nresult" separated by blank lines.
   // Names that did not run are skipped; a section ends where the next listed name starts.
@@ -1201,7 +1236,12 @@ function runStepNames(run){
 }
 function renderRunOutput(node,run,fallback){
   const names=run.kind==="workflow"&&run.output?runStepNames(run):null;
-  const sections=names?splitStepOutput(run.output,names):null;
+  let sections=names?splitStepOutput(run.output,names):null;
+  if(!sections){
+    const parsed=parseWorkflowOutput(run);
+    if(parsed?.sections)sections=parsed.sections;
+    else if(parsed&&typeof parsed.text==="string"){renderContent(node,parsed.text||fallback);return;}
+  }
   if(!sections){renderContent(node,fallback);return;}
   node.replaceChildren();
   const index=document.createElement("nav");index.className="run-step-index";index.setAttribute("aria-label","Workflow steps");
@@ -1271,8 +1311,14 @@ function scheduleRoutePreview(){
 }
 function runMarkdown(run){
   const names=run.kind==="workflow"&&run.output?runStepNames(run):null;
-  const sections=names&&splitStepOutput(run.output,names);
-  const body=sections?sections.map((s,i)=>`## ${i+1}. ${s.name}\n\n${s.text}`).join("\n\n"):(run.output||run.error||"");
+  let sections=names&&splitStepOutput(run.output,names);
+  let fallback=run.output||run.error||"";
+  if(!sections){
+    const parsed=parseWorkflowOutput(run);
+    if(parsed?.sections)sections=parsed.sections;
+    else if(parsed&&typeof parsed.text==="string")fallback=parsed.text||fallback;
+  }
+  const body=sections?sections.map((s,i)=>`## ${i+1}. ${s.name}\n\n${s.text}`).join("\n\n"):fallback;
   return `# ${run.workflow_definition_id||"Run"}\n\n**Task:** ${run.task}\n\n*Status: ${run.status} · ${run.updated_at||run.created_at||""}*\n\n${body}\n`;
 }
 function toggleDetailMaximized(force){

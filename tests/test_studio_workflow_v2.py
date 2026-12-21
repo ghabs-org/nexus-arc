@@ -204,3 +204,99 @@ def test_rejects_unsafe_retries_and_cycles(studio):
                 ]
             },
         )
+
+
+def test_graph_v2_approval_gate_publishes_partial_output_and_events(studio):
+    workflow = save(
+        studio,
+        "V2 Gate Details",
+        {
+            "nodes": [
+                {
+                    "id": "draft",
+                    "name": "Draft count",
+                    "kind": "tool",
+                    "tool_id": "text:wordcount",
+                    "kwargs": {"text": {"ref": "input"}},
+                },
+                {
+                    "id": "gate",
+                    "name": "Human approval",
+                    "kind": "approval",
+                    "depends_on": ["draft"],
+                },
+                {
+                    "id": "finish",
+                    "name": "Finish",
+                    "kind": "tool",
+                    "tool_id": "text:wordcount",
+                    "kwargs": {"text": "done now"},
+                    "depends_on": ["gate"],
+                },
+            ],
+            "output_mapping": {
+                "draft": {"ref": "nodes.draft"},
+                "gate": {"ref": "nodes.gate"},
+                "finish": {"ref": "nodes.finish"},
+            },
+        },
+    )
+    paused = wait(
+        studio,
+        studio.start_run(
+            {
+                "kind": "workflow",
+                "workflow_id": workflow["id"],
+                "task": "Review",
+                "workflow_input": "one two three",
+            }
+        ),
+        "waiting",
+    )
+    assert paused["workflow_definition_id"] == workflow["id"]
+    assert paused["graph_nodes"]["root/gate"] == "waiting"
+    assert json.loads(paused["output"]) == {"draft": 3}
+    waiting_events = [
+        e
+        for e in studio.execution.snapshot(paused["id"], None)["timeline"]
+        if e["kind"] == "approval" and e["node_id"] == "root/gate"
+    ]
+    assert [e["status"] for e in waiting_events] == ["waiting"]
+
+    completed = wait(studio, studio.graph.resume(paused["id"], "approve"))
+    assert completed["graph_nodes"]["root/gate"] == "completed"
+    assert json.loads(completed["output"]) == {
+        "draft": 3,
+        "gate": {"approved": True},
+        "finish": 2,
+    }
+    approved_events = [
+        e
+        for e in studio.execution.snapshot(paused["id"], None)["timeline"]
+        if e["kind"] == "approval" and e["node_id"] == "root/gate"
+    ]
+    assert [e["status"] for e in approved_events] == ["waiting", "resolved", "completed"]
+
+    paused_reject = wait(
+        studio,
+        studio.start_run(
+            {
+                "kind": "workflow",
+                "workflow_id": workflow["id"],
+                "task": "Reject me",
+                "workflow_input": "alpha beta",
+            }
+        ),
+        "waiting",
+    )
+    rejected = studio.graph.resume(paused_reject["id"], "reject")
+    assert rejected["status"] == "cancelled"
+    assert rejected["awaiting_approval"] == []
+    assert rejected["graph_nodes"]["root/gate"] == "cancelled"
+    assert rejected["error"] == "Rejected by operator"
+    rejected_events = [
+        e
+        for e in studio.execution.snapshot(paused_reject["id"], None)["timeline"]
+        if e["kind"] == "approval" and e["node_id"] == "root/gate"
+    ]
+    assert [e["status"] for e in rejected_events] == ["waiting", "resolved", "cancelled"]

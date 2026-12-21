@@ -1007,6 +1007,19 @@ class StudioWorkflowV2:
                     or edge["contains"].casefold() in str(value).casefold()
                 )
 
+            def partial_output():
+                root_outputs = {
+                    n["id"]: state["outputs"][f"root/{n['id']}"]
+                    for n in state["graph"]["nodes"]
+                    if f"root/{n['id']}" in state["outputs"]
+                }
+                partial = root_outputs or {
+                    k: v
+                    for k, v in state["outputs"].items()
+                    if not k.endswith("/interop_initial") and not k.endswith("/interop_body")
+                }
+                return json.dumps(partial, ensure_ascii=False, default=str) if partial else ""
+
             async def run_node(node):
                 key = node_key(scope, node["id"])
                 if compat_v1:
@@ -1238,9 +1251,9 @@ class StudioWorkflowV2:
                 if kind == "input":
                     inputs = self.studio.run(run_id).get("awaiting_input", [])
                     inputs = [item for item in inputs if item["id"] != key]
-                    self.studio._update_run(
-                        run_id,
-                        awaiting_input=[
+                    state["nodes"][key] = "waiting"
+                    updates = {
+                        "awaiting_input": [
                             *inputs,
                             {
                                 "id": key,
@@ -1248,19 +1261,31 @@ class StudioWorkflowV2:
                                 "schema": node.get("output_schema", {}),
                             },
                         ],
-                    )
+                        "graph_nodes": dict(state["nodes"]),
+                        "workflow_definition_id": state["workflow_id"],
+                    }
+                    partial = partial_output()
+                    if partial:
+                        updates["output"] = partial
+                    self.studio._update_run(run_id, **updates)
                     persist()
                     raise StudioPausedError("Workflow requires input")
                 if kind == "approval":
                     gates = self.studio.run(run_id).get("awaiting_approval", [])
                     gates = [gate for gate in gates if gate["id"] != key]
-                    self.studio._update_run(
-                        run_id,
-                        awaiting_approval=[
+                    state["nodes"][key] = "waiting"
+                    updates = {
+                        "awaiting_approval": [
                             *gates,
                             {"id": key, "name": node["name"], "schema": node.get("output_schema")},
                         ],
-                    )
+                        "graph_nodes": dict(state["nodes"]),
+                        "workflow_definition_id": state["workflow_id"],
+                    }
+                    partial = partial_output()
+                    if partial:
+                        updates["output"] = partial
+                    self.studio._update_run(run_id, **updates)
                     persist()
                     raise StudioPausedError("Structured workflow awaits approval")
                 if kind == "agent" and (
@@ -1866,7 +1891,11 @@ class StudioWorkflowV2:
             ],
         )
         self.studio._update_run(
-            run_id, awaiting_approval=[], content_version=1, structured_content=content
+            run_id,
+            awaiting_approval=[],
+            graph_nodes=dict(state["nodes"]),
+            content_version=1,
+            structured_content=content,
         )
         return output
 
@@ -1900,7 +1929,25 @@ class StudioWorkflowV2:
 
                 if request_cleanup(self.studio, run_id):
                     return self.studio.run(run_id)
-                self.studio._update_run(run_id, status="cancelled", awaiting_approval=[])
+                for gate in run["awaiting_approval"]:
+                    state["nodes"][gate["id"]] = "cancelled"
+                self.studio._write(path, state)
+                self.studio._update_run(
+                    run_id,
+                    status="cancelled",
+                    awaiting_approval=[],
+                    graph_nodes=dict(state["nodes"]),
+                    error="Rejected by operator",
+                )
+                for gate in run["awaiting_approval"]:
+                    self.studio.execution.record(
+                        run_id,
+                        "approval",
+                        node_id=gate["id"],
+                        node_name=gate.get("name", gate["id"]),
+                        phase="approval",
+                        status="cancelled",
+                    )
                 return self.studio.run(run_id)
             if compat_v1:
                 if self.studio.team:
@@ -1919,7 +1966,21 @@ class StudioWorkflowV2:
                     state["nodes"][gate["id"]] = "completed"
                     state["outputs"][gate["id"]] = {"approved": True}
             self.studio._write(path, state)
-            self.studio._update_run(run_id, status="queued", awaiting_approval=[])
+            self.studio._update_run(
+                run_id,
+                status="queued",
+                awaiting_approval=[],
+                graph_nodes=dict(state["nodes"]),
+            )
+            for gate in run["awaiting_approval"]:
+                self.studio.execution.record(
+                    run_id,
+                    "approval",
+                    node_id=gate["id"],
+                    node_name=gate.get("name", gate["id"]),
+                    phase="approval",
+                    status="completed",
+                )
             self.studio.resume_workflow(
                 run_id, continuation_payload(self.studio, run_id, state["payload"], "resume_graph")
             )
