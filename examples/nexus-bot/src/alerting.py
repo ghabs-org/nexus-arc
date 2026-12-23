@@ -9,6 +9,7 @@ Sends alerts for critical issues via the EventBus (emit_alert):
 """
 
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime, timedelta
@@ -16,6 +17,7 @@ from datetime import datetime, timedelta
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.interval import IntervalTrigger
 
+from nexus.core.config import NEXUS_STATE_DIR
 from nexus.core.integrations.audit_query_factory import get_audit_query
 from nexus.core.integrations.notifications import emit_alert
 from nexus.core.router_client import RouterClient
@@ -50,8 +52,9 @@ class AlertingSystem:
         self.alert_cooldown_minutes = int(os.getenv("ALERT_COOLDOWN_MINUTES", "30"))
         self.last_alerts: dict[str, datetime] = {}
         # Router alerts already sent, by code and start of the failure streak:
-        # one message per incident, however long it lasts.
-        self.router_alerts_sent: set[str] = set()
+        # one message per incident, however long it lasts and however often the bot restarts.
+        self.router_alerts_file = os.path.join(NEXUS_STATE_DIR, "router_alerts_sent.json")
+        self.router_alerts_sent = self._load_router_alerts_sent()
 
     def start(self) -> None:
         """Start the alerting scheduler."""
@@ -180,11 +183,35 @@ class AlertingSystem:
                 source="nexus-router",
                 dedup_key=key,
             ):
-                self.router_alerts_sent.add(key)
+                self.router_alerts_sent.append(key)
+                self._save_router_alerts_sent()
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _load_router_alerts_sent(self) -> list[str]:
+        try:
+            with open(self.router_alerts_file, encoding="utf-8") as f:
+                keys = json.load(f)
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError) as e:
+            logger.warning("Cannot read the alerts already sent: %s", e)
+            return []
+        return [str(key) for key in keys] if isinstance(keys, list) else []
+
+    def _save_router_alerts_sent(self) -> None:
+        """Keep the latest keys; if that fails, a restart repeats an alert, no more."""
+        self.router_alerts_sent = self.router_alerts_sent[-100:]
+        partial = self.router_alerts_file + ".partial"
+        try:
+            os.makedirs(os.path.dirname(partial), exist_ok=True)
+            with open(partial, "w", encoding="utf-8") as f:
+                json.dump(self.router_alerts_sent, f)
+            os.replace(partial, self.router_alerts_file)
+        except OSError as e:
+            logger.warning("Cannot save the alerts already sent: %s", e)
 
     async def _deliver(self, key: str, message: str, **options) -> bool:
         """Send an alert and report whether a channel accepted it.

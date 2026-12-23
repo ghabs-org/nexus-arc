@@ -14,6 +14,12 @@ ALERT = {
 }
 
 
+@pytest.fixture(autouse=True)
+def state_dir(monkeypatch, tmp_path):
+    monkeypatch.setattr(alerting, "NEXUS_STATE_DIR", str(tmp_path / "state"))
+    return tmp_path / "state"
+
+
 class FakeRouter:
     def __init__(self, payload=None, error=None):
         self.payload, self.error = payload, error
@@ -79,3 +85,32 @@ def test_a_refused_workflow_alert_does_not_start_the_cooldown(monkeypatch):
     for _ in range(3):
         asyncio.run(system._check_stuck_workflows())
     assert len(sent) == 2
+
+
+def test_a_restart_does_not_repeat_an_alert(monkeypatch, sent):
+    payload = {"openclaw_plugin": {"alerts": [dict(ALERT)]}}
+    use_router(monkeypatch, FakeRouter(payload))
+    asyncio.run(alerting.AlertingSystem()._check_router_plugin())
+    asyncio.run(alerting.AlertingSystem()._check_router_plugin())
+    assert len(sent) == 1
+    payload["openclaw_plugin"]["alerts"][0]["since"] = "2026-11-25T09:00:00+00:00"
+    asyncio.run(alerting.AlertingSystem()._check_router_plugin())
+    assert len(sent) == 2
+
+
+@pytest.mark.parametrize("content", ["", "{", "3", '{"a": 1}'])
+def test_an_unreadable_record_repeats_the_alert_instead_of_losing_it(monkeypatch, sent, state_dir, content):
+    state_dir.mkdir()
+    (state_dir / "router_alerts_sent.json").write_text(content)
+    use_router(monkeypatch, FakeRouter({"openclaw_plugin": {"alerts": [dict(ALERT)]}}))
+    asyncio.run(alerting.AlertingSystem()._check_router_plugin())
+    assert len(sent) == 1
+
+
+def test_the_alert_is_still_sent_when_the_record_cannot_be_saved(monkeypatch, sent, state_dir):
+    state_dir.write_text("a file where the folder should be")
+    use_router(monkeypatch, FakeRouter({"openclaw_plugin": {"alerts": [dict(ALERT)]}}))
+    system = alerting.AlertingSystem()
+    asyncio.run(system._check_router_plugin())
+    asyncio.run(system._check_router_plugin())
+    assert len(sent) == 1
