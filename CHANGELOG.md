@@ -43,6 +43,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   approval inbox, and sends an alert, where it used to skip the run without a word. Sign-ins,
   models, the worker image and inactive resources are checked a day ahead. See
   [Runs that cannot start](docs/STUDIO-PROMPTS-SCHEDULES.md#runs-that-cannot-start).
+- **Low memory and disk alert** — The Telegram bot warns once when less than 10% of the
+  machine's memory, swap or disk space is free. Change the limit with
+  `ALERT_LOW_RESOURCE_PERCENT`, or turn the check off with `0`.
 - **Approval reminders** — An approval that nobody answers is announced again after 4 hours
   and then daily for up to a week. Each person can change this or turn it off.
 

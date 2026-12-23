@@ -4,7 +4,7 @@ Sends alerts for critical issues via the EventBus (emit_alert):
 - High error rates
 - Stuck workflows (>1 hour without progress)
 - Repeated agent failures
-- System degradation
+- Memory, swap or disk space running low on the machine
 - nexus-router alerts about its OpenClaw plugin (routing or feedback cards silently stopped)
 """
 
@@ -12,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 from datetime import datetime, timedelta
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -24,6 +25,32 @@ from nexus.core.router_client import RouterClient
 from nexus.core.state_manager import HostStateManager
 
 logger = logging.getLogger(__name__)
+
+# A low resource counts as recovered this many points above the threshold, so a value
+# that hovers around it is one incident.
+_RECOVERY_MARGIN_PERCENT = 5
+
+
+def _read_free_resources(disk_path: str) -> dict[str, tuple[int, int]]:
+    """Return free and total bytes of memory, swap and disk; leave out what cannot be read.
+
+    In a container, ``/proc/meminfo`` describes the whole machine.
+    """
+    resources: dict[str, tuple[int, int]] = {}
+    try:
+        with open("/proc/meminfo", encoding="ascii") as f:
+            fields = {name: int(rest.split()[0]) * 1024 for name, rest in (line.split(":", 1) for line in f)}
+        resources["Memory"] = (fields["MemAvailable"], fields["MemTotal"])
+        resources["Swap"] = (fields["SwapFree"], fields["SwapTotal"])
+    except (OSError, ValueError, LookupError) as e:
+        logger.debug("Memory figures unavailable: %s", e)
+    try:
+        disk = shutil.disk_usage(disk_path)
+        # Not disk.total: part of it is reserved for root, which would hide a full disk.
+        resources["Disk"] = (disk.free, disk.used + disk.free)
+    except OSError as e:
+        logger.debug("Disk figures unavailable: %s", e)
+    return {name: (free, total) for name, (free, total) in resources.items() if total > 0}
 
 
 class AlertingSystem:
@@ -48,13 +75,20 @@ class AlertingSystem:
             os.getenv("ALERT_AGENT_FAILURE_THRESHOLD", "3")
         )  # failures in 1 hour
 
+        self.low_resource_percent = int(
+            os.getenv("ALERT_LOW_RESOURCE_PERCENT", "10")
+        )  # percent free of memory, swap or disk; 0 turns the check off
+
         # Alert cooldown (prevent spam)
         self.alert_cooldown_minutes = int(os.getenv("ALERT_COOLDOWN_MINUTES", "30"))
         self.last_alerts: dict[str, datetime] = {}
         # Router alerts already sent, by code and start of the failure streak:
         # one message per incident, however long it lasts and however often the bot restarts.
         self.router_alerts_file = os.path.join(NEXUS_STATE_DIR, "router_alerts_sent.json")
-        self.router_alerts_sent = self._load_router_alerts_sent()
+        self.router_alerts_sent = self._load_names(self.router_alerts_file)
+        # Resources that are low and were reported, until they recover.
+        self.low_resources_file = os.path.join(NEXUS_STATE_DIR, "low_resources_reported.json")
+        self.low_resources_reported = self._load_names(self.low_resources_file)
 
     def start(self) -> None:
         """Start the alerting scheduler."""
@@ -84,6 +118,7 @@ class AlertingSystem:
             await self._check_error_rates()
             await self._check_stuck_workflows()
             await self._check_agent_failures()
+            await self._check_resources()
             await self._check_router_plugin()
         except Exception as e:
             logger.error("Error in alert check: %s", e)
@@ -161,6 +196,43 @@ class AlertingSystem:
         except Exception as e:
             logger.error("Error checking agent failures: %s", e)
 
+    async def _check_resources(self) -> None:
+        """Report memory, swap or disk space running low, once until it recovers."""
+        if self.low_resource_percent <= 0:
+            return
+        try:
+            disk_path = NEXUS_STATE_DIR if os.path.isdir(NEXUS_STATE_DIR) else "/"
+            resources = await asyncio.to_thread(_read_free_resources, disk_path)
+            recovered_at = self.low_resource_percent + _RECOVERY_MARGIN_PERCENT
+            still_low = [
+                name
+                for name in self.low_resources_reported
+                if name not in resources or 100 * resources[name][0] < recovered_at * resources[name][1]
+            ]
+            newly_low = [
+                name
+                for name, (free, total) in resources.items()
+                if name not in still_low and 100 * free < self.low_resource_percent * total
+            ]
+            if newly_low:
+                lines = "\n".join(
+                    f"• {name}: {free / 1024**3:.1f} GB of {total / 1024**3:.1f} GB free"
+                    for name, (free, total) in resources.items()
+                    if name in newly_low
+                )
+                message = (
+                    f"💾 Server Running Low\n\n{lines}\n\n"
+                    f"Limit: {self.low_resource_percent}% free. "
+                    "When memory or disk runs out, services slow down or stop."
+                )
+                if await self._deliver("low_resources", message, severity="warning", source="alerting"):
+                    still_low += newly_low
+            if still_low != self.low_resources_reported:
+                self.low_resources_reported = still_low
+                self._save_names(self.low_resources_file, still_low)
+        except Exception as e:
+            logger.error("Error checking memory and disk space: %s", e)
+
     async def _check_router_plugin(self) -> None:
         """Forward nexus-router's OpenClaw plugin alerts (from GET /diagnostics) once each."""
         client = RouterClient.from_env(timeout=10)
@@ -183,33 +255,34 @@ class AlertingSystem:
                 source="nexus-router",
                 dedup_key=key,
             ):
-                self.router_alerts_sent.append(key)
-                self._save_router_alerts_sent()
+                self.router_alerts_sent = [*self.router_alerts_sent, key][-100:]
+                self._save_names(self.router_alerts_file, self.router_alerts_sent)
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
-    def _load_router_alerts_sent(self) -> list[str]:
+    @staticmethod
+    def _load_names(path: str) -> list[str]:
         try:
-            with open(self.router_alerts_file, encoding="utf-8") as f:
-                keys = json.load(f)
+            with open(path, encoding="utf-8") as f:
+                names = json.load(f)
         except FileNotFoundError:
             return []
         except (OSError, ValueError) as e:
             logger.warning("Cannot read the alerts already sent: %s", e)
             return []
-        return [str(key) for key in keys] if isinstance(keys, list) else []
+        return [str(name) for name in names] if isinstance(names, list) else []
 
-    def _save_router_alerts_sent(self) -> None:
-        """Keep the latest keys; if that fails, a restart repeats an alert, no more."""
-        self.router_alerts_sent = self.router_alerts_sent[-100:]
-        partial = self.router_alerts_file + ".partial"
+    @staticmethod
+    def _save_names(path: str, names: list[str]) -> None:
+        """Save what was already reported; if that fails, a restart repeats an alert, no more."""
+        partial = path + ".partial"
         try:
             os.makedirs(os.path.dirname(partial), exist_ok=True)
             with open(partial, "w", encoding="utf-8") as f:
-                json.dump(self.router_alerts_sent, f)
-            os.replace(partial, self.router_alerts_file)
+                json.dump(names, f)
+            os.replace(partial, path)
         except OSError as e:
             logger.warning("Cannot save the alerts already sent: %s", e)
 
