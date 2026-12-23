@@ -672,7 +672,7 @@ def test_retry_does_not_remove_another_chat_runs_active_session_guard(app):
     run = stopped(
         service, service.start_run({"kind": "chat", "agent_id": "beta", "task": "Evidence"})
     )
-    service.active_sessions.add(run["session_id"])
+    service.active_sessions[run["session_id"]] = "another-run"
     plan = service.retry.describe(run["id"])
     with pytest.raises(ValueError, match="already has a running task"):
         service.retry.queue(run["id"], {"digest": plan["digest"], "step_id": "__run__"})

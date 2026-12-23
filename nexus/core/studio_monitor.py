@@ -5,7 +5,7 @@ import threading
 import time
 from datetime import UTC, datetime
 
-from nexus.core.studio_resource_health import probe_action
+from nexus.core.studio_resource_health import SQLITE_PROBE, probe_action
 
 
 def probe(studio, identity, request, actor, *, scheduled=False):
@@ -49,7 +49,7 @@ def probe(studio, identity, request, actor, *, scheduled=False):
             "checked": datetime.now(UTC).isoformat(),
         }
         studio._write(path, ticket)
-    args = {"query": "SELECT 1"} if action == "select_one" else {"action": action}
+    args = {"query": SQLITE_PROBE} if action == "select_one" else {"action": action}
     if data["type"] == "openapi":
         args["arguments"] = {"operation_id": data["health_operation"]}
     try:

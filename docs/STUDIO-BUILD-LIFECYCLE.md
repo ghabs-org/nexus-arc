@@ -80,7 +80,7 @@ revision; extra external resources stay disabled. Data remains recoverable.
 Rollback never reverses already completed external effects.
 
 Configuration inspection stays passive. Owners can explicitly check managed
-SQLite connections (SELECT 1), SQL connections (inspect_schema) and MCP connections
+SQLite connections (counting tables), SQL connections (inspect_schema) and MCP connections
 (discovery only, if permitted). The check does not enable a connection, invoke its
 tools, install software or run an agent. It uses the original build owner's access
 and credential environment. Other component types have no live probe yet.

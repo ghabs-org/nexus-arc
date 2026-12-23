@@ -189,8 +189,9 @@ class StudioService:
 
         self.legacy = StudioLegacyWorkflows(self)
         self.builder = QuickBuilder(self, builder_factory or provider_factory or build_provider)
-        self.active_builds: set[str] = set()
-        self.active_sessions: set[str] = set()
+        # Build or session id -> the run holding it, so a run frees only its own claim.
+        self.active_builds: dict[str, str] = {}
+        self.active_sessions: dict[str, str] = {}
         self.active_tasks: dict[str, tuple[Any, Any]] = {}
         from nexus.core.studio_connections import StudioConnections
         from nexus.core.studio_operations import StudioOperations
@@ -1288,11 +1289,11 @@ class StudioService:
                 if payload["build_id"] in self.active_builds:
                     raise ValueError("This build is already generating a proposal")
                 self.builder.validate_request(payload)
-                self.active_builds.add(payload["build_id"])
+                self.active_builds[payload["build_id"]] = run_id
             if kind == "chat" and session_id in self.active_sessions:
                 raise ValueError("This conversation already has a running task")
             if kind == "chat":
-                self.active_sessions.add(session_id)
+                self.active_sessions[session_id] = run_id
             claim = None
             try:
                 claim = self.workbench.reserve_launch(payload)
@@ -1305,8 +1306,7 @@ class StudioService:
                 self.executor.submit(self._execute, run_id, dict(payload), session_id)
             except BaseException:
                 self.workbench.release_launch(claim)
-                self.active_sessions.discard(session_id)
-                self.active_builds.discard(payload.get("build_id"))
+                self.release_claims(run_id)
                 raise
         return record
 
@@ -1333,6 +1333,13 @@ class StudioService:
                 path.unlink(missing_ok=True)
                 self.executor.submit(self._execute, run_id, payload, "")
 
+    def release_claims(self, run_id):
+        """Free the conversation and build this run holds, and nothing a newer run claimed."""
+        with self.lock:
+            for claims in (self.active_sessions, self.active_builds):
+                for identity in [key for key, holder in claims.items() if holder == run_id]:
+                    del claims[identity]
+
     def _finish_unsuccessful_run(self, run_id, payload, *, save_turn=True, **values):
         # Readers must not observe a terminal run before its failed chat receipt.
         # SQLWorkspaceLock also commits these records in one existing transaction.
@@ -1343,6 +1350,8 @@ class StudioService:
                     self.save_unsuccessful_turn(run_id, payload)
                 except Exception:  # preserve terminal status if conversation storage fails
                     pass
+            # A reader who sees the terminal status may continue the conversation at once.
+            self.release_claims(run_id)
 
     def _execute(self, run_id: str, payload: dict, session_id: str) -> None:
         async def execute():
@@ -1428,9 +1437,8 @@ class StudioService:
             except Exception:  # never block run cleanup on conversation storage
                 pass
             with self.lock:
-                self.active_sessions.discard(session_id)
+                self.release_claims(run_id)
                 self.active_tasks.pop(run_id, None)
-                self.active_builds.discard(payload.get("build_id"))
                 if not self.sql_state and not self.closing:
                     pending = self._path("job-resumptions", run_id)
                     if pending.exists():
@@ -2065,8 +2073,7 @@ class StudioService:
         except (ValueError, OSError) as exc:
             additions["artifact_error"] = str(exc)
         with self.lock:
-            self.active_builds.discard(payload.get("build_id"))
-            self.active_sessions.discard(session_id)
+            self.release_claims(run_id)
             self._update_run(run_id, status="completed", output=output, **additions)
 
     async def _workflow(self, run_id: str, payload: dict) -> str:

@@ -60,7 +60,9 @@ def refresh(studio, build, **extra):
     return studio.builder.maintenance.refresh(build["id"], {"revision": build["revision"], **extra})
 
 
-def test_refresh_records_manual_edits_and_requires_activation(studio):
+def test_refresh_records_manual_edits_and_requires_activation(studio, monkeypatch):
+    # Activation asks for a configured provider; the test must not need the Codex CLI installed.
+    monkeypatch.setattr(studio, "providers", lambda: [{"id": "codex", "configured": True}])
     build = seed(studio, team_proposal(), identity="refresh1234")
     apply(studio, build, plan(studio, build, "activate"))
     workflow = build["proposal"]["workflow"]["id"]

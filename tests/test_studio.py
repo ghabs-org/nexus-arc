@@ -47,6 +47,41 @@ def wait_run(service, identity):
     pytest.fail("Studio task did not finish")
 
 
+def test_failed_run_frees_its_conversation_before_it_reports_failure(studio, monkeypatch):
+    service, _ = studio
+    save, cleanup, finish = service.save_unsuccessful_turn, threading.Event(), threading.Event()
+    saves = []
+
+    def slow_cleanup(run_id, payload=None):
+        saves.append(run_id)
+        if len(saves) == 2:  # the first save is part of finishing, the second is late clean-up
+            cleanup.set()
+            finish.wait(5)
+        save(run_id, payload)
+
+    monkeypatch.setattr(service, "save_unsuccessful_turn", slow_cleanup)
+    try:
+        failed = service.start_run({"task": "fail this task", "provider": "claude-code"})
+        assert cleanup.wait(5) and service.run(failed["id"])["status"] == "failed"
+        retry = service.start_run(
+            {"task": "Try again", "provider": "codex", "session_id": failed["session_id"]}
+        )
+    finally:
+        finish.set()
+    assert wait_run(service, retry["id"])["status"] == "completed"
+
+
+def test_late_cleanup_keeps_the_claim_of_a_newer_run(studio):
+    service, _ = studio
+    service.active_sessions.update(chat="newer", other="older")
+    service.active_builds.update(build="newer")
+    service.release_claims("older")
+    assert service.active_sessions == {"chat": "newer"}
+    assert service.active_builds == {"build": "newer"}
+    service.release_claims("newer")
+    assert not service.active_sessions and not service.active_builds
+
+
 def test_agent_selection_model_instructions_and_conversation_survive_restart(studio):
     from nexus.adapters.ai.registry import AgentRegistry
 

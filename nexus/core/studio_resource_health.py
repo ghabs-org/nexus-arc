@@ -4,6 +4,10 @@ from datetime import UTC, datetime
 
 from nexus.core.studio_configuration import digest
 
+# Counting tables makes SQLite read the file. Some versions answer SELECT 1 without opening it,
+# which reported a damaged database as healthy.
+SQLITE_PROBE = "SELECT count(*) FROM sqlite_master"
+
 
 def probe_action(key, value):
     if key.startswith("externalagents:"):
@@ -91,7 +95,7 @@ class StudioResourceHealth:
                 raise ValueError("Resolve component prerequisites before checking health")
             marker = self.lifecycle.marker(key)
             revision = digest(value)
-            arguments = {"query": "SELECT 1"} if action == "select_one" else {"action": action}
+            arguments = {"query": SQLITE_PROBE} if action == "select_one" else {"action": action}
             if value["data"].get("type") == "openapi":
                 # Server-reviewed selection only; caller cannot supply another
                 # operation or arguments through the health request.

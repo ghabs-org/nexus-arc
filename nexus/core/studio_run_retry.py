@@ -287,9 +287,6 @@ class StudioRunRetry:
                 "effects_reviewed": bool(payload.get("confirm_effects")),
             }
             claim = None
-            session_id = ""
-            build_id = None
-            session_claimed = build_claimed = False
             dispatched = False
             try:
                 if state is not None:
@@ -375,11 +372,9 @@ class StudioRunRetry:
                     ):
                         raise ValueError("This build already has a running task.")
                     if session_id:
-                        studio.active_sessions.add(session_id)
-                        session_claimed = True
+                        studio.active_sessions[session_id] = run_id
                     if build_id:
-                        studio.active_builds.add(build_id)
-                        build_claimed = True
+                        studio.active_builds[build_id] = run_id
                     claim = studio.workbench.reserve_launch(saved)
                     studio._update_run(
                         run_id,
@@ -398,10 +393,7 @@ class StudioRunRetry:
                 if dispatched:
                     raise
                 studio.workbench.release_launch(claim)
-                if session_claimed:
-                    studio.active_sessions.discard(session_id)
-                if build_claimed:
-                    studio.active_builds.discard(build_id)
+                studio.release_claims(run_id)
                 if original_state is not None:
                     studio._write(path, original_state)
                 studio._write(studio._path("runs", run_id), original_run)

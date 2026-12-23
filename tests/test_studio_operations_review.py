@@ -117,6 +117,20 @@ def test_watch_stops_on_revision_change(tmp_path):
         studio.close()
 
 
+def test_check_reports_a_damaged_database(tmp_path):
+    studio = StudioService(tmp_path)
+    try:
+        (tmp_path / "data.db").write_bytes(b"not a database " * 100)
+        c = studio.catalog.save(
+            "connectors",
+            {"name": "Check", "data": {"type": "sqlite", "enabled": True, "path": "data.db"}},
+        )
+        result = probe(studio, c["id"], {"mode": "check", "revision": c["revision"]}, None)
+        assert result["status"] == "failed"
+    finally:
+        studio.close()
+
+
 def test_team_operator_binding_and_privacy(hosted_team, tmp_path, monkeypatch):  # noqa: F811
     studio = hosted_team[0]
     config = tmp_path / "notify.json"
