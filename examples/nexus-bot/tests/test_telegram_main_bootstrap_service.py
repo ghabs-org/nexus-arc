@@ -40,6 +40,7 @@ def test_build_command_handler_map_includes_plan():
         "feature_done_handler": _dummy,
         "feature_list_handler": _dummy,
         "feature_forget_handler": _dummy,
+        "doctor_handler": _dummy,
     }
     command_map = svc.build_command_handler_map(**handlers)
     assert command_map["plan"] is _dummy

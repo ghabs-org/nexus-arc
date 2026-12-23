@@ -1,3 +1,4 @@
+import os
 from typing import Any
 
 from nexus.core.command_visibility import is_command_visible
@@ -190,6 +191,9 @@ async def check_tool_health(
     logger,
     telegram_chat_id,
 ) -> None:
+    if os.getenv("NEXUS_STARTUP_TOOL_CHECK", "true").strip().lower() in {"0", "false", "no", "off"}:
+        logger.info("AI tool check skipped: agents do not run in this process's environment")
+        return
     unavailable: list[str] = []
     checked: list[str] = []
     for tool in ai_providers:

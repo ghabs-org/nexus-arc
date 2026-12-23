@@ -112,6 +112,14 @@ def test_invoke_logs_requester_user_id_on_agent_launch(monkeypatch):
         agent_launcher.HostStateManager, "save_launched_agents", lambda data: state.update(data)
     )
 
+    # Only the account bound to the issue counts, not the one the caller names.
+    monkeypatch.setattr(
+        agent_launcher, "_lookup_bound_issue_requester_nexus_id", lambda _url: "nexus-user-55"
+    )
+    monkeypatch.setattr(
+        agent_launcher, "build_execution_env", lambda *_args, **_kwargs: ({}, None), raising=False
+    )
+
     pid, tool = agent_launcher.invoke_ai_agent(
         agents_dir="/tmp/agents",
         workspace_dir="/tmp/workspace",

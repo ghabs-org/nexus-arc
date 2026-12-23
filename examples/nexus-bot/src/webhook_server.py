@@ -152,6 +152,10 @@ from nexus.core.auth import desktop_login as _desktop_login  # noqa: E402 - runt
 from nexus.core.auth.desktop_routes import install_desktop_login_routes  # noqa: E402
 from nexus.core.auth import subscription_accounts as _subscription_accounts
 from nexus.core.runtime_mode import is_issue_process_running
+from nexus.plugins.builtin.git_webhook_policy_plugin import (
+    unsigned_webhooks_allowed,
+    webhook_secret_set,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -555,11 +559,17 @@ except Exception as _e:
     logger.warning(f"⚠️ Could not register SocketIO emitter: {_e}")
 
 
+_reported_visualizer_refusals: set[str] = set()
+
+
 @socketio.on("connect", namespace="/visualizer")
 def _visualizer_socket_connect():
     allowed, mode, _session_id = _resolve_visualizer_access()
     if not allowed:
-        logger.warning("Visualizer Socket.IO rejected: access mode=%s", mode)
+        # An open browser tab retries for ever, so only the first refusal is a warning.
+        level = logging.DEBUG if mode in _reported_visualizer_refusals else logging.WARNING
+        _reported_visualizer_refusals.add(mode)
+        logger.log(level, "Visualizer Socket.IO rejected: access mode=%s", mode)
         return False
     logger.info("Visualizer Socket.IO client connected")
 
@@ -743,10 +753,12 @@ def verify_signature(payload_body, signature_header, gitlab_token_header=None):
     verified = bool(
         policy.verify_signature(payload_body, signature_header, WEBHOOK_SECRET, gitlab_token_header)
     )
-    if not WEBHOOK_SECRET and verified:
-        logger.warning("⚠️ WEBHOOK_SECRET not configured - accepting all requests (INSECURE!)")
     if not verified:
-        logger.error("❌ Signature verification failed")
+        logger.error(
+            "❌ Signature verification failed"
+            if webhook_secret_set(WEBHOOK_SECRET)
+            else "❌ Webhook event refused: set WEBHOOK_SECRET to receive events"
+        )
     return verified
 
 
@@ -2537,8 +2549,11 @@ def main():
     logger.info(f"📍 Webhook URL: http://localhost:{port}/webhook")
     logger.info(f"📊 Visualizer: http://localhost:{port}/visualizer")
 
-    if not WEBHOOK_SECRET:
-        logger.warning("⚠️ WEBHOOK_SECRET not configured - signature verification disabled!")
+    if not webhook_secret_set(WEBHOOK_SECRET):
+        if unsigned_webhooks_allowed():
+            logger.warning("⚠️ Unsigned webhook events are accepted from anyone who can reach this port")
+        else:
+            logger.info("WEBHOOK_SECRET is not set, so Git webhook events are refused")
 
     # Flask-SocketIO uses Werkzeug in threading mode. Auto-enable the safety
     # escape hatch there to prevent hard startup failures on runtime fallback.

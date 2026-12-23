@@ -1,37 +1,36 @@
+from types import SimpleNamespace
+
 import pytest
 
 from nexus.core.handlers.callback_command_handlers import (
     CallbackHandlerDeps,
-    route_feedback_callback_handler,
+    route_feedback_handler,
 )
-from nexus.core.telegram.telegram_router_feedback_service import decision_token
 
 
 class _Ctx:
-    def __init__(self, data: str, pending: dict):
+    def __init__(self, data: str):
         self.user_id = "42"
-        self.user_state = {"router_feedback_pending": pending}
-        self.query = type("Q", (), {"action_data": data, "message_id": "901"})()
+        self.query = SimpleNamespace(action_data=data, message_id="901")
         self.edits = []
 
     async def answer_callback_query(self, text=None):
         return None
 
-    async def edit_message_text(
-        self,
-        *,
-        message_id=None,
-        text,
-        buttons=None,
-        parse_mode="Markdown",
-        disable_web_page_preview=True,
-    ):
-        self.edits.append({"message_id": message_id, "text": text, "buttons": buttons})
+    async def edit_message_text(self, message_id=None, text="", buttons=None, **_options):
+        self.edits.append({"message_id": message_id, "text": text, "buttons": buttons or []})
 
 
-def _deps(url: str = "http://router"):
-    return CallbackHandlerDeps(
-        logger=type("L", (), {})(),
+async def _press(data: str):
+    """Press one button. Returns the chat context and what was submitted to the router."""
+    submitted = []
+
+    async def _submit(_ctx, *args):
+        submitted.append(args)
+
+    ctx = _Ctx(data)
+    deps = CallbackHandlerDeps(
+        logger=SimpleNamespace(),
         prompt_issue_selection=None,
         dispatch_command=None,
         get_project_label=None,
@@ -41,150 +40,70 @@ def _deps(url: str = "http://router"):
         workflow_state_plugin_kwargs={},
         action_handlers={},
         report_bug_action=None,
-        router_feedback_url=url,
+        route_feedback_action=_submit,
     )
+    await route_feedback_handler(ctx, deps)
+    return ctx, submitted
+
+
+def _callbacks(ctx):
+    return [button.callback_data for row in ctx.edits[-1]["buttons"] for button in row]
 
 
 @pytest.mark.asyncio
-async def test_route_feedback_callback_submits_router_backed_feedback(monkeypatch):
-    seen = {}
+async def test_correct_is_submitted_at_once():
+    ctx, submitted = await _press("routefb:ok:dec-1")
+    assert submitted == [("dec-1", "ok", None, None)]
+    assert not ctx.edits  # The submission answers in the chat itself.
 
-    def _submit_feedback(*, router_url, payload, timeout_seconds=3.0, fallback_store_path=None):
-        seen["router_url"] = router_url
-        seen["payload"] = payload
-        return (True, '{"ok":true}')
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data", ["routefb:wrong:dec-1", "routefb:back:dec-1:wrong_task"])
+async def test_wrong_asks_for_the_task_and_offers_a_way_back(data):
+    ctx, submitted = await _press(data)
+    assert not submitted and ctx.edits[-1]["text"] == "❌ Step 1/2 — Which task was it?"
+    assert "routefb:wrong_task:dec-1:reasoning" in _callbacks(ctx)
+    assert "routefb:back:dec-1:initial" in _callbacks(ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["fix", "wrong_task"])
+async def test_the_chosen_task_leads_to_the_model_question(verdict):
+    ctx, submitted = await _press(f"routefb:{verdict}:dec-1:reasoning")
+    assert not submitted and ctx.edits[-1]["text"] == "❌ Step 2/2 — Was the model right?"
+    assert "routefb:wrong_model:dec-1:reasoning:too_cheap" in _callbacks(ctx)
+    assert "routefb:back:dec-1:wrong_task" in _callbacks(ctx)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        ("reasoning:ok", ("dec-1", "wrong", "reasoning", "ok")),
+        ("skip:skip", ("dec-1", "wrong", None, None)),
+    ],
+)
+async def test_the_last_answer_submits_the_correction(answer, expected):
+    _ctx, submitted = await _press(f"routefb:wrong_model:dec-1:{answer}")
+    assert submitted == [expected]
+
+
+@pytest.mark.asyncio
+async def test_back_to_the_start_restores_the_card(monkeypatch):
     monkeypatch.setattr(
-        "nexus.core.handlers.callback_command_handlers.submit_feedback",
-        _submit_feedback,
+        "nexus.core.telegram.telegram_router_feedback_service.load_feedback_meta_for_ref",
+        lambda **_kwargs: None,
     )
-    ctx = _Ctx(
-        "routefb:fix:dec-1:reasoning",
-        {"decision_id": "dec-1", "source_channel": "telegram", "metadata": {}},
-    )
-
-    await route_feedback_callback_handler(ctx, _deps())
-
-    assert seen["router_url"] == "http://router"
-    assert seen["payload"]["decision_id"] == "dec-1"
-    assert seen["payload"]["corrected_task"] == "reasoning"
-    assert ctx.edits[-1]["text"] == "✅ Marked wrong → reasoning."
+    ctx, submitted = await _press("routefb:back:dec-1:initial")
+    assert not submitted and ctx.edits[-1]["text"].endswith("Feedback?")
+    assert [button.label for row in ctx.edits[-1]["buttons"] for button in row] == [
+        "✅ Correct",
+        "❌ Wrong",
+    ]
 
 
 @pytest.mark.asyncio
-async def test_route_feedback_callback_submits_fallback_feedback(monkeypatch):
-    seen = {}
-
-    def _submit_feedback(*, router_url, payload, timeout_seconds=3.0, fallback_store_path=None):
-        seen["router_url"] = router_url
-        seen["payload"] = payload
-        return (True, fallback_store_path or "stored")
-
-    monkeypatch.setattr(
-        "nexus.core.handlers.callback_command_handlers.submit_feedback",
-        _submit_feedback,
-    )
-    ctx = _Ctx(
-        "routefb:ok:fallback-1",
-        {
-            "decision_id": "fallback-1",
-            "feedback_mode": "fallback",
-            "source_channel": "telegram",
-            "metadata": {"project": "nexus", "content": "Nexus: ship it"},
-        },
-    )
-
-    await route_feedback_callback_handler(ctx, _deps())
-
-    assert seen["router_url"] == "http://router"
-    assert seen["payload"]["metadata"]["feedback_mode"] == "fallback"
-    assert ctx.edits[-1]["text"] == "✅ Feedback recorded."
-
-
-@pytest.mark.asyncio
-async def test_route_feedback_callback_deduplicates(monkeypatch):
-    monkeypatch.setattr(
-        "nexus.core.handlers.callback_command_handlers.has_feedback_submission",
-        lambda *_a, **_k: True,
-    )
-    ctx = _Ctx("routefb:ok:dec-1", {"decision_id": "dec-1", "metadata": {}})
-
-    await route_feedback_callback_handler(ctx, _deps())
-
-    assert ctx.edits[-1]["text"] == "✅ Feedback already recorded."
-
-
-@pytest.mark.asyncio
-async def test_route_feedback_wrong_step_shows_back_button():
-    ctx = _Ctx(
-        "routefb:wrong:dec-1",
-        {"decision_id": "dec-1", "source_channel": "telegram", "metadata": {}},
-    )
-
-    await route_feedback_callback_handler(ctx, _deps())
-
-    assert ctx.edits[-1]["text"] == "❌ Step 1/2 — Which task was it?"
-    labels = [button.label for row in ctx.edits[-1]["buttons"] for button in row]
-    callbacks = [button.callback_data for row in ctx.edits[-1]["buttons"] for button in row]
-    assert "⬅️ Back" in labels
-    assert f"routefb:back:{decision_token('dec-1')}:initial" in callbacks
-
-
-@pytest.mark.asyncio
-async def test_route_feedback_back_to_initial_restores_root_menu():
-    ctx = _Ctx(
-        "routefb:back:dec-1:initial",
-        {
-            "decision_id": "dec-1",
-            "task_type": "reasoning",
-            "selected_model": "model/a",
-            "source_channel": "telegram",
-            "metadata": {},
-        },
-    )
-
-    await route_feedback_callback_handler(ctx, _deps())
-
-    assert ctx.edits[-1]["text"].endswith("Feedback?")
-    labels = [button.label for row in ctx.edits[-1]["buttons"] for button in row]
-    assert labels == ["✅ Correct", "❌ Wrong"]
-
-
-@pytest.mark.asyncio
-async def test_route_feedback_back_from_model_step_returns_to_task_step():
-    ctx = _Ctx(
-        "routefb:back:dec-1:wrong_task",
-        {
-            "decision_id": "dec-1",
-            "source_channel": "telegram",
-            "metadata": {},
-            "_pending_corrected_task": "reasoning",
-        },
-    )
-
-    await route_feedback_callback_handler(ctx, _deps())
-
-    assert ctx.edits[-1]["text"] == "❌ Step 1/2 — Which task was it?"
-    labels = [button.label for row in ctx.edits[-1]["buttons"] for button in row]
-    assert "⬅️ Back" in labels
-    assert "_pending_corrected_task" not in ctx.user_state["router_feedback_pending"]
-
-
-@pytest.mark.asyncio
-async def test_route_feedback_final_state_has_no_back_button(monkeypatch):
-    def _submit_feedback(*, router_url, payload, timeout_seconds=3.0, fallback_store_path=None):
-        return (True, '{"ok":true}')
-
-    monkeypatch.setattr(
-        "nexus.core.handlers.callback_command_handlers.submit_feedback",
-        _submit_feedback,
-    )
-    ctx = _Ctx(
-        "routefb:wrong_model:dec-1:reasoning:ok",
-        {"decision_id": "dec-1", "source_channel": "telegram", "metadata": {}},
-    )
-
-    await route_feedback_callback_handler(ctx, _deps())
-
-    assert ctx.edits[-1]["text"] == "✅ Marked wrong (task→reasoning, model→ok)."
-    assert ctx.edits[-1]["buttons"] == []
+@pytest.mark.parametrize("data", ["routefb:ok", "other:ok:dec-1", "routefb:maybe:dec-1"])
+async def test_an_unknown_button_submits_nothing(data):
+    ctx, submitted = await _press(data)
+    assert not submitted and "Invalid" in ctx.edits[-1]["text"]

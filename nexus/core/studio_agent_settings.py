@@ -217,6 +217,7 @@ def resolve_agent(studio, agent):
 
 
 def pin_agents(studio, payload):
+    """Fix the agents this run can reach to their current definitions; returns their IDs."""
     selected = {payload["agent_id"]} if payload.get("agent_id") else set()
     if payload.get("kind") == "delegation":
         selected.update(payload.get("agent_ids", []))
@@ -257,6 +258,7 @@ def pin_agents(studio, payload):
         if agent is None:
             raise ValueError("Workflow references an unavailable agent")
         payload["agent_snapshots"][identity] = resolve_agent(studio, agent)
+    return selected
 
 
 def validate_output(agent, output):

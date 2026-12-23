@@ -293,6 +293,29 @@ These stay: conversations, workflows, agents, builds, files, the audit log, and 
 records behind spending and token totals. An old run also stays while a build, an
 evaluation report, a rating or a linked agent's task still uses it.
 
+### Before a run starts
+
+Studio refuses a new chat, Quick Build, workflow or team task when it already knows that a
+provider cannot run it: your Claude Code sign-in can no longer be renewed, the provider
+refused your sign-in or this model a short while ago, or the worker image is missing on the
+server. The message says what to change, and **Providers** shows the same problem. With
+fallback providers set, the run goes to the next one instead. No check calls a provider, so
+an unknown state never blocks a run.
+
+### Run alerts
+
+In **Workbench, Controls, Run alerts**, each person chooses a saved Telegram, Slack or
+Discord connection and when to hear from Studio: a run needs approval, stops before it
+finishes, or finishes after more than a minute. **Send a test alert** checks the connection.
+
+The connection must be enabled and have the `send` action. In a shared workspace a
+connection with `credential_scope` set to `service` uses the token in the server
+environment variable named in `token_env`, and only owners can use it for alerts.
+
+An alert names the run and links to Studio. It never includes the task, the answer or an
+error text. Each alert is sent at most once: a failed send is shown in the panel and not
+repeated, because the messaging service may still have accepted it.
+
 ## Example consumer and verification
 
 ```sh

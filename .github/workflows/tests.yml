@@ -83,3 +83,10 @@ jobs:
           python -m pytest tests -q -o addopts=
           --numprocesses auto --dist loadfile --timeout 300
           --ignore tests/studio_live_deployment_checks.py
+      - name: Run the bot's suite
+        working-directory: examples/nexus-bot
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/examples/nexus-bot
+        run: >-
+          python -m pytest tests -q -o addopts=
+          --numprocesses auto --dist loadfile --timeout 120

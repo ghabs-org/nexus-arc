@@ -31,7 +31,9 @@ All configuration lives in environment variables (loaded from `.env`) and `confi
 | Variable                        | Required | Default | Description                                                                                   |
 |---------------------------------|----------|---------|-----------------------------------------------------------------------------------------------|
 | `WEBHOOK_PORT`                  | ❌        | `8081`  | Port for the webhook server                                                                   |
-| `WEBHOOK_SECRET`                | ❌        | —       | GitHub webhook HMAC secret for signature verification                                         |
+| `WEBHOOK_SECRET`                | ❌        | —       | Secret shared with GitHub or GitLab. Without it every webhook event is refused                |
+| `NEXUS_WEBHOOK_ALLOW_UNSIGNED`  | ❌        | `false` | Accept events without a secret, from anyone who can reach the port. For local tests only      |
+| `NEXUS_STARTUP_TOOL_CHECK`      | ❌        | `true`  | Check the AI CLIs when the Telegram bot starts. Turn off where agents run on another host     |
 | `NEXUS_VISUALIZER_ENABLED`      | ❌        | `true`  | Enable/disable visualizer endpoints (`/visualizer`, `/visualizer/snapshot`, socket namespace) |
 | `NEXUS_VISUALIZER_SHARED_TOKEN` | ❌        | —       | Shared token for visualizer access (works without DB auth via cookie/header)                  |
 

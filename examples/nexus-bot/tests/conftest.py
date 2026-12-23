@@ -2,6 +2,7 @@
 
 import os
 import shutil
+import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -66,6 +67,24 @@ os.environ.setdefault("BASE_DIR", "/tmp/test_nexus")
 os.environ.setdefault("DATA_DIR", str(_TEST_DATA_DIR))
 os.environ.setdefault("LOGS_DIR", str(_TEST_LOGS_DIR))
 os.environ.setdefault("NEXUS_RUNTIME_DIR", str(_TEST_RUNTIME_ROOT))
+# The defaults point at services that may be live on this machine.
+os.environ["REDIS_URL"] = "redis://127.0.0.1:1/0"
+os.environ.setdefault("NEXUS_SOCKETIO_ASYNC_MODE", "threading")
+
+
+@pytest.fixture(autouse=True)
+def no_live_services(monkeypatch):
+    """Tests may only reach servers they start themselves, on a port the system picked."""
+    connect = socket.socket.connect
+
+    def guarded(self, address):
+        if self.family in (socket.AF_INET, socket.AF_INET6):
+            host, port = address[:2]
+            if host not in {"127.0.0.1", "::1", "localhost"} or port < 32768:
+                raise ConnectionRefusedError(f"Tests must not connect to {host}:{port}")
+        return connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", guarded)
 
 
 @pytest.fixture(autouse=True)

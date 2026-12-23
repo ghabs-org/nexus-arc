@@ -8,6 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Git webhooks need a secret** — Without `WEBHOOK_SECRET`, or with the example value, the
+  webhook refuses every event. It used to accept them from anyone who could reach it. Set
+  `NEXUS_WEBHOOK_ALLOW_UNSIGNED=true` only for local tests.
+
+### Fixed
+
+- **Token use of shared Studio workers** — Codex, Claude Code and OpenCode replies carry
+  their token counts again, so spending, token totals and monthly limits include them.
+- **False alarm when the Telegram bot starts** — `NEXUS_STARTUP_TOOL_CHECK=false` skips the
+  AI CLI check where agents run on another host. The host Compose file sets it and shares
+  the framework's file storage with the bot.
+
+### Added
+
+- **Checks before a Studio run starts** — An expired sign-in, a refused model or a missing
+  worker image is named before the run is saved. See [Before a run starts](docs/STUDIO.md#before-a-run-starts).
+- **Run alerts** — Studio can tell you through Telegram, Slack or Discord when a run needs
+  approval, stops or finishes. See [Run alerts](docs/STUDIO.md#run-alerts).
+
 ## [1.1.0] - 2026-12-23
 
 ### Changed

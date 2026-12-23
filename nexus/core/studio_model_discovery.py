@@ -220,7 +220,7 @@ class ModelDiscovery:
                 "excluded": denied,
                 **record.get("cli", {}),
             }
-        return inventory
+        return self.studio.run_checks.apply(inventory, identity)
 
     def inventory(self, identity=None, *, refresh=False, force=False):
         items = self.studio.providers()
@@ -275,6 +275,9 @@ class ModelDiscovery:
                     m: until for m, until in self._read(path).get("denied", {}).items()
                     if until > time.time()
                 }
+                refused = self._read(path).get("sign_in_refused")
+                if refused:  # a model list does not prove that the sign-in works
+                    record["sign_in_refused"] = refused
                 self.studio._write(path, record)
         finally:
             lock.release()

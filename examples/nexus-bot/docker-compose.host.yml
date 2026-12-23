@@ -56,6 +56,8 @@ services:
       - /home/ubuntu/git/ghabs/nexus/.env
     environment:
       HOME: /home/ubuntu
+      # Agents and their CLIs run on the host (see above), so their absence here is no fault.
+      NEXUS_STARTUP_TOOL_CHECK: "false"
       PYTHONPATH: /home/ubuntu/git/ghabs/nexus-arc/examples/nexus-bot
     volumes:
       # Scoped mounts instead of whole /home/ubuntu (CISO 2026-11-27)
@@ -68,6 +70,12 @@ services:
       - type: bind
         source: /var/lib/nexus/state
         target: /var/lib/nexus/state
+        bind:
+          create_host_path: false
+      # The framework's file storage, shared with the host services.
+      - type: bind
+        source: /var/lib/nexus/nexus-arc
+        target: /var/lib/nexus/nexus-arc
         bind:
           create_host_path: false
     depends_on:

@@ -10,6 +10,7 @@ import asyncio
 import difflib
 import hashlib
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -270,6 +271,12 @@ class StudioService:
         from nexus.core.studio_retention import StudioRetention
 
         self.retention = StudioRetention(self)
+        from nexus.core.studio_run_checks import StudioRunChecks
+
+        self.run_checks = StudioRunChecks(self)
+        from nexus.core.studio_run_alerts import StudioRunAlerts
+
+        self.run_alerts = StudioRunAlerts(self)
         from nexus.core.studio_api_tokens import StudioApiTokens
 
         self.api_tokens = StudioApiTokens(self)
@@ -1006,6 +1013,11 @@ class StudioService:
                         artifact_id=values["artifact_id"],
                         artifact_revision=values.get("artifact_revision"),
                     )
+            if hasattr(self, "run_alerts"):
+                try:
+                    self.run_alerts.changed(run, previous_status, old_approvals)
+                except (ValueError, OSError):  # an alert never decides how a run ends
+                    logging.getLogger(__name__).warning("A run alert could not be queued")
             if "status" in values:
                 self.workbench.audit(run)
                 if values["status"] != previous_status and values["status"] in {
@@ -1214,7 +1226,9 @@ class StudioService:
             launch_revisions[launch_key] = self.resource_lifecycle.assert_launch(launch_key)
         from nexus.core.studio_agent_settings import pin_agents
 
-        pin_agents(self, payload)
+        pinned = pin_agents(self, payload)
+        if not step_rerun:  # a re-run reuses finished steps, whose providers may be gone
+            self.run_checks.before_start(payload, pinned)
         from nexus.core.studio_decision_images import pin as pin_decision_images
 
         pin_decision_images(self, payload)
@@ -1544,7 +1558,12 @@ class StudioService:
             key = (payload.get("requester_nexus_id"), name)
             return await self.readiness_tuning.check(key, provider, ceiling, probes)
 
-        async def _resolve(provider_name: str, _candidate_model: str | None):
+        requester = payload.get("requester_nexus_id")
+
+        async def _resolve(provider_name: str, candidate_model: str | None):
+            await asyncio.to_thread(
+                self.run_checks.require, requester, provider_name, candidate_model
+            )
             return (
                 self.team.provider(provider_name, payload)
                 if self.team
@@ -1552,7 +1571,7 @@ class StudioService:
             )
 
         async def _run_candidate(provider, provider_name: str, candidate_model: str | None):
-            return await self._invoke_provider(
+            result = await self._invoke_provider(
                 provider,
                 provider_name,
                 candidate_model,
@@ -1564,10 +1583,13 @@ class StudioService:
                 history,
                 evaluation_slot,
             )
+            self.run_checks.succeeded(requester, provider_name)
+            return result
 
         def _handle_error(provider_name: str, candidate_model: str | None, exc: Exception) -> None:
             from nexus.core.studio_model_discovery import DENIED
 
+            self.run_checks.failed(requester, provider_name, exc)
             if candidate_model and DENIED.search(str(exc)):
                 self.model_discovery.reject(
                     payload.get("requester_nexus_id"), provider_name, candidate_model
@@ -1640,7 +1662,9 @@ class StudioService:
             raise ValueError("Auto needs a model router in the Studio runtime configuration")
         identity = payload.get("requester_nexus_id")
         inventory = await asyncio.to_thread(self.model_discovery.inventory, identity, refresh=True)
-        ready = [item["id"] for item in inventory if item.get("configured")]
+        ready = [
+            item["id"] for item in inventory if item.get("configured") and not item.get("problem")
+        ]
         try:
             has_image = any(
                 str(mime).startswith("image/") for _, _, mime in self.artifacts.input_records(payload)
@@ -1962,7 +1986,7 @@ class StudioService:
                 message = result.error or result.output or "Provider execution failed"
                 if is_limit_error(message) and not (result.metadata or {}).get("streamed_chars"):
                     raise ProviderLimitError(message)
-                raise StudioAgentFailureError(message)
+                raise StudioAgentFailureError(self.run_checks.explain(provider_name, message))
             from nexus.core.studio_agent_settings import validate_output
 
             validate_output(agent, result.output)

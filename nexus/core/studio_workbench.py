@@ -589,6 +589,8 @@ class StudioWorkbench:
                 days = (query.get("days") or [""])[0]
                 return self.studio.retention.preview(int(days) if days else None, actor)
             return self.studio.retention.status(actor)
+        if area == "runalerts":
+            return self.studio.run_alerts.status(actor)
         if area == "apitokens":
             return self.studio.api_tokens.list(actor)
         if area == "usage":
@@ -752,6 +754,10 @@ class StudioWorkbench:
             return 200, self.studio.spend_limits.override(payload, actor)
         if parts == ["retention", "save"]:
             return 200, self.studio.retention.save(payload, actor)
+        if parts == ["runalerts", "save"]:
+            return 200, self.studio.run_alerts.save(payload, actor)
+        if parts == ["runalerts", "test"]:
+            return 200, self.studio.run_alerts.test(actor)
         if parts == ["apitokens", "create"]:
             return 201, self.studio.api_tokens.create(payload, actor)
         if len(parts) == 3 and parts[0] == "apitokens" and parts[2] == "revoke":

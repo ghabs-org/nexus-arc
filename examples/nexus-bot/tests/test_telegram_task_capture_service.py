@@ -276,7 +276,7 @@ async def test_save_task_selection_postgres_queues_task(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_save_task_selection_omits_sensitive_requester_fields(tmp_path: Path):
+async def test_save_task_selection_keeps_only_the_account_of_the_requester(tmp_path: Path):
     msg = _MsgObj(text="raw text", message_id=654)
     update = SimpleNamespace(
         effective_user=SimpleNamespace(id=7),
@@ -314,7 +314,9 @@ async def test_save_task_selection_omits_sensitive_requester_fields(tmp_path: Pa
 
     assert out is end
     content = (tmp_path / "inbox" / "proj" / "bug_654.md").read_text()
-    assert "**Requester Nexus ID:**" not in content
+    # Needed to run the task for the requester; the chat identity is not.
+    assert "**Requester Nexus ID:** `31efac50-8610-4b4b-9129-6a48e96a110c`" in content
+    assert "47168736" not in content
     assert "**Requester Platform:**" not in content
     assert "**Requester Platform User ID:**" not in content
 

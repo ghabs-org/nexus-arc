@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 import uuid
@@ -406,11 +407,23 @@ def _tool_activity(name, arguments) -> str:
     return _activity(f"{name}: {detail}" if detail else str(name))
 
 
+def _add_usage(total, usage, names):
+    """Add one event's token counts to *total*, keeping only real counts."""
+    for name, key in names.items():
+        value = usage.get(key) if isinstance(usage, dict) else None
+        if type(value) is int and value >= 0:
+            total[name] = total.get(name, 0) + value
+
+
 class ClaudeStream:
     """Turn Claude Code stream-json events into text deltas and tool activity."""
 
     def __init__(self, on_delta):
         self.on_delta, self.result = on_delta, None
+
+    @property
+    def usage(self):
+        return (self.result or {}).get("usage")
 
     def feed(self, event):
         if event.get("type") == "result":
@@ -431,7 +444,7 @@ class CodexStream:
     """Turn ``codex exec --json`` events into messages and tool activity."""
 
     def __init__(self, on_delta):
-        self.on_delta, self.output, self.error = on_delta, "", None
+        self.on_delta, self.output, self.error, self.usage = on_delta, "", None, {}
 
     def feed(self, event):
         item = event.get("item") or {}
@@ -443,6 +456,13 @@ class CodexStream:
             self.on_delta(_activity(f"Web search: {item.get('query') or ''}"))
         elif event.get("type") == "item.started" and kind == "command_execution":
             self.on_delta(_activity(f"Run: {item.get('command') or ''}"))
+        elif event.get("type") == "turn.completed":
+            # Codex counts cached input and reasoning output inside these two totals.
+            _add_usage(
+                self.usage,
+                event.get("usage"),
+                {"input_tokens": "input_tokens", "output_tokens": "output_tokens"},
+            )
         elif event.get("type") in {"turn.failed", "error"}:
             error = event.get("error")
             self.error = str(
@@ -457,6 +477,7 @@ class OpenCodeStream:
 
     def __init__(self, on_delta):
         self.on_delta, self.texts, self.error, self.tools = on_delta, {}, None, set()
+        self.usage = {}
 
     @property
     def output(self):
@@ -475,9 +496,44 @@ class OpenCodeStream:
             if key not in self.texts:
                 self.on_delta(str(part["text"]) + "\n")
             self.texts[key] = str(part["text"])
+        elif part.get("type") == "step-finish":
+            # One per model call; OpenCode lists cache and reasoning tokens separately.
+            tokens = part.get("tokens") if isinstance(part.get("tokens"), dict) else {}
+            _add_usage(self.usage, tokens, {"input_tokens": "input", "output_tokens": "output"})
+            _add_usage(self.usage, tokens, {"output_tokens": "reasoning"})
+            _add_usage(
+                self.usage,
+                tokens.get("cache"),
+                {"cache_read_input_tokens": "read", "cache_creation_input_tokens": "write"},
+            )
         elif part.get("type") == "tool" and part.get("id") not in self.tools:
             self.tools.add(part.get("id"))
             self.on_delta(_tool_activity(part.get("tool"), (part.get("state") or {}).get("input")))
+
+
+STREAMS = {"claude-code": ClaudeStream, "codex": CodexStream, "opencode": OpenCodeStream}
+
+# Worker images seen on the Docker host, and until when that answer is trusted.
+_worker_images: dict[str, float] = {}
+
+
+def worker_image_missing(image) -> bool:
+    """Whether Docker says it does not have *image*. Any other answer is not proof of that."""
+    docker = shutil.which("docker")
+    if not docker or _worker_images.get(image, 0) > time.monotonic():
+        return False
+    try:
+        found = subprocess.run(
+            [docker, "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if found.returncode == 0:
+        _worker_images[image] = time.monotonic() + 300
+        return False
+    return b"no such image" in found.stderr.lower()
 
 
 class ContainerCLIProvider:
@@ -645,8 +701,7 @@ class ContainerCLIProvider:
                 )
                 if tools != "none":
                     command += ["-c", 'web_search="live"']
-                if streaming:
-                    command.append("--json")
+                command.append("--json")  # the only output that carries token counts
             elif self.name == "agy":
                 model, effort = split_model_effort(context.model_override, context.effort)
                 timeout = int(context.timeout or 600)
@@ -723,8 +778,8 @@ class ContainerCLIProvider:
                 text = stdout.decode(errors="replace")
                 success = process.returncode == 0
                 detail = stderr
-                if self.name == "opencode":
-                    parser = OpenCodeStream(lambda _delta: None)
+                if self.name in {"codex", "opencode"}:
+                    parser = STREAMS[self.name](lambda _delta: None)
                     for line in text.splitlines():
                         try:
                             event = json.loads(line)
@@ -732,7 +787,7 @@ class ContainerCLIProvider:
                             continue
                         if isinstance(event, dict):
                             parser.feed(event)
-                    text = parser.output
+                    text, usage = parser.output, parser.usage
                     success = success and not parser.error
                     detail = parser.error or detail
                 elif self.name == "claude-code":
@@ -741,7 +796,7 @@ class ContainerCLIProvider:
                     except ValueError:
                         parsed = {"is_error": True}
                     success = success and not parsed.get("is_error")
-                    text = str(parsed.get("result") or "")
+                    text, usage = str(parsed.get("result") or ""), parsed.get("usage")
                     if parsed.get("is_error") and text:
                         detail = text
                 return AgentResult(
@@ -749,6 +804,7 @@ class ContainerCLIProvider:
                     output=text,
                     error=None if success else worker_failure(detail, context.prompt),
                     provider_used=self.name,
+                    metadata={"usage": usage} if usage else {},
                 )
             except TimeoutError:
                 if probe:
@@ -783,9 +839,7 @@ class ContainerCLIProvider:
         process.stdin.write(prompt_bytes)
         await process.stdin.drain()
         process.stdin.close()
-        parser = {"claude-code": ClaudeStream, "opencode": OpenCodeStream}.get(
-            self.name, CodexStream
-        )(on_delta)
+        parser = STREAMS[self.name](on_delta)
         while line := await process.stdout.readline():
             try:
                 event = json.loads(line)
@@ -810,6 +864,7 @@ class ContainerCLIProvider:
             output=output,
             error=None if success else worker_failure(detail, prompt),
             provider_used=self.name,
+            metadata={"usage": parser.usage} if parser.usage else {},
         )
 
 

@@ -1213,7 +1213,12 @@ def test_shared_cli_failure_reports_the_cli_message(tmp_path, provider, stdout, 
 def _worker_args(provider, tools, *, stream=False):
     process = MagicMock(returncode=0)
     process.communicate = AsyncMock(
-        return_value=(b'{"result":"ok"}' if provider == "claude-code" else b"ok", b"")
+        return_value=(
+            b'{"result":"ok"}'
+            if provider == "claude-code"
+            else b'{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}',
+            b"",
+        )
     )
     lines = [
         b'{"type":"result","result":"ok"}\n'
@@ -1266,7 +1271,84 @@ def test_worker_streaming_uses_event_output_formats():
     assert claude[claude.index("--output-format") + 1] == "stream-json"
     assert "--include-partial-messages" in claude
     assert "--json" in _worker_args("codex", "web", stream=True)
-    assert "--json" not in _worker_args("codex", "web")
+    # Without events Codex prints no token counts, so every call asks for them.
+    assert "--json" in _worker_args("codex", "web")
+
+
+CLAUDE_RESULT = {
+    "type": "result",
+    "result": "ok",
+    "usage": {
+        "input_tokens": 10,
+        "cache_read_input_tokens": 200,
+        "cache_creation_input_tokens": 30,
+        "output_tokens": 5,
+    },
+}
+CODEX_EVENTS = [
+    {"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}},
+    {
+        "type": "turn.completed",
+        "usage": {"input_tokens": 240, "cached_input_tokens": 200, "output_tokens": 5},
+    },
+]
+OPENCODE_EVENTS = [
+    {"type": "text", "part": {"type": "text", "id": "t", "text": "ok"}},
+    *(
+        {
+            "type": "step_finish",
+            "part": {
+                "type": "step-finish",
+                "tokens": {"input": 5, "output": 2, "reasoning": reasoning,
+                           "cache": {"read": 100, "write": 15}},
+            },
+        }
+        for reasoning in (0, 1)
+    ),
+]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "provider,events",
+    [
+        ("claude-code", [CLAUDE_RESULT]),
+        ("codex", CODEX_EVENTS),
+        ("opencode", OPENCODE_EVENTS),
+    ],
+)
+def test_shared_workers_report_the_tokens_of_every_reply(tmp_path, provider, events, stream):
+    from nexus.core.studio_observability import normalize_usage
+
+    lines = [json.dumps(event).encode() + b"\n" for event in events]
+    process = MagicMock(returncode=0)
+    process.communicate = AsyncMock(return_value=(b"".join(lines), b""))
+    process.stdout.readline = AsyncMock(side_effect=[*lines, b""])
+    process.stderr.read = AsyncMock(return_value=b"")
+    process.stdin.drain = AsyncMock()
+    process.wait = AsyncMock(return_value=0)
+    cleanup = MagicMock(returncode=0)
+    cleanup.wait = AsyncMock(return_value=0)
+    context = ExecutionContext("test", "hello", tmp_path)
+    with (
+        patch("nexus.core.studio_team.shutil.which", return_value="/usr/bin/docker"),
+        patch(
+            "nexus.core.studio_team.asyncio.create_subprocess_exec",
+            new=AsyncMock(side_effect=[process, cleanup]),
+        ),
+    ):
+        worker = ContainerCLIProvider(provider, {}, "trusted-worker@sha256:" + "a" * 64)
+        result = asyncio.run(
+            worker.execute_agent_streaming(context, lambda text: None)
+            if stream
+            else worker.execute_agent(context)
+        )
+    assert result.success and result.output == "ok"
+    assert normalize_usage(result.metadata["usage"]) == {
+        "prompt_tokens": 240,
+        "completion_tokens": 5,
+        "total_tokens": 245,
+    }
 
 
 def test_stream_parsers_report_text_and_tool_activity():

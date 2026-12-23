@@ -6,8 +6,23 @@ small policy helpers for webhook-side decisions.
 
 import hashlib
 import hmac
+import os
 import re
 from typing import Any
+
+# The value in .env.example is public, so it protects nothing.
+_PLACEHOLDER_SECRET = "your_webhook_secret_here"
+
+
+def webhook_secret_set(secret: str | None) -> bool:
+    """Whether a real webhook secret is configured."""
+    return str(secret or "").strip() not in {"", _PLACEHOLDER_SECRET}
+
+
+def unsigned_webhooks_allowed() -> bool:
+    """Whether the operator accepts events from anyone who can reach the webhook."""
+    value = os.getenv("NEXUS_WEBHOOK_ALLOW_UNSIGNED", "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
 
 
 class GitWebhookPolicyPlugin:
@@ -221,9 +236,13 @@ class GitWebhookPolicyPlugin:
         secret: str | None,
         gitlab_token_header: str | None = None,
     ) -> bool:
-        """Verify GitHub or GitLab webhook signature/token."""
-        if not secret:
-            return True
+        """Verify GitHub or GitLab webhook signature/token.
+
+        Without a secret nobody can tell who sent an event, and events start agents, so
+        every event is refused unless NEXUS_WEBHOOK_ALLOW_UNSIGNED says otherwise.
+        """
+        if not webhook_secret_set(secret):
+            return unsigned_webhooks_allowed()
 
         if gitlab_token_header is not None:
             return hmac.compare_digest(secret, gitlab_token_header)
