@@ -11,7 +11,7 @@
       "changes": [
         "Shared workers record the tokens of every Codex, Claude Code and OpenCode reply again. They had been missing since shared workers took over these calls, so spending and token use looked lower than they were, and monthly limits could not count those calls. Earlier calls stay without a count.",
         "Studio checks before a run starts whether your sign-in has expired, the model was refused for your account or the worker image is missing, and says what to do. Auto skips a provider with such a problem, and Providers shows it.",
-        "Run alerts: choose a saved Telegram, Slack or Discord connection in Workbench under Controls, and Studio tells you when a run needs your approval, stops or finishes after more than a minute. An alert never includes your task, the answer or an error text.",
+        "Run alerts: choose a saved Telegram, Slack or Discord connection in Workbench under Controls, and Studio tells you when a run needs your approval, stops or finishes after more than a minute. An alert never includes your task, the answer or an error text. The guided connection setup has an Allow sending messages checkbox for this.",
         "Git webhooks need a secret. Without one, or with the example value, every event is refused instead of accepted from anyone who can reach the webhook."
       ],
       "limitations": [

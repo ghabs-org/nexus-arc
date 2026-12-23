@@ -321,7 +321,7 @@ function renderAlerts(data){
     :data.problem?data.problem
     :chosen?`Alerts go to ${chosen.name} (${chosen.service}).`
     :data.connections.length?"Alerts are off."
-    :"Alerts are off. Add a Telegram, Slack or Discord connection with the send action in Connections first.";
+    :"Alerts are off. They need an enabled Telegram, Slack or Discord connection that may send messages. Set one up in Connectors, or edit a saved one and add send to its allowed actions.";
   form.elements.connector_id.innerHTML=`<option value="">No alerts</option>`+data.connections.map(item=>`<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} (${escapeHtml(item.service)})</option>`).join("");
   form.elements.connector_id.value=chosen?data.connector_id:"";
   form.querySelectorAll('[name="events"]').forEach(box=>{box.checked=data.events.includes(box.value);});

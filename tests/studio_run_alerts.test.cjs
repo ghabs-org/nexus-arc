@@ -56,7 +56,7 @@ test("Alerts are off until a connection is chosen and saved", async () => {
 test("The panel says what is missing", () => {
   const page = load();
   page.context.renderAlerts({ ...setting, connections: [] });
-  assert.match(page.status.textContent, /Add a Telegram, Slack or Discord connection/);
+  assert.match(page.status.textContent, /edit a saved one and add send to its allowed actions/);
   page.context.renderAlerts({ ...setting, connector_id: "gone" });
   assert.match(page.status.textContent, /no longer available/);
   assert.equal(page.connector.value, "");

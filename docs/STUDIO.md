@@ -308,7 +308,8 @@ In **Workbench, Controls, Run alerts**, each person chooses a saved Telegram, Sl
 Discord connection and when to hear from Studio: a run needs approval, stops before it
 finishes, or finishes after more than a minute. **Send a test alert** checks the connection.
 
-The connection must be enabled and have the `send` action. In a shared workspace a
+The connection must be enabled and allowed to send: tick **Allow sending messages** in the
+guided setup, or add `send` to the allowed actions of a saved connection. In a shared workspace a
 connection with `credential_scope` set to `service` uses the token in the server
 environment variable named in `token_env`, and only owners can use it for alerts.
 
@@ -405,7 +406,8 @@ save disabled, read-only check, then explicit enable. Saved connections offer
 **Setup guide** to resume. Only configuration references are stored, never entered
 secret values. Git checks list issues, HTTP performs GET, SQLite inspects its schema,
 and MCP discovers tools without calling them. Messaging checks confirm configuration
-only; they do not send messages or certify remote authorization. Successful checks
+only; they do not send messages or certify remote authorization. A messaging
+connection may send only if you tick **Allow sending messages**. Successful checks
 bind to the exact configuration revision and account; editing settings invalidates
 that proof. Team setup requires owner access and links to the existing Nexus login
 and account service. Bot registrations and service/OAuth consent still happen in
