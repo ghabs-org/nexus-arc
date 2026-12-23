@@ -21,6 +21,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Git webhooks need a secret** — Without `WEBHOOK_SECRET`, or with the example value, the
   webhook refuses every event. It used to accept them from anyone who could reach it. Set
   `NEXUS_WEBHOOK_ALLOW_UNSIGNED=true` only for local tests.
+- **Smaller bot image** — It no longer contains the NVIDIA packages, about 4 GB, and transcribes
+  voice messages on the processor. Build with an empty `TORCH_INDEX_URL` to use a graphics card.
+- **Bot image builds** — A change to the code no longer reinstalls the bot's packages, so later
+  builds on the same machine are much shorter and add little to the disk.
 
 ### Fixed
 
