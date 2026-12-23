@@ -9,6 +9,13 @@ import pytest
 from nexus.agents.base import AgentContext, AgentOutput, BaseAgent
 from nexus.agents.coordinator import Coordinator, _call_nexus_router
 
+
+@pytest.fixture(autouse=True)
+def no_live_router(monkeypatch):
+    """A Coordinator defaults to the router on this machine; nothing listens on port 9."""
+    monkeypatch.setenv("NEXUS_ROUTER_URL", "http://127.0.0.1:9")
+
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
