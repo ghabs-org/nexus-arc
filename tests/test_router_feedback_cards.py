@@ -248,3 +248,27 @@ async def test_back_restores_complete_task_menu_without_submitting(task):
             [(b.label, b.callback_data) for b in row] for row in original['buttons']
         ]
     assert calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recipient,sent", [("42", True), ("-10042", True), ("lampo", False), ("", False)])
+async def test_cards_only_go_to_telegram_chats(monkeypatch, recipient, sent):
+    posted = []
+    monkeypatch.setattr(feedback_service, "feedback_enabled", lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        feedback_service, "extract_feedback_meta", lambda *_a, **_k: {"decision_id": "dec-1"}
+    )
+    monkeypatch.setattr(
+        feedback_service,
+        "send_feedback_prompt_to_telegram_user",
+        lambda **message: posted.append(message["chat_id"]) or (True, "7"),
+    )
+    monkeypatch.setattr(feedback_service, "store_external_pending_feedback", lambda **_k: None)
+    monkeypatch.setattr(feedback_service, "register_feedback_token", lambda **_k: None)
+
+    result = await feedback_service.maybe_send_feedback_prompt_external(
+        telegram_user_id=recipient, feedback_config={}, result={}
+    )
+
+    assert result is sent
+    assert posted == ([recipient] if sent else [])

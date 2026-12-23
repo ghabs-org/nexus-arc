@@ -90,6 +90,7 @@ from nexus.core.auth import register_onboarding_message as _svc_register_onboard
 from nexus.core.auth import (
     start_provider_account_login_for_nexus as _svc_start_provider_account_login_for_nexus,
 )
+from nexus.core.command_bridge.operator import BridgeOperatorService
 from nexus.core.command_contract import (
     validate_command_parity,
     validate_required_command_interface,
@@ -233,6 +234,9 @@ from nexus.core.handlers.ops_command_handlers import (
 )
 from nexus.core.handlers.ops_command_handlers import (
     audit_handler as ops_audit_handler,
+)
+from nexus.core.handlers.ops_command_handlers import (
+    doctor_handler as ops_doctor_handler,
 )
 from nexus.core.handlers.ops_command_handlers import (
     direct_handler as ops_direct_handler,
@@ -902,6 +906,9 @@ def _ops_handler_deps() -> OpsHandlerDeps:
         append_message=append_message,
         create_chat=create_chat,
         requester_context_builder=_requester_context_for_telegram_user_id,
+        run_doctor=BridgeOperatorService(
+            workflow_state_plugin_kwargs=_WORKFLOW_STATE_PLUGIN_KWARGS
+        ).doctor,
     )
 
 
@@ -2383,6 +2390,12 @@ async def fuse_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+@rate_limited("stats")
+async def doctor_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Check OpenClaw, or the model router with ``/doctor router``."""
+    await ops_doctor_handler(_build_telegram_interactive_ctx(update, context), _ops_handler_deps())
+
+
 async def audit_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Display workflow audit trail for an issue (timeline of state changes, agent launches, etc)."""
     await ops_audit_handler(_build_telegram_interactive_ctx(update, context), _ops_handler_deps())
@@ -2685,6 +2698,7 @@ def main():
             "feature_list_handler": feature_list_handler,
             "feature_forget_handler": feature_forget_handler,
             "sessions_handler": sessions_handler,
+            "doctor_handler": doctor_handler,
             "chat_menu_handler": chat_menu_handler,
             "chat_agents_handler": chat_agents_handler,
             "chat_callback_handler": chat_callback_handler,

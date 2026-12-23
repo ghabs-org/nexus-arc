@@ -18,10 +18,6 @@ initialize_runtime(configure_logging=False)
 
 from nexus.core.config import ORCHESTRATOR_CONFIG, PROJECT_CONFIG
 
-# Centralized dependency injection factories
-from dependencies import (
-    get_hands_free_routing_handler_deps,
-)
 from nexus.core.orchestration.ai_orchestrator import get_orchestrator
 
 
@@ -117,11 +113,11 @@ async def main() -> None:
 def _bind_handlers(plugin: InteractiveClientPlugin, command_router: CommandRouter) -> None:
     """Bind all platform-agnostic handlers to a specific plugin instance."""
 
-    routing_deps = get_hands_free_routing_handler_deps()
+    routing_deps = command_router.hands_free_deps
     command_router.bind_plugin(plugin)
 
     # Catch-all text message handler
-    from nexus.core.handlers.inbox_routing_handler import route_hands_free_text
+    from nexus.core.handlers.hands_free_routing_handler import route_hands_free_text
 
     async def _message_handler(
         *,

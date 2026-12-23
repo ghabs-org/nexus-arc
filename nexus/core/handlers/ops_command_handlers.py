@@ -353,6 +353,11 @@ def _format_doctor_payload(payload: dict[str, Any], *, fix_requested: bool) -> s
         lines.append(f"Target: `{target}`")
         lines.append(f"OpenClaw installed: `{'yes' if openclaw.get('installed') else 'no'}`")
         lines.append(f"OpenClaw healthy: `{'yes' if openclaw.get('healthy') else 'no'}`")
+        for item in oc_checks:
+            if isinstance(item, dict) and str(item.get("status")) in {"warning", "error"}:
+                detail = str(item.get("summary") or "").strip()
+                if detail:
+                    lines.append(f"• {detail[:200]}")
         lines.append(f"Runtime warnings: `{warning_count}`")
         lines.append(f"Runtime errors: `{error_count}`")
         lines.append(f"Recent incidents: `{count}`")

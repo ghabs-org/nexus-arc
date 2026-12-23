@@ -28,10 +28,7 @@ jobs:
       # Pinned: a new Ruff release can add rules. Raise it together with the fixes it asks for.
       - run: python -m pip install ruff==0.17.8
       - run: ruff check nexus
-      # dependencies.py is excluded: it has had undefined names since it was split off.
-      - run: >-
-          ruff check --select F821 examples/nexus-bot/src
-          --exclude examples/nexus-bot/src/dependencies.py
+      - run: ruff check --select F821 examples/nexus-bot/src
 
   javascript:
     name: Studio JavaScript

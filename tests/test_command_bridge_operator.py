@@ -471,3 +471,33 @@ async def test_workflow_summary_includes_blocker_context_for_paused_workflow(ope
     assert any(item["type"] == "workflow_paused" for item in payload["blockers"])
     assert "paused" in str(payload["reason"]).lower()
     assert "inspect blockers" in payload["suggested_actions"]
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_the_openclaw_check_looks_on_this_machine_first(operator_service, monkeypatch, running):
+    asked = []
+
+    class _Reply:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def read(self):
+            return b'{"ok": true, "status": "live"}'
+
+    def _open(url, timeout):
+        asked.append(url)
+        if not running:
+            raise OSError("refused")
+        return _Reply()
+
+    monkeypatch.setattr("nexus.core.command_bridge.operator.shutil.which", lambda _name: None)
+    monkeypatch.setattr("nexus.core.command_bridge.operator.urllib.request.urlopen", _open)
+
+    snapshot = operator_service._openclaw_health_snapshot()
+
+    assert asked[0] == "http://127.0.0.1:18789/healthz"
+    assert snapshot["healthy"] is running
+    assert len(asked) == (1 if running else 3)

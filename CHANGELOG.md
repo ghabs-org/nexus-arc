@@ -21,6 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **False alarm when the Telegram bot starts** — `NEXUS_STARTUP_TOOL_CHECK=false` skips the
   AI CLI check where agents run on another host. The host Compose file sets it and shares
   the framework's file storage with the bot.
+- **`/doctor` in Telegram** — The command was listed but had no handler. The OpenClaw check
+  now also looks on the machine it runs on, where it used to report a running gateway as
+  not installed, and the reply names each problem it found.
+- **Routing feedback cards** — They are only sent to Telegram chats, no longer to agents.
+- **Example interactive agent** — It starts again. Its unused `dependencies.py` is removed.
 
 ### Added
 

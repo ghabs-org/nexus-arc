@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import tempfile
 import time
 import urllib.error
@@ -698,6 +699,11 @@ def send_feedback_prompt_to_telegram_user(
         return (False, str(exc))
 
 
+def is_telegram_chat_id(value: Any) -> bool:
+    """Agents and web chats send requests too, but have no Telegram chat to answer in."""
+    return bool(re.fullmatch(r"-?[0-9]+", str(value or "").strip()))
+
+
 async def maybe_send_feedback_prompt_external(
     *,
     telegram_user_id: str,
@@ -707,6 +713,9 @@ async def maybe_send_feedback_prompt_external(
     source_channel: str = "openclaw",
 ) -> bool:
     if not feedback_enabled(feedback_config, surface="telegram"):
+        return False
+    if not is_telegram_chat_id(telegram_user_id):
+        LOGGER.debug("No feedback card for %s: not a Telegram user", telegram_user_id)
         return False
     meta = extract_feedback_meta(
         result,

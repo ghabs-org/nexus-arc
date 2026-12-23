@@ -794,12 +794,11 @@ class BridgeOperatorService:
         checks: list[dict[str, Any]] = []
 
         if not openclaw_bin:
-            gateway_probe = _fetch_json(
-                "http://host.docker.internal:18789/healthz",
-                timeout=3.0,
-            ) or _fetch_json(
-                "http://172.17.0.1:18789/healthz",
-                timeout=3.0,
+            # This machine first: services and host-network containers reach it there.
+            gateway_probe = (
+                _fetch_json("http://127.0.0.1:18789/healthz", timeout=3.0)
+                or _fetch_json("http://host.docker.internal:18789/healthz", timeout=3.0)
+                or _fetch_json("http://172.17.0.1:18789/healthz", timeout=3.0)
             )
             if isinstance(gateway_probe, dict) and gateway_probe.get("ok") is True:
                 checks.append(
