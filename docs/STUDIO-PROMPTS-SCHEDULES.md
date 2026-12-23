@@ -51,6 +51,27 @@ replayed automatically. This preserves uncertain-effect policy and does not clai
 exactly-once execution in external systems. File mode remains one Studio process;
 multiple workers use SQL mode and shared definition/artifact storage.
 
+## Runs that cannot start
+
+A schedule that cannot start its run is listed first under **Schedule activity** and in the
+**Approval inbox**, with the reason. Its owner also gets a [run alert](STUDIO.md#run-alerts)
+when alerts for stopped runs are on: once from a day before the run, and once when it did
+not start. A schedule that runs every few minutes sends at most one of each a day.
+
+| Reason | What happens to the run |
+|---|---|
+| Its build is not activated, or something it uses changed or is missing | It keeps its due time and starts as soon as this is solved. Pause the schedule first if you no longer want it |
+| The previous run still waits for an answer | It starts when that run ends |
+| An expired sign-in, a refused model, a missing worker image or lost access | It is skipped. A recurring schedule continues with its next date |
+
+Activation is checked continuously. Sign-ins, models and the worker image are checked every
+ten minutes from a day before the run, from local facts only: no provider is called, so a
+problem that nobody has met yet can still stop a run. Other workspace members see that a
+schedule is blocked but not why; workspace owners and the schedule's owner see the reason.
+
+The state is kept in `schedule-problems` records. `GET /api/schedule-state` returns it as
+`problems`, and `schedule-state` timing records are not changed by it.
+
 Additive HTTP contracts are checked in at
 `postman/contracts/studio-calendar.yaml`:
 

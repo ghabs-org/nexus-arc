@@ -166,3 +166,51 @@ def test_the_studio_image_can_send_through_every_alert_service():
     extras = re.search(r"/nexus-arc\[([^\]]+)\]", dockerfile)[1].split(",")
     assert {"telegram", "slack"} <= set(extras)
     assert '"aiohttp' in dockerfile  # Discord sends through aiohttp.
+
+
+def wait_since(studio, identity, **age):
+    path = studio._path("run-alert-reminders", identity)
+    row = studio._read(path)
+    key = "last" if row.get("last") else "since"
+    studio._write(path, {**row, key: (datetime.now(UTC) - timedelta(**age)).isoformat()})
+
+
+def test_a_waiting_approval_is_repeated_after_hours_and_then_daily(studio):
+    turn_on(studio)
+    run = add_run(studio, kind="workflow", workflow_id="deploy")
+    gate = [{"id": "g", "name": "Go live"}]
+    studio._update_run(run, status="waiting", awaiting_approval=gate)
+    assert studio.run_alerts.tick() == 1 and studio.run_alerts.tick() == 0
+    wait_since(studio, run, hours=5)
+    assert studio.run_alerts.tick() == 1 and studio.run_alerts.tick() == 0
+    assert studio.sent[-1][1].startswith("Workflow deploy has been waiting for your approval for 5 hours.")
+    wait_since(studio, run, hours=20)
+    assert studio.run_alerts.tick() == 0
+    for _ in range(10):
+        if studio.records("run-alert-reminders"):
+            wait_since(studio, run, hours=25)
+        studio.run_alerts.tick()
+    assert len(studio.sent) == 1 + 7  # Then it stops
+
+    studio._update_run(run, status="running", awaiting_approval=[])
+    studio._update_run(run, status="waiting", awaiting_approval=gate)
+    studio._update_run(run, status="running", awaiting_approval=[])
+    studio.run_alerts.tick()
+    assert not studio.records("run-alert-reminders")  # Answered
+
+
+def test_reminders_can_be_changed_or_switched_off(studio):
+    assert turn_on(studio)["remind_hours"] == 4
+    with pytest.raises(ValueError, match="when to repeat"):
+        studio.run_alerts.save(
+            {"revision": 1, "connector_id": "phone", "events": ["approval"], "remind_hours": 3}, None
+        )
+    saved = studio.run_alerts.save(
+        {"revision": 1, "connector_id": "phone", "events": ["approval"], "remind_hours": 0}, None
+    )
+    assert saved["remind_hours"] == 0 and turn_on(studio)["remind_hours"] == 0
+    run = add_run(studio, kind="workflow", workflow_id="deploy")
+    studio._update_run(run, status="waiting", awaiting_approval=[{"id": "g", "name": "Go"}])
+    studio.run_alerts.tick()
+    wait_since(studio, run, hours=50)
+    assert studio.run_alerts.tick() == 0

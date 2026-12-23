@@ -28,6 +28,10 @@ SIGN_IN_REFUSED = re.compile(
 class ProviderNotReadyError(ValueError):
     """The run cannot work as asked. The message says what to change."""
 
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
 
 def login_expired(env, now=None) -> bool:
     """Whether Claude Code's saved login can no longer be renewed."""
@@ -134,7 +138,7 @@ class StudioRunChecks:
     def require(self, identity, provider, model=None):
         found = self.problem(identity, provider, model)
         if found:
-            raise ProviderNotReadyError(found["message"])
+            raise ProviderNotReadyError(found["message"], found["code"])
 
     def explain(self, provider, message):
         """Add what to do to a refused sign-in."""
@@ -173,7 +177,31 @@ class StudioRunChecks:
                 checked[key] = self.problem(identity, provider, model)
             if checked[key]:
                 message = checked[key]["message"]
-                raise ProviderNotReadyError(f"Agent {agent}: {message}" if agent else message)
+                raise ProviderNotReadyError(
+                    f"Agent {agent}: {message}" if agent else message, checked[key]["code"]
+                )
+
+    def before_schedule(self, data, owner):
+        """Raise what is known to stop this schedule's run, without starting it."""
+        from nexus.core.studio_agent_settings import pin_agents
+
+        payload = {"requester_nexus_id": owner, "agent_snapshots": self.studio.versions.snapshots()}
+        if data["target_kind"] == "workflow":
+            payload.update(
+                kind="workflow",
+                workflow_id=data["target_id"],
+                workflow_snapshot=self.studio.definition("workflows", data["target_id"]),
+                workflow_snapshots={
+                    item["id"]: item["document"]
+                    for item in self.studio.definitions("workflows")
+                    if item.get("document")
+                },
+            )
+        else:
+            payload["kind"] = "chat"
+            if data["target_id"] not in {"studio-assistant", "general-assistant"}:
+                payload["agent_id"] = data["target_id"]
+        self.before_start(payload, pin_agents(self.studio, payload))
 
     def apply(self, inventory, identity=None):
         """Show known problems on the provider list, and leave those providers out of Auto."""

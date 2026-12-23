@@ -325,12 +325,13 @@ function renderAlerts(data){
   form.elements.connector_id.innerHTML=`<option value="">No alerts</option>`+data.connections.map(item=>`<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)} (${escapeHtml(item.service)})</option>`).join("");
   form.elements.connector_id.value=chosen?data.connector_id:"";
   form.querySelectorAll('[name="events"]').forEach(box=>{box.checked=data.events.includes(box.value);});
+  form.elements.remind_hours.value=String(data.remind_hours);
   form.querySelector('[value="test"]').disabled=!chosen;
 }
 async function submitAlerts(form,action){
   if(action==="test"){await api("/api/workbench/runalerts/test",{});notify("Test alert sent.");return;}
   const events=[...form.querySelectorAll('[name="events"]')].filter(box=>box.checked).map(box=>box.value);
-  renderAlerts(await api("/api/workbench/runalerts/save",{revision:wb.alerts.revision,connector_id:form.elements.connector_id.value,events}));
+  renderAlerts(await api("/api/workbench/runalerts/save",{revision:wb.alerts.revision,connector_id:form.elements.connector_id.value,events,remind_hours:Number(form.elements.remind_hours.value)}));
   notify("Alerts saved.");
 }
 function retentionDays(form){return form.elements.days.value===""?null:Number(form.elements.days.value);}

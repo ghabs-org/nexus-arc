@@ -94,6 +94,22 @@ class StudioInbox:
                     "#workbench/campaigns",
                     {"campaign": campaign},
                 )
+        from nexus.core.studio_schedules import StudioSchedules
+
+        for problem in StudioSchedules(self.studio).problems(actor):
+            if problem["code"] != "hidden":
+                add(
+                    "schedule",
+                    {
+                        **problem,
+                        "status": "did not start" if problem["late"] else "cannot start",
+                        "updated_at": problem["since"],
+                    },
+                    problem["name"],
+                    [],
+                    "#schedules",
+                    {"schedule": problem},
+                )
         for scope, state, title, status in self.studio.spend_limits.inbox_items(actor):
             add(
                 "spend",

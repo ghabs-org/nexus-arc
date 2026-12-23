@@ -163,6 +163,13 @@ PLATFORM_COMMANDS: dict[str, set[str]] = {
 }
 
 
+# Commands that one platform has on purpose. They are not reported as drift.
+PLATFORM_ONLY_COMMANDS: dict[str, set[str]] = {
+    "telegram": {"sessions"},
+    "discord": set(),
+}
+
+
 def is_parity_strict_enabled() -> bool:
     """Return whether strict command parity enforcement is enabled."""
     return os.getenv("COMMAND_PARITY_STRICT", "false").strip().lower() == "true"
@@ -173,8 +180,8 @@ def get_command_parity_report() -> dict[str, set[str]]:
     telegram = set(PLATFORM_COMMANDS.get("telegram", set()))
     discord = set(PLATFORM_COMMANDS.get("discord", set()))
     return {
-        "telegram_only": telegram - discord,
-        "discord_only": discord - telegram,
+        "telegram_only": telegram - discord - PLATFORM_ONLY_COMMANDS["telegram"],
+        "discord_only": discord - telegram - PLATFORM_ONLY_COMMANDS["discord"],
         "shared": telegram & discord,
     }
 

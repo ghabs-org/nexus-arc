@@ -35,3 +35,7 @@ def test_validate_command_parity_strict_raises_on_mismatch():
 
 def test_validate_required_command_interface_passes_for_required_set():
     command_contract.validate_required_command_interface()
+
+
+def test_sessions_is_telegram_only_on_purpose():
+    assert command_contract.validate_command_parity(strict=True)["telegram_only"] == set()

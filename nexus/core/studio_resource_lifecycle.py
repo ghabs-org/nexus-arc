@@ -14,6 +14,14 @@ from nexus.core.studio_knowledge import owner
 EXTERNAL = {"connectors", "entrypoints", "schedules", "externalagents"}
 
 
+class ResourceNotReadyError(ValueError):
+    """A saved resource is ``inactive``, or was ``changed`` after its activation."""
+
+    def __init__(self, message, code, key):
+        super().__init__(message)
+        self.code, self.key = code, key
+
+
 def component_key(kind, identity):
     from nexus.core.studio import _identity
     from nexus.core.studio_catalog import KINDS
@@ -687,9 +695,11 @@ class StudioResourceLifecycle:
             seen.add(current)
             marker = self.marker(current)
             if marker and not marker.get("active"):
-                raise ValueError(
+                raise ResourceNotReadyError(
                     f"Resource is inactive: {current}. Review and activate its "
-                    "saved build before running"
+                    "saved build before running",
+                    "inactive",
+                    current,
                 )
             value = self.current(current)
             revisions[current] = {"value": digest(value), "lifecycle": marker}
@@ -698,9 +708,11 @@ class StudioResourceLifecycle:
                 and marker.get("content_digest")
                 and marker["content_digest"] != content_digest(current.split(":", 1)[0], value)
             ):
-                raise ValueError(
+                raise ResourceNotReadyError(
                     f"Resource changed since activation: {current}. Review and "
-                    "activate its current revision"
+                    "activate its current revision",
+                    "changed",
+                    current,
                 )
             for child in dependencies(current.split(":", 1)[0], value):
                 visit(child)

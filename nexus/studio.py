@@ -889,12 +889,19 @@ def make_studio_handler(
                 if route.startswith("/api/workflows/") and route.endswith("/validate"):
                     return self.send_payload(200, service.validate_workflow(route.split("/")[-2]))
                 if route in {"/api/evaluation-reports", "/api/schedule-state"}:
+                    from nexus.core.studio_schedules import StudioSchedules
+
                     return self.send_payload(
                         200,
                         {
                             "items": self.visible_records(parts[1])
                             if parts[1] == "evaluation-reports"
-                            else service.records(parts[1])
+                            else service.records(parts[1]),
+                            **(
+                                {"problems": StudioSchedules(service).problems(self.actor)}
+                                if parts[1] == "schedule-state"
+                                else {}
+                            ),
                         },
                     )
                 if route.startswith("/api/evaluation-reports/"):

@@ -308,12 +308,18 @@ In **Workbench, Controls, Run alerts**, each person chooses a saved Telegram, Sl
 Discord connection and when to hear from Studio: a run needs approval, stops before it
 finishes, or finishes after more than a minute. **Send a test alert** checks the connection.
 
+An approval that nobody answers is announced again after 4 hours and then once a day, for
+seven reminders at most. **Remind me about a waiting approval** changes this or turns it off.
+
+**Stops before it finishes** also covers scheduled runs that cannot start. See
+[Runs that cannot start](STUDIO-PROMPTS-SCHEDULES.md#runs-that-cannot-start).
+
 The connection must be enabled and allowed to send: tick **Allow sending messages** in the
 guided setup, or add `send` to the allowed actions of a saved connection. In a shared workspace a
 connection with `credential_scope` set to `service` uses the token in the server
 environment variable named in `token_env`, and only owners can use it for alerts.
 
-An alert names the run and links to Studio. It never includes the task, the answer or an
+An alert names the run or schedule and links to Studio. It never includes the task, the answer or an
 error text. Each alert is sent at most once: a failed send is shown in the panel and not
 repeated, because the messaging service may still have accepted it.
 

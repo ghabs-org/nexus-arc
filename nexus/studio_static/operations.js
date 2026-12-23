@@ -269,6 +269,10 @@ function operationActions(item){
   if(library.kind==="schedules")return badge(item.data.target_kind==="workflow"?"Workflow":"Agent")+badge(item.data.enabled?"Enabled":"Paused",item.data.enabled?"ready":"")+`<button class="secondary" data-schedule-toggle="${escapeHtml(item.id)}">${item.data.enabled?"Pause":"Enable schedule"}</button><button class="secondary" data-schedule-details="${escapeHtml(item.id)}">Dates & history</button>`;
   return "";
 }
+function scheduleProblem(problem){
+  const when=problem.due_at?" on "+new Date(problem.due_at).toLocaleString():"";
+  return `<p><strong>${problem.late?"Did not start":"Cannot start"}${escapeHtml(when)}</strong><br>${escapeHtml(problem.message)}</p>`;
+}
 async function refreshOperationResults(){
   const root=$("operation-results");root.replaceChildren();
   if(["evaluations","experiments"].includes(library.kind)){
@@ -279,8 +283,8 @@ async function refreshOperationResults(){
     const remote=(await api("/api/workbench/externalagents")).runs;
     root.innerHTML='<h2>Remote tasks</h2>'+remote.map(item=>`<article class="library-row"><div><h3>${escapeHtml(item.agent_id)}</h3><p>${escapeHtml(item.status)} · ${escapeHtml(item.task_id||"Remote task ID not acknowledged")}</p></div><div class="card-actions">${["input-required","auth-required"].includes(item.status)?`<button data-remote-continue="${escapeHtml(item.id)}">Provide input</button>`:""}${item.task_id?`<button class="secondary" data-remote-refresh="${escapeHtml(item.id)}">Refresh remote status</button>`:""}${item.task_id&&!["completed","failed","canceled","cancelled","rejected"].includes(item.status)?`<button class="secondary" data-remote-cancel="${escapeHtml(item.id)}">Cancel remote task</button>`:""}${item.callback_id?`<button class="secondary" data-remote-callbacks="${escapeHtml(item.id)}">Callback updates</button>`:""}<button class="secondary" data-run="${escapeHtml(item.id)}">Details</button></div></article>`).join("");
   }else if(library.kind==="schedules"){
-    const states=(await api("/api/schedule-state")).items;
-    root.innerHTML=`<div class="operation-heading"><h2>Schedule activity</h2><button class="secondary" id="refresh-operation-results">Refresh activity</button></div>`+(states.length?states.map(state=>`<article class="library-row"><div><h3>${escapeHtml(state.id)}</h3><p>${state.last_error?escapeHtml(state.last_error):state.next_run_at?"Next run: "+escapeHtml(new Date(state.next_run_at).toLocaleString()):"One-time occurrence claimed"}</p></div>${state.run_id?`<button class="secondary" data-run="${escapeHtml(state.run_id)}">Run details</button>`:""}</article>`).join(""):'<p>No schedule occurrences yet.</p>');
+    const {items:states,problems=[]}=await api("/api/schedule-state");
+    root.innerHTML=`<div class="operation-heading"><h2>Schedule activity</h2><button class="secondary" id="refresh-operation-results">Refresh activity</button></div>`+problems.map(problem=>`<article class="library-row"><div><h3>${escapeHtml(problem.name)}</h3>${scheduleProblem(problem)}</div>${badge("Needs attention")}</article>`).join("")+(states.length?states.map(state=>`<article class="library-row"><div><h3>${escapeHtml(state.id)}</h3><p>${state.last_error?escapeHtml(state.last_error):state.next_run_at?"Next run: "+escapeHtml(new Date(state.next_run_at).toLocaleString()):"One-time occurrence claimed"}</p></div>${state.run_id?`<button class="secondary" data-run="${escapeHtml(state.run_id)}">Run details</button>`:""}</article>`).join(""):problems.length?"":'<p>No schedule occurrences yet.</p>');
   }
 }
 async function runEvaluation(id,variants,experimentId=null){

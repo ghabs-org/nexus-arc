@@ -72,7 +72,8 @@ unreviewed edits or revoked execution access block activation. New chat/workflow
 delegation, evaluation and external-agent launches honor component markers.
 Connection invocation, entrypoint authorization and scheduled dispatch honor their
 own markers too. Individual enabled toggles cannot bypass build activation.
-An inactive schedule retains its due time until its build can activate.
+An inactive schedule retains its due time until its build can activate, and is shown as a
+[run that cannot start](STUDIO-PROMPTS-SCHEDULES.md#runs-that-cannot-start).
 
 Refinement retires removed external exposures in the same release. Rollback
 restores a selected saved proposal and its configuration as a new inactive build

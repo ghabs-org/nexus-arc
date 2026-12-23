@@ -1,7 +1,8 @@
-"""Messages to a person when one of their runs needs them or ends.
+"""Messages to a person when one of their runs needs them, ends or cannot start.
 
 Each person picks one of the saved Telegram, Slack or Discord connections. The message
-names the run and links to Studio; it never carries the task, the answer or an error text.
+names the run or schedule and links to Studio; it never carries the task, the answer or
+an error text. An approval that nobody answers is repeated after a while, then once a day.
 
 An alert is saved together with the status that caused it, so a restart does not lose it.
 Each one is sent at most once: when a send fails, the messaging service may still have
@@ -16,12 +17,30 @@ import logging
 import threading
 import uuid
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 log = logging.getLogger(__name__)
 EVENTS = ("approval", "failed", "completed")
 SERVICES = {"telegram": "Telegram", "slack": "Slack", "discord": "Discord"}
 QUIET_SECONDS = 60  # A run that succeeds sooner was most likely watched
 EXPIRES = timedelta(hours=6)  # Older alerts say nothing useful any more
+REMIND_HOURS = (0, 1, 4, 24)  # 0 is never
+REMIND_AGAIN = timedelta(hours=24)
+REMINDERS = 7  # Per waiting approval
+# Why a scheduled run cannot start, without names or text from the run itself
+SCHEDULE_REASONS = {
+    "inactive": "the build it uses is not activated",
+    "changed": "something it uses changed after it was activated",
+    "missing": "something it uses no longer exists",
+    "previous": "its previous run is still waiting for an answer",
+    "sign_in": "a provider sign-in has expired",
+    "model": "a provider refused the chosen model",
+    "worker_image": "the worker image is missing on the server",
+    "access": "its owner may no longer run work here",
+    "setup": "its settings need a review",
+}
+# A run stopped by one of these keeps its due time
+HELD = {"inactive", "changed", "missing", "previous"}
 KINDS = {
     "chat": "Conversation",
     "workflow": "Workflow",
@@ -53,7 +72,13 @@ class StudioRunAlerts:
     def config(self, owner):
         path = self._path(owner)
         saved = self.studio._read(path) if path.exists() else {}
-        return {"revision": 0, "connector_id": "", "events": ["approval", "failed"], **saved}
+        return {
+            "revision": 0,
+            "connector_id": "",
+            "events": ["approval", "failed"],
+            "remind_hours": 4,
+            **saved,
+        }
 
     def _connections(self):
         for item in self.studio.catalog.list("connectors"):
@@ -91,6 +116,7 @@ class StudioRunAlerts:
         return {
             "connector_id": config["connector_id"],
             "events": config["events"],
+            "remind_hours": config["remind_hours"],
             "revision": config["revision"],
             "problem": config.get("problem"),
             "connections": choices,
@@ -113,12 +139,16 @@ class StudioRunAlerts:
             current = self.config(owner)
             if payload.get("revision") != current["revision"]:
                 raise ValueError("This setting changed. Refresh before saving")
+            remind = payload.get("remind_hours", current["remind_hours"])
+            if type(remind) is not int or remind not in REMIND_HOURS:
+                raise ValueError("Choose when to repeat an alert about a waiting approval")
             self.studio._write(
                 self._path(owner),
                 {
                     "owner_id": owner,
                     "connector_id": connector,
                     "events": [event for event in EVENTS if event in events],
+                    "remind_hours": remind,
                     "revision": current["revision"] + 1,
                     "updated_at": datetime.now(UTC).isoformat(),
                 },
@@ -157,29 +187,110 @@ class StudioRunAlerts:
         if event is None:
             return
         owner = run.get("requester_nexus_id")
+        if event == "approval":
+            self.studio._write(
+                self.studio._path("run-alert-reminders", run["id"]),
+                {
+                    "id": run["id"],
+                    "owner_id": owner,
+                    "since": datetime.now(UTC).isoformat(),
+                    "sent": 0,
+                },
+            )
+        self._queue(owner, event, run_id=run["id"])
+
+    def _queue(self, owner, event, **values):
+        """Save an alert for sending. False when this person does not want it."""
         config = self.config(owner)
         if not config["connector_id"] or event not in config["events"]:
-            return
+            return False
         identity = uuid.uuid4().hex
         self.studio._write(
             self.studio._path("run-alert-queue", identity),
             {
                 "id": identity,
-                "run_id": run["id"],
                 "owner_id": owner,
                 "event": event,
                 "status": "queued",
                 "created_at": datetime.now(UTC).isoformat(),
+                **values,
             },
         )
         self.wake.set()
+        return True
 
-    def _text(self, run, event):
+    def schedule_problem(self, item, problem):
+        """A scheduled run cannot start, or did not start. Part of the ``failed`` alerts."""
+        return self._queue(
+            item.get("owner_id"),
+            "failed",
+            schedule_id=item["id"],
+            code=problem["code"],
+            due_at=problem["due_at"],
+            late=problem["late"],
+        )
+
+    def _schedule_text(self, row):
+        """The message about a schedule, or None when it is solved by now."""
+        item = self.studio.catalog.get("schedules", row["schedule_id"], archived=True)
+        path = self.studio._path("schedule-problems", row["schedule_id"])
+        problem = self.studio._read(path) if path.exists() else {}
+        if item["archived"] or not item["data"]["enabled"] or problem.get("code") != row["code"]:
+            return None
+        zone = item["data"].get("timezone") or "UTC"
+        due = datetime.fromisoformat(row["due_at"]).astimezone(ZoneInfo(zone))
+        when = f"{due:%a} {due.day} {due:%b}, {due:%H:%M} ({zone})"
+        verb = "did not start" if row["late"] else "will not be able to start"
+        text = f"Schedule {item['name']} {verb} on {when}: {SCHEDULE_REASONS[row['code']]}."
+        if row["late"] and row["code"] in HELD:
+            text += " It starts as soon as this is solved. Pause the schedule if you no longer want it."
+        if self.studio.team:
+            text += f"\n{self.studio.team.public_url.rstrip('/')}/#schedules"
+        return text
+
+    def _remind(self, now=None):
+        """Queue another alert for approvals that are still waiting."""
+        now = now or datetime.now(UTC)
+        for listed in self.studio.records("run-alert-reminders", limit=None):
+            path = self.studio._path("run-alert-reminders", listed["id"])
+            with self.studio.lock:
+                if not path.exists():
+                    continue
+                row = self.studio._read(path)
+                try:
+                    run = self.studio.run(row["id"])
+                except FileNotFoundError:
+                    run = {}
+                if (
+                    run.get("status") != "waiting"
+                    or not run.get("awaiting_approval")
+                    or row["sent"] >= REMINDERS
+                ):
+                    path.unlink(missing_ok=True)
+                    continue
+                hours = self.config(row["owner_id"])["remind_hours"]
+                if not hours:
+                    continue
+                last = row.get("last")
+                due = _time(last) + REMIND_AGAIN if last else _time(row["since"]) + timedelta(hours=hours)
+                if now < due:
+                    continue
+                if self._queue(row["owner_id"], "approval", run_id=row["id"], since=row["since"]):
+                    self.studio._write(
+                        path, {**row, "sent": row["sent"] + 1, "last": now.isoformat()}
+                    )
+
+    def _text(self, run, event, since=None):
         kind = KINDS[run["kind"]]
         name = run.get("workflow_id") if run["kind"] == "workflow" else None
         what = f"{kind} {name}" if name else kind
+        waiting = "is waiting for your approval."
+        if since:
+            hours = max(1, int((datetime.now(UTC) - _time(since)).total_seconds() // 3600))
+            count, unit = (hours, "hour") if hours < 48 else (hours // 24, "day")
+            waiting = f"has been waiting for your approval for {count} {unit}{'s' if count > 1 else ''}."
         text = {
-            "approval": f"{what} is waiting for your approval.",
+            "approval": f"{what} {waiting}",
             "failed": f"{what} stopped before it finished.",
             "completed": f"{what} finished.",
         }[event]
@@ -208,6 +319,7 @@ class StudioRunAlerts:
     def tick(self):
         """Send what is queued. Returns how many alerts were sent."""
         sent = 0
+        self._remind()
         for row in self.studio.records("run-alert-queue", limit=None):
             path = self.studio._path("run-alert-queue", row["id"])
             with self.studio.lock:
@@ -224,10 +336,16 @@ class StudioRunAlerts:
                 continue
             problem = None
             try:
-                run = self.studio.run(row["run_id"])
-                if row["event"] == "approval" and not run.get("awaiting_approval"):
-                    continue  # Answered in the meantime
-                self._send(owner, config["connector_id"], self._text(run, row["event"]))
+                if row.get("schedule_id"):
+                    text = self._schedule_text(row)
+                    if text is None:
+                        continue  # Solved in the meantime
+                else:
+                    run = self.studio.run(row["run_id"])
+                    if row["event"] == "approval" and not run.get("awaiting_approval"):
+                        continue  # Answered in the meantime
+                    text = self._text(run, row["event"], row.get("since"))
+                self._send(owner, config["connector_id"], text)
                 sent += 1
             except FileNotFoundError:
                 continue

@@ -12,7 +12,7 @@ function load(reply) {
   const testButton = { disabled: false };
   const connector = { value: "", innerHTML: "" };
   const form = {
-    elements: { connector_id: connector },
+    elements: { connector_id: connector, remind_hours: { value: "" } },
     querySelectorAll: () => boxes,
     querySelector: () => testButton,
   };
@@ -29,7 +29,7 @@ function load(reply) {
   return { context, form, boxes, connector, testButton, status: nodes["wb-alerts-status"], calls, notices };
 }
 const phone = { id: "phone", name: "<b>My phone", service: "Telegram" };
-const setting = { connector_id: "", events: ["failed"], revision: 2, connections: [phone], problem: null };
+const setting = { connector_id: "", events: ["failed"], revision: 2, connections: [phone], problem: null, remind_hours: 4 };
 
 test("Alerts are off until a connection is chosen and saved", async () => {
   const page = load({ ...setting, connector_id: "phone", events: ["approval", "failed"], revision: 3 });
@@ -40,11 +40,13 @@ test("Alerts are off until a connection is chosen and saved", async () => {
   assert.deepEqual(page.boxes.map((box) => box.checked), [false, true, false]);
 
   page.connector.value = "phone";
+  assert.equal(page.form.elements.remind_hours.value, "4");
+  page.form.elements.remind_hours.value = "1";
   page.boxes[0].checked = true;
   await page.context.submitAlerts(page.form, "save");
   assert.equal(page.calls[0][0], "/api/workbench/runalerts/save");
   assert.deepEqual(JSON.parse(JSON.stringify(page.calls[0][1])), {
-    revision: 2, connector_id: "phone", events: ["approval", "failed"],
+    revision: 2, connector_id: "phone", events: ["approval", "failed"], remind_hours: 1,
   });
   assert.match(page.status.textContent, /go to .*My phone \(Telegram\)/);
   assert.equal(page.testButton.disabled, false);

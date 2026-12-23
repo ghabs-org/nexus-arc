@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`/doctor` in Telegram** — The command was listed but had no handler. The OpenClaw check
   now also looks on the machine it runs on, where it used to report a running gateway as
   not installed, and the reply names each problem it found.
+- **Command check at startup** — `/sessions` exists only in Telegram on purpose, so the bots
+  no longer warn about it.
 - **Routing feedback cards** — They are only sent to Telegram chats, no longer to agents.
 - **Example interactive agent** — It starts again. Its unused `dependencies.py` is removed.
 
@@ -34,6 +36,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Run alerts** — Studio can tell you through Telegram, Slack or Discord when a run needs
   approval, stops or finishes. The Studio image now includes the Telegram and Slack
   libraries this needs, and the guided connection setup can allow sending. See [Run alerts](docs/STUDIO.md#run-alerts).
+
+- **Scheduled runs that cannot start** — Studio shows the reason under Schedules and in the
+  approval inbox, and sends an alert, where it used to skip the run without a word. Sign-ins,
+  models, the worker image and inactive resources are checked a day ahead. See
+  [Runs that cannot start](docs/STUDIO-PROMPTS-SCHEDULES.md#runs-that-cannot-start).
+- **Approval reminders** — An approval that nobody answers is announced again after 4 hours
+  and then daily for up to a week. Each person can change this or turn it off.
 
 ## [1.1.0] - 2026-12-23
 

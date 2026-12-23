@@ -2,11 +2,20 @@
 
 import hashlib
 import json
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 
 from nexus.core.studio_calendar import next_occurrence
 from nexus.core.studio_operations import _timestamp
+from nexus.core.studio_resource_lifecycle import ResourceNotReadyError
+from nexus.core.studio_run_checks import ProviderNotReadyError
+
+LOOK_AHEAD = timedelta(hours=24)  # How early a person hears that a run cannot start
+CHECK_SECONDS = 600  # Provider sign-ins, models and worker images
+ALERT_AGAIN = timedelta(hours=23)  # A schedule that runs every few minutes stays quiet
+RESOURCE = {"inactive", "changed", "missing"}
+PROVIDER = {"sign_in", "model", "worker_image", "access"}
 
 
 def cadence(data):
@@ -19,6 +28,26 @@ def cadence(data):
             sort_keys=True,
         ).encode()
     ).hexdigest()
+
+
+def _reason(exc):
+    """A code and a message that hold no prompt values or provider output."""
+    if isinstance(exc, ResourceNotReadyError):
+        kind, identity = exc.key.split(":", 1)
+        what = f"The {kind.rstrip('s')} {identity}"
+        if exc.code == "inactive":
+            return exc.code, f"{what} is saved but not activated. Activate its build in Quick Build."
+        return exc.code, (
+            f"{what} changed after it was activated. Review the change and activate its "
+            "build again in Quick Build."
+        )
+    if isinstance(exc, ProviderNotReadyError):
+        return exc.code, str(exc)
+    if isinstance(exc, PermissionError):
+        return "access", "The owner of this schedule may no longer run work in this workspace."
+    if isinstance(exc, FileNotFoundError):
+        return "missing", "Something this schedule uses no longer exists. Review its target."
+    return "setup", "Studio cannot start this run. Review its target, prompt values and access."
 
 
 class StudioSchedules:
@@ -130,6 +159,7 @@ class StudioSchedules:
         if not isinstance(now, datetime) or now.utcoffset() is None:
             raise ValueError("Schedule dates must include a timezone")
         now = now.astimezone(UTC)
+        upcoming = []
         for candidate in self.studio.catalog.list("schedules"):
             with self.studio.lock:
                 # The listing can predate a pause/edit in another worker.
@@ -137,20 +167,30 @@ class StudioSchedules:
                 data = item["data"]
                 if item["archived"] or not data["enabled"]:
                     continue
+                state = self.state(item)
+                due_at = state.get("next_run_at")
+                late = bool(due_at) and _timestamp(due_at) <= now
                 try:
                     self.studio.resource_lifecycle.assert_launch("schedules:" + item["id"])
-                except (ValueError, FileNotFoundError):
+                except (ValueError, FileNotFoundError) as exc:
                     # Preserve the due time until its reviewed build can activate.
+                    if due_at:
+                        self._problem(item, due_at, late, now, *_reason(exc))
                     continue
-                state = self.state(item)
-                if not state.get("next_run_at") or _timestamp(state["next_run_at"]) > now:
+                if not late:
+                    if due_at:
+                        self._solved(item, RESOURCE)
+                        upcoming.append((item, due_at))
                     continue
                 if state.get("run_id"):
-                    if self.studio.run(state["run_id"])["status"] in {
-                        "queued",
-                        "running",
-                        "waiting",
-                    }:
+                    previous = self.studio.run(state["run_id"])
+                    if previous["status"] in {"queued", "running", "waiting"}:
+                        if previous["status"] == "waiting":
+                            self._problem(
+                                item, due_at, late, now, "previous",
+                                "The previous run is still waiting for an answer. "
+                                "This one starts when that run ends.",
+                            )
                         continue
                 due = state["next_run_at"]
                 if data.get("cron"):
@@ -190,10 +230,113 @@ class StudioSchedules:
                     )
                     state["run_id"] = occurrence["run_id"] = run["id"]
                     occurrence["status"] = "queued"
-                except (ValueError, OSError, PermissionError):
+                    self._solved(item)
+                except (ValueError, OSError, PermissionError) as exc:
+                    self._problem(item, due, True, now, *_reason(exc))
                     state["last_error"] = (
                         "Schedule dispatch failed; review target, prompt values and account access"
                     )
                     occurrence["status"] = "dispatch-failed"
                 self.studio._write(event_path, occurrence)
                 self.studio._write(path, state)
+        for item, due_at in upcoming:
+            self._look_ahead(item, due_at, now)
+
+    # Runs that cannot start
+
+    def _saved(self, identity):
+        path = self.studio._path("schedule-problems", identity)
+        return self.studio._read(path) if path.exists() else {}
+
+    def _look_ahead(self, item, due_at, now):
+        """Check the providers of a run that starts soon. Not under the lock: it can ask Docker."""
+        if _timestamp(due_at) - now > LOOK_AHEAD and self._saved(item["id"]).get("code") not in PROVIDER:
+            return
+        checked = self.studio.operations.schedule_checks
+        revision, at = checked.get(item["id"], (None, 0))
+        if revision == item["revision"] and time.monotonic() - at < CHECK_SECONDS:
+            return
+        checked[item["id"]] = (item["revision"], time.monotonic())
+        found = None
+        try:
+            self.studio.run_checks.before_schedule(item["data"], item.get("owner_id"))
+        except (ValueError, PermissionError, FileNotFoundError) as exc:
+            found = _reason(exc)
+        except OSError:
+            return  # Not known, so not a problem
+        with self.studio.lock:
+            current = self.studio.catalog.get("schedules", item["id"], archived=True)
+            if current["revision"] != item["revision"] or self.state(current)["next_run_at"] != due_at:
+                return
+            if found:
+                self._problem(item, due_at, False, now, *found)
+            else:
+                # A missed run whose cause this check cannot see stays visible
+                self._solved(item, PROVIDER if self._saved(item["id"]).get("late") else None)
+
+    def _problem(self, item, due_at, late, now, code, message):
+        """Save why a run cannot start, and tell its owner once per missed or coming run."""
+        saved = self._saved(item["id"])
+        record = {
+            "id": item["id"],
+            "revision": item["revision"],
+            "owner_id": item.get("owner_id"),
+            "due_at": due_at,
+            "late": late,
+            "code": code,
+            "message": message,
+            "since": saved["since"] if saved.get("code") == code else now.isoformat(),
+            "alerts": dict(saved.get("alerts", {})),
+        }
+        phase = "late" if late else "ahead"
+        last = record["alerts"].get(phase)
+        missed = record["alerts"].get("late")
+        if last is None:
+            wanted = True
+        elif last["due_at"] == due_at:
+            wanted = last["code"] != code
+        else:
+            wanted = now - _timestamp(last["at"]) >= ALERT_AGAIN
+        if (
+            wanted
+            and not (
+                phase == "ahead"
+                and missed
+                and missed["code"] == code
+                and now - _timestamp(missed["at"]) < ALERT_AGAIN
+            )
+            and _timestamp(due_at) - now <= LOOK_AHEAD
+            and self.studio.run_alerts.schedule_problem(item, record)
+        ):
+            record["alerts"][phase] = {"at": now.isoformat(), "due_at": due_at, "code": code}
+        if record != saved:
+            self.studio._write(self.studio._path("schedule-problems", item["id"]), record)
+
+    def _solved(self, item, codes=None):
+        saved = self._saved(item["id"])
+        if saved.get("code") and (
+            codes is None or saved["code"] in codes or saved["revision"] != item["revision"]
+        ):
+            # What was already sent stays known, so a problem that comes and goes stays quiet
+            self.studio._write(
+                self.studio._path("schedule-problems", item["id"]),
+                {**saved, "code": None, "message": None},
+            )
+
+    def problems(self, actor):
+        """Enabled schedules that cannot start or did not start. Only people who may see its runs see why."""
+        found, team = [], self.studio.team
+        for item in self.studio.catalog.list("schedules"):
+            saved = self._saved(item["id"]) if item["data"]["enabled"] else {}
+            if not saved.get("code"):
+                continue
+            mine = not team or team.visible(saved, actor)
+            found.append(
+                {
+                    **{key: saved[key] for key in ("id", "owner_id", "due_at", "late", "since")},
+                    "name": item["name"],
+                    "code": saved["code"] if mine else "hidden",
+                    "message": saved["message"] if mine else "Its owner can see the reason.",
+                }
+            )
+        return found
