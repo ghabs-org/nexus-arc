@@ -6,7 +6,7 @@ introduced the native account flow. The 7 November installation record verifies
 provider sign-in actions and status display in the local **1.0.4 app**; it is not
 a claim about the version installed today. No 1.0.4 DMG was created.
 Version **1.0.5** has a signed/notarized DMG including the later Antigravity status
-fix. Source is now **1.0.6**, with subsequent work tracked separately as Unreleased.
+fix. Source is now **1.1.0**, with subsequent work tracked separately as Unreleased.
 See [release history](STUDIO-RELEASE-NOTES.md),
 [1.0.4 installation evidence](STUDIO-DESKTOP-1.0.4-LOCAL-INSTALL.json) and
 [1.0.5 evidence](STUDIO-DESKTOP-1.0.5-CHECKPOINT.json).

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import math
 import os
 import threading
 import time
@@ -150,29 +149,21 @@ class StudioTelemetry:
         days = max(1, min(int(days), 90))
         since = (datetime.now(UTC) - timedelta(days=days)).isoformat()
         owner = actor["nexus_id"] if self.studio.team and actor else None
-        rows = {}
-        providers = {}
-        breakdown = {}
-        from nexus.core.studio_routing import estimate_cost
+        from nexus.core.studio_totals import usage
 
-        table = self.pricing_table(actor)
-        for inv in self.studio.records("invocation-traces", limit=None):
-            if str(inv.get("created_at") or "") < since:
-                continue
-            if self.studio.team and inv.get("owner_id") != owner:
-                continue
-            usage = inv.get("usage") or {}
-            prompt = usage.get("prompt_tokens", 0)
-            completion = usage.get("completion_tokens", 0)
-            tokens = usage.get("total_tokens", prompt + completion)
-            cost, source = estimate_cost(
-                table, inv.get("provider"), inv.get("model"), prompt, completion
-            )
-            if source == "tariff" and not {"prompt_tokens", "completion_tokens"} <= usage.keys():
-                cost = None
+        rows, providers, breakdown = {}, {}, {}
+        for group in usage(
+            self.studio,
+            self.pricing_table(actor),
+            ("day", "agent", "workflow_id"),
+            since=since,
+            owner=owner,
+        ):
+            calls, cost = group["calls"], group["usd"]
+            unknown = cost is None or group["source"] == "tariff" and not group["metered"]
             for dimension in ("agent", "workflow_id", "provider"):
-                name = inv.get(dimension) or "Unattributed"
-                group = breakdown.setdefault(
+                name = group[dimension] or "Unattributed"
+                entry = breakdown.setdefault(
                     (dimension, name),
                     {
                         "dimension": dimension,
@@ -184,29 +175,52 @@ class StudioTelemetry:
                         "seconds": 0.0,
                     },
                 )
-                group["calls"] += 1
-                group["tokens"] += tokens
-                group["unknown"] += int(cost is None)
-                group["usd"] = round(group["usd"] + (cost or 0), 6)
-                group["seconds"] += inv.get("duration_seconds") or 0
-            key = (str(inv["created_at"])[:10], inv.get("provider") or "unknown", inv.get("model") or "default")
-            row = rows.setdefault(key, {
-                "day": key[0], "provider": key[1], "model": key[2], "invocations": 0,
-                "reported": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0,
-            })
+                entry["calls"] += calls
+                entry["tokens"] += group["total_tokens"]
+                entry["unknown"] += calls if unknown else 0
+                entry["usd"] += 0 if unknown else cost
+                entry["seconds"] += group["seconds"]
+            provider, model = group["provider"] or "unknown", group["model"] or "default"
+            row = rows.setdefault(
+                (group["day"], provider, model),
+                {
+                    "day": group["day"],
+                    "provider": provider,
+                    "model": model,
+                    "invocations": 0,
+                    "reported": 0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "total_tokens": 0,
+                    "cost_usd": None,
+                    "cost_source": None,
+                },
+            )
             total = providers.setdefault(
-                key[1], {"provider": key[1], "invocations": 0, "reported": 0, "total_tokens": 0}
+                provider, {"provider": provider, "invocations": 0, "reported": 0, "total_tokens": 0}
             )
             for bucket in (row, total):
-                bucket["invocations"] += 1
-                bucket["reported"] += 1 if usage else 0
-                bucket["total_tokens"] += tokens
-            row["prompt_tokens"] += prompt
-            row["completion_tokens"] += completion
-        self._add_costs(rows, providers, actor)
+                bucket["invocations"] += calls
+                bucket["reported"] += calls if group["reported"] else 0
+                bucket["total_tokens"] += group["total_tokens"]
+            row["prompt_tokens"] += group["prompt_tokens"]
+            row["completion_tokens"] += group["completion_tokens"]
+            if cost is not None:
+                row["cost_usd"] = (row["cost_usd"] or 0.0) + cost
+                row["cost_source"] = total["cost_source"] = group["source"]
+                if group["source"] == "tariff":
+                    total["cost_usd"] = total.get("cost_usd", 0.0) + cost
+        for bucket, key in (
+            *((row, "cost_usd") for row in (*rows.values(), *providers.values())),
+            *((entry, "usd") for entry in breakdown.values()),
+        ):
+            if bucket.get(key) is not None:
+                bucket[key] = round(bucket[key], 6)
         return {
             "days": days,
-            "breakdown": list(breakdown.values()),
+            "breakdown": sorted(
+                breakdown.values(), key=lambda e: (e["dimension"], -e["calls"], e["name"])
+            ),
             "items": sorted(
                 rows.values(), key=lambda r: (r["day"], r["provider"], r["model"]), reverse=True
             ),
@@ -227,22 +241,6 @@ class StudioTelemetry:
             table = None
         self._pricing_cache = (time.monotonic(), table)
         return table
-
-    def _add_costs(self, rows, providers, actor):
-        """Estimated cost from the router's tariff table; CLI logins are flat-rate subscriptions."""
-        from nexus.core.studio_routing import estimate_cost
-
-        table = self.pricing_table(actor)
-        for row in rows.values():
-            row["cost_usd"], row["cost_source"] = estimate_cost(
-                table, row["provider"], row["model"], row["prompt_tokens"], row["completion_tokens"]
-            )
-            total = providers[row["provider"]]
-            if row["cost_source"] == "subscription":
-                total["cost_source"] = "subscription"
-            elif row["cost_usd"] is not None:
-                total["cost_usd"] = round(total.get("cost_usd", 0.0) + row["cost_usd"], 6)
-                total["cost_source"] = "tariff"
 
     def export_opentelemetry_traces(self, run_id: str, actor: dict | None = None) -> dict:
         """Export OpenTelemetry OTLP JSON representation of a run and its hierarchical traces."""
@@ -414,35 +412,24 @@ class StudioTelemetry:
 
     def export_prometheus_metrics(self, actor: dict | None = None) -> str:
         """Export standard Prometheus text exposition format metrics scoped to actor."""
-        identity = actor["nexus_id"] if actor and self.studio.team else None
-        is_owner = actor and actor.get("role") == "owner"
+        from nexus.core.studio_totals import count, usage
 
-        def visible(record):
-            if not self.studio.team or not identity or is_owner:
-                return True
-            return (record.get("owner_id") or record.get("requester_nexus_id")) == identity
-
-        runs = [r for r in self.studio.records("runs", limit=None) if visible(r)]
-        invocations = [r for r in self.studio.records("invocation-traces", limit=None) if visible(r)]
-        tools = [r for r in self.studio.records("tool-traces", limit=None) if visible(r)]
-        guardrails = [r for r in self.studio.records("guardrail-events", limit=None) if visible(r)]
-
-        from nexus.core.studio_routing import estimate_cost
-
-        table = self.pricing_table(actor)
+        member = self.studio.team and actor and actor.get("role") != "owner"
+        owner = actor["nexus_id"] if member else None
         lines = []
 
         # Runs metric
         lines.append("# HELP nexus_runs_total Total number of runs by status and kind")
         lines.append("# TYPE nexus_runs_total counter")
         run_counts = {}
-        for r in runs:
-            kind = _prom_label(r.get("kind", "workflow"))
-            status = _prom_label(r.get("status", "unknown"))
-            key = (kind, status)
-            run_counts[key] = run_counts.get(key, 0) + 1
-        for (kind, status), count in sorted(run_counts.items()):
-            lines.append(f'nexus_runs_total{{kind="{kind}",status="{status}"}} {count}')
+        runs = count(self.studio, "runs", ("kind", "status"), owner=owner)
+        for (kind, status, _), number in self.studio.retention.removed(owner).items():
+            runs[(kind, status)] += number  # A counter must not fall when old runs go.
+        for (kind, status), number in runs.items():
+            key = (_prom_label(kind or "workflow"), _prom_label(status or "unknown"))
+            run_counts[key] = run_counts.get(key, 0) + number
+        for (kind, status), number in sorted(run_counts.items()):
+            lines.append(f'nexus_runs_total{{kind="{kind}",status="{status}"}} {number}')
 
         # Invocations metric
         lines.append("# HELP nexus_invocations_total Total agent invocations by provider, model, agent and status")
@@ -455,47 +442,44 @@ class StudioTelemetry:
         cost_usd = {}
         unpriced = {}
 
-        for inv in invocations:
-            provider = _prom_label(inv.get("provider", "unknown"))
-            model = _prom_label(inv.get("model") or "default")
-            agent = _prom_label(inv.get("agent") or "assistant")
-            status = _prom_label(inv.get("status", "unknown"))
-            key = (provider, model, agent, status)
-            inv_counts[key] = inv_counts.get(key, 0) + 1
-
-            t_key = (provider, model)
-            usage = inv.get("usage") or {}
-            p = usage.get("prompt_tokens", 0)
-            c = usage.get("completion_tokens", 0)
-            token_prompt_counts[t_key] = token_prompt_counts.get(t_key, 0) + p
-            token_comp_counts[t_key] = token_comp_counts.get(t_key, 0) + c
-            usd, source = estimate_cost(table, inv.get("provider"), inv.get("model"), p, c)
-            if source == "subscription":
+        for group in usage(
+            self.studio, self.pricing_table(actor), ("agent", "status"), owner=owner
+        ):
+            provider = _prom_label(group["provider"] or "unknown")
+            model = _prom_label(group["model"] or "default")
+            agent = _prom_label(group["agent"] or "assistant")
+            status = _prom_label(group["status"] or "unknown")
+            calls, t_key = group["calls"], (provider, model)
+            key = (*t_key, agent, status)
+            inv_counts[key] = inv_counts.get(key, 0) + calls
+            token_prompt_counts[t_key] = token_prompt_counts.get(t_key, 0) + group["prompt_tokens"]
+            token_comp_counts[t_key] = (
+                token_comp_counts.get(t_key, 0) + group["completion_tokens"]
+            )
+            if group["source"] == "subscription":
                 pass  # flat-rate CLI login: no per-call cost
-            elif usd is None or (source == "tariff" and not usage):
-                unpriced[t_key] = unpriced.get(t_key, 0) + 1
+            elif group["usd"] is None or not group["reported"]:
+                unpriced[t_key] = unpriced.get(t_key, 0) + calls
             else:
-                cost_usd[t_key] = cost_usd.get(t_key, 0.0) + usd
+                cost_usd[t_key] = cost_usd.get(t_key, 0.0) + group["usd"]
+            if group["timed"]:
+                duration_sums[t_key] = duration_sums.get(t_key, 0.0) + group["seconds"]
+                duration_counts[t_key] = duration_counts.get(t_key, 0) + group["timed"]
 
-            dur = inv.get("duration_seconds")
-            if type(dur) in {int, float} and math.isfinite(dur) and dur > 0:
-                duration_sums[t_key] = duration_sums.get(t_key, 0.0) + dur
-                duration_counts[t_key] = duration_counts.get(t_key, 0) + 1
-
-        for (provider, model, agent, status), count in sorted(inv_counts.items()):
-            lines.append(f'nexus_invocations_total{{provider="{provider}",model="{model}",agent="{agent}",status="{status}"}} {count}')
+        for (provider, model, agent, status), number in sorted(inv_counts.items()):
+            lines.append(f'nexus_invocations_total{{provider="{provider}",model="{model}",agent="{agent}",status="{status}"}} {number}')
 
         # Prompt tokens metric
         lines.append("# HELP nexus_prompt_tokens_total Total prompt tokens consumed")
         lines.append("# TYPE nexus_prompt_tokens_total counter")
-        for (provider, model), count in sorted(token_prompt_counts.items()):
-            lines.append(f'nexus_prompt_tokens_total{{provider="{provider}",model="{model}"}} {count}')
+        for (provider, model), number in sorted(token_prompt_counts.items()):
+            lines.append(f'nexus_prompt_tokens_total{{provider="{provider}",model="{model}"}} {number}')
 
         # Completion tokens metric
         lines.append("# HELP nexus_completion_tokens_total Total completion tokens consumed")
         lines.append("# TYPE nexus_completion_tokens_total counter")
-        for (provider, model), count in sorted(token_comp_counts.items()):
-            lines.append(f'nexus_completion_tokens_total{{provider="{provider}",model="{model}"}} {count}')
+        for (provider, model), number in sorted(token_comp_counts.items()):
+            lines.append(f'nexus_completion_tokens_total{{provider="{provider}",model="{model}"}} {number}')
 
         # Estimated cost metrics (same tariff table as spend limits)
         lines.append("# HELP nexus_cost_usd_total Estimated model cost in US dollars")
@@ -504,8 +488,8 @@ class StudioTelemetry:
             lines.append(f'nexus_cost_usd_total{{provider="{provider}",model="{model}"}} {round(usd, 6)}')
         lines.append("# HELP nexus_unpriced_invocations_total Invocations whose cost is unknown")
         lines.append("# TYPE nexus_unpriced_invocations_total counter")
-        for (provider, model), count in sorted(unpriced.items()):
-            lines.append(f'nexus_unpriced_invocations_total{{provider="{provider}",model="{model}"}} {count}')
+        for (provider, model), number in sorted(unpriced.items()):
+            lines.append(f'nexus_unpriced_invocations_total{{provider="{provider}",model="{model}"}} {number}')
 
         # Invocations duration metric
         lines.append("# HELP nexus_invocation_duration_seconds Total duration of invocations in seconds")
@@ -519,18 +503,19 @@ class StudioTelemetry:
         lines.append("# HELP nexus_tool_calls_total Total tool calls by tool name and status")
         lines.append("# TYPE nexus_tool_calls_total counter")
         tool_counts = {}
-        for t in tools:
-            name = _prom_label(t.get("tool", "unknown"))
-            ok = "completed" if t.get("ok", True) else "failed"
-            key = (name, ok)
-            tool_counts[key] = tool_counts.get(key, 0) + 1
-        for (name, status), count in sorted(tool_counts.items()):
-            lines.append(f'nexus_tool_calls_total{{tool="{name}",status="{status}"}} {count}')
+        for (tool, ok), number in count(
+            self.studio, "tool-traces", ("tool", "ok"), owner=owner
+        ).items():
+            key = (_prom_label(tool or "unknown"), "failed" if ok is False else "completed")
+            tool_counts[key] = tool_counts.get(key, 0) + number
+        for (name, status), number in sorted(tool_counts.items()):
+            lines.append(f'nexus_tool_calls_total{{tool="{name}",status="{status}"}} {number}')
 
         # Guardrails blocked metric
+        blocked = count(self.studio, "guardrail-events", owner=owner).total()
         lines.append("# HELP nexus_guardrail_events_total Total guardrail output blocks")
         lines.append("# TYPE nexus_guardrail_events_total counter")
-        lines.append(f'nexus_guardrail_events_total{{status="blocked"}} {len(guardrails)}')
+        lines.append(f'nexus_guardrail_events_total{{status="blocked"}} {blocked}')
 
         return "\n".join(lines) + "\n"
 

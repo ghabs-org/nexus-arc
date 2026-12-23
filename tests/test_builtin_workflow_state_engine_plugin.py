@@ -102,8 +102,12 @@ async def test_approve_and_deny_step_delegate_to_engine():
 
     assert approve_ok is True
     assert deny_ok is True
-    engine.approve_step.assert_awaited_once_with("wf-55", approved_by="alice")
-    engine.deny_step.assert_awaited_once_with("wf-55", denied_by="bob", reason="no")
+    engine.approve_step.assert_awaited_once_with(
+        "wf-55", approved_by="alice", step_num=None
+    )
+    engine.deny_step.assert_awaited_once_with(
+        "wf-55", denied_by="bob", reason="no", step_num=None
+    )
 
 
 @pytest.mark.asyncio
@@ -197,8 +201,9 @@ async def test_request_approval_gate_invokes_callbacks():
         "notify": {},
     }
 
-    def _set_pending_approval(**kwargs):
-        captured["set"] = kwargs
+    # The storage call takes these by position.
+    def _set_pending_approval(issue_num, step_num, step_name, approvers, approval_timeout):
+        captured["set"] = {"issue_num": issue_num, "step_num": step_num}
 
     def _audit_log(issue_num, event, details):
         captured["audit"] = (issue_num, event, details)

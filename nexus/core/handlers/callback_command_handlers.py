@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -395,6 +396,121 @@ async def route_feedback_handler(ctx: InteractiveContext, deps: CallbackHandlerD
     await ctx.edit_message_text(query.message_id, "❌ Invalid routing feedback action.")
 
 
+# Reasons offered after Deny, so the record says why the workflow stopped.
+DENY_REASONS: dict[str, str] = {
+    "notready": "Not ready yet",
+    "changes": "Needs changes",
+    "risky": "Too risky",
+    "dropped": "No longer needed",
+}
+
+
+def _approver_name(ctx: InteractiveContext, deps: CallbackHandlerDeps) -> str:
+    """Who answered: the Nexus account when there is one, else the chat user."""
+    if callable(deps.requester_context_builder) and str(ctx.user_id).isdigit():
+        try:
+            requester = deps.requester_context_builder(int(str(ctx.user_id)))
+            nexus_id = str(requester.get("nexus_id") or "").strip()
+            if nexus_id:
+                return nexus_id
+        except Exception as exc:
+            deps.logger.warning("Could not resolve the approver's account: %s", exc)
+    return f"{ctx.client.name}:{ctx.user_id}"
+
+
+async def _answer_workflow_approval(
+    ctx: InteractiveContext,
+    deps: CallbackHandlerDeps,
+    *,
+    action: str,
+    payload: str,
+    project: str,
+) -> None:
+    """Approve or deny the workflow step named by ``<issue>_<step>[_<reason>]``."""
+    from nexus.adapters.notifications.base import Button
+
+    message_id = ctx.query.message_id
+    issue, _, rest = payload.partition("_")
+    step, _, reason_key = rest.partition("_")
+    if not step.isdigit():
+        await ctx.edit_message_text(
+            message_id=message_id, text="❌ This approval request is not valid any more."
+        )
+        return
+    subject = f"step {step} of issue #{issue}"
+
+    if action == "wfdeny" and reason_key not in DENY_REASONS:
+        buttons = [
+            [Button(label, callback_data=f"wfdeny_{issue}_{step}_{key}|{project}")]
+            for key, label in DENY_REASONS.items()
+        ]
+        buttons.append(
+            [Button("✅ Approve instead", callback_data=f"wfapprove_{issue}_{step}|{project}")]
+        )
+        await ctx.edit_message_text(
+            message_id=message_id,
+            text=f"❌ Why deny {subject}? This stops the workflow.",
+            buttons=buttons,
+        )
+        return
+
+    try:
+        plugin = deps.get_workflow_state_plugin(
+            **deps.workflow_state_plugin_kwargs,
+            cache_key="workflow:state-engine",
+        )
+        who = _approver_name(ctx, deps)
+        if action == "wfdeny":
+            reason = DENY_REASONS[reason_key]
+            answered = await plugin.deny_step(issue, who, reason=reason, step_num=int(step))
+        else:
+            answered = await plugin.approve_step(issue, who, step_num=int(step))
+        if not answered:
+            await ctx.edit_message_text(
+                message_id=message_id,
+                text=f"ℹ️ {subject.capitalize()} is not waiting for approval any more.",
+            )
+            return
+        if action == "wfdeny":
+            await ctx.edit_message_text(
+                message_id=message_id,
+                text=f"❌ Denied {subject}: {reason}.\n\nThe workflow has been stopped.",
+            )
+            return
+        status = await plugin.get_workflow_status(issue) or {}
+        text = await _launch_approved_step(deps, issue, project, status.get("current_agent_type"))
+        await ctx.edit_message_text(
+            message_id=message_id, text=f"✅ Approved {subject}.\n\n{text}"
+        )
+    except Exception as exc:
+        deps.logger.exception("Could not answer the approval of %s", subject)
+        await ctx.edit_message_text(
+            message_id=message_id, text=f"❌ Error answering the approval request: {exc}"
+        )
+
+
+async def _launch_approved_step(
+    deps: CallbackHandlerDeps, issue: str, project: str, agent: str | None
+) -> str:
+    """Start the approved step's agent. The approval stands when the launch fails."""
+    from nexus.core.runtime.agent_launcher import launch_next_agent
+
+    pid = tool = None
+    try:
+        pid, tool = await asyncio.to_thread(
+            launch_next_agent,
+            issue_number=issue,
+            next_agent=agent,
+            trigger_source="approval",
+            repo_override=deps.get_repo(project),
+        )
+    except Exception:
+        deps.logger.exception("Could not launch %s for approved issue #%s", agent, issue)
+    if pid or tool == "duplicate-suppressed":
+        return f"`{agent}` is working on it."
+    return f"`{agent}` did not start. Use /continue {project} {issue} to start it."
+
+
 async def inline_keyboard_handler(ctx: InteractiveContext, deps: CallbackHandlerDeps):
     await ctx.answer_callback_query()
     query = ctx.query
@@ -514,73 +630,7 @@ async def inline_keyboard_handler(ctx: InteractiveContext, deps: CallbackHandler
                 message_id=query.message_id,
                 text=f"❌ Error rejecting: {exc}",
             )
-    elif action == "wfapprove":
-        parts2 = issue_num.split("_", 1)
-        real_issue = parts2[0]
-        step_num = parts2[1] if len(parts2) > 1 else "?"
-        await ctx.edit_message_text(
-            message_id=query.message_id,
-            text=f"✅ Approving workflow step {step_num} for issue #{real_issue}...",
+    elif action in {"wfapprove", "wfdeny"}:
+        await _answer_workflow_approval(
+            ctx, deps, action=action, payload=issue_num, project=project_hint
         )
-        try:
-            workflow_plugin = deps.get_workflow_state_plugin(
-                **deps.workflow_state_plugin_kwargs,
-                cache_key="workflow:state-engine",
-            )
-            approved_by = ctx.client.name
-            if not workflow_plugin or not await workflow_plugin.approve_step(
-                real_issue, approved_by
-            ):
-                await ctx.edit_message_text(
-                    message_id=query.message_id,
-                    text=f"❌ No workflow found for issue #{real_issue}",
-                )
-                return
-            await ctx.edit_message_text(
-                message_id=query.message_id,
-                text=(
-                    f"✅ Step {step_num} approved for issue #{real_issue}\n\n"
-                    f"Workflow will continue automatically."
-                ),
-            )
-        except Exception as exc:
-            await ctx.edit_message_text(
-                message_id=query.message_id,
-                text=f"❌ Error approving workflow step: {exc}",
-            )
-    elif action == "wfdeny":
-        parts2 = issue_num.split("_", 1)
-        real_issue = parts2[0]
-        step_num = parts2[1] if len(parts2) > 1 else "?"
-        await ctx.edit_message_text(
-            message_id=query.message_id,
-            text=f"❌ Denying workflow step {step_num} for issue #{real_issue}...",
-        )
-        try:
-            workflow_plugin = deps.get_workflow_state_plugin(
-                **deps.workflow_state_plugin_kwargs,
-                cache_key="workflow:state-engine",
-            )
-            denied_by = ctx.client.name
-            if not workflow_plugin or not await workflow_plugin.deny_step(
-                real_issue,
-                denied_by,
-                reason="Denied via Interactive Client",
-            ):
-                await ctx.edit_message_text(
-                    message_id=query.message_id,
-                    text=f"❌ No workflow found for issue #{real_issue}",
-                )
-                return
-            await ctx.edit_message_text(
-                message_id=query.message_id,
-                text=(
-                    f"❌ Step {step_num} denied for issue #{real_issue}\n\n"
-                    f"Workflow has been stopped."
-                ),
-            )
-        except Exception as exc:
-            await ctx.edit_message_text(
-                message_id=query.message_id,
-                text=f"❌ Error denying workflow step: {exc}",
-            )

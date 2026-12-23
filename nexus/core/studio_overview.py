@@ -1,6 +1,7 @@
 """Read-only operational summaries built from existing scoped records and services."""
 
 from nexus.core.studio_configuration import digest
+from nexus.core.studio_totals import count
 
 
 def resource_versions(document):
@@ -23,10 +24,13 @@ class StudioOverview:
     def __init__(self, studio):
         self.studio = studio
 
-    def visible(self, collection, actor):
-        records = self.studio.records(collection, limit=None)
+    def visible(self, collection, actor, limit=None, **where):
+        team = self.studio.team
+        records = self.studio.records(
+            collection, limit, keep=(lambda r: team.visible(r, actor)) if team else None, **where
+        )
         return sorted(
-            (r for r in records if not self.studio.team or self.studio.team.visible(r, actor)),
+            records,
             key=lambda r: (r.get("updated_at") or r.get("created_at") or "", r["id"]),
             reverse=True,
         )
@@ -46,13 +50,21 @@ class StudioOverview:
 
     def summary(self, actor=None):
         studio = self.studio
-        feedback = studio.collaboration.list_feedback(actor)
-        reports = self.visible("evaluation-reports", actor)
-        builds = self.visible("builds", actor)
-        releases = self.visible("configuration-releases", actor)
-        runs = {run["id"]: run for run in self.visible("runs", actor)}
+        owner = actor["nexus_id"] if studio.team and actor["role"] != "owner" else None
+        ratings = studio.collaboration.count_feedback(actor)
+        reports = self.visible("evaluation-reports", actor, self.recent_limit)
+        builds = self.visible("builds", actor, self.recent_limit)
+        releases = self.visible(
+            "configuration-releases",
+            actor,
+            **{"metadata.build_id": tuple(build["id"] for build in builds)},
+        )
+        runs = {
+            run["id"]: run
+            for run in self.visible("runs", actor, id=tuple(report["id"] for report in reports))
+        }
         evaluations = []
-        for report in reports[: self.recent_limit]:
+        for report in reports:
             evaluations.append(
                 {
                     key: report.get(key)
@@ -72,7 +84,7 @@ class StudioOverview:
                 | {"status": runs.get(report["id"], {}).get("status", "unknown")}
             )
         items = []
-        for build in builds[: self.recent_limit]:
+        for build in builds:
             item = {
                 "id": build["id"],
                 "name": build.get("proposal", {}).get("name", build["id"]),
@@ -104,16 +116,16 @@ class StudioOverview:
             "recent_limit": self.recent_limit,
             "scope": "workspace" if studio.team and actor["role"] == "owner" else "account",
             "feedback": {
-                "total": len(feedback),
-                "helpful": sum(r["rating"] == 1 for r in feedback),
-                "needs_improvement": sum(r["rating"] == -1 for r in feedback),
+                "total": ratings.total(),
+                "helpful": ratings["1"],
+                "needs_improvement": ratings["-1"],
             },
             "evaluations": {
-                "total": len(reports),
-                "completed": sum(
-                    runs.get(r["id"], {}).get("status") == "completed" for r in reports
-                ),
+                "total": count(studio, "evaluation-reports", owner=owner).total(),
+                "completed": count(
+                    studio, "evaluation-reports", owner=owner, inside=("runs", "completed")
+                ).total(),
                 "items": evaluations,
             },
-            "builds": {"total": len(builds), "items": items},
+            "builds": {"total": count(studio, "builds", owner=owner).total(), "items": items},
         }

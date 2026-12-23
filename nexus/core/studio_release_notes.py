@@ -41,6 +41,7 @@ def release_history():
             not in {
                 "unreleased",
                 "local-release",
+                "source-release",
                 "local-install",
                 "local-build",
                 "beta-checkpoint",

@@ -8,7 +8,7 @@ Compatibility targets:
 
 - Nexus ARC bridge API: `v1`
 - Minimum OpenClaw plugin runtime: current manifest-based plugin runtime
-- Recommended Nexus ARC package: `nexus-arc>=0.1.1`
+- Recommended Nexus ARC package: `nexus-arc>=1.1.0`
 
 It now matches OpenClaw's actual plugin contract:
 

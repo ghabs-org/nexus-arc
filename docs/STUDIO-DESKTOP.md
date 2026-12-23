@@ -1,7 +1,7 @@
 # Nexus Studio Standalone Desktop Distribution
 
 Documentation checked against source on **10 November 2026**. Source version is
-**1.0.6**; its retained local build record includes accepted app/DMG notarization,
+**1.1.0**, which has no recorded desktop build. The 1.0.6 retained local build record includes accepted app/DMG notarization,
 but does not establish a release date or complete frozen source contents. See the
 [release history and evidence limits](STUDIO-RELEASE-NOTES.md). Source version is
 not proof of the version installed on any Mac or server.

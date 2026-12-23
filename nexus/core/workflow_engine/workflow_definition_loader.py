@@ -1,3 +1,4 @@
+import logging
 import os
 from collections.abc import Callable
 from copy import deepcopy
@@ -12,6 +13,8 @@ from nexus.core.workflow_engine.condition_eval import (
     resolve_condition,
     validate_condition,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def parse_require_human_merge_approval(data: dict[str, Any]) -> bool:
@@ -28,16 +31,52 @@ def parse_require_human_merge_approval(data: dict[str, Any]) -> bool:
 
 
 def parse_require_approval_for(data: dict[str, Any]) -> list[str]:
-    """Parse list of steps that require strict human approval gates."""
+    """Names of the steps a person must approve before they run.
+
+    Reads ``require_approval_for`` and ``monitoring.human_approval_gates``, a
+    list of ``before: <step id>`` entries.
+    """
     require_approval_for = data.get("require_approval_for")
     if not require_approval_for:
         metadata = data.get("metadata")
         if isinstance(metadata, dict):
             require_approval_for = metadata.get("require_approval_for")
 
-    if isinstance(require_approval_for, list):
-        return [str(step_id) for step_id in require_approval_for]
-    return []
+    names = [str(item) for item in require_approval_for] if isinstance(require_approval_for, list) else []
+    monitoring = data.get("monitoring")
+    gates = monitoring.get("human_approval_gates") if isinstance(monitoring, dict) else None
+    for gate in gates if isinstance(gates, list) else []:
+        name = str(gate.get("before") or "").strip() if isinstance(gate, dict) else ""
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _mark_approval_steps(data: dict[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy *steps* with this definition's approval rules set on the steps they name.
+
+    Routed workflow files are merged into one step list with new ids, so the
+    rules have to travel on the steps.
+    """
+    wanted = set(parse_require_approval_for(data))
+    if not wanted:
+        return steps
+    found: set[str] = set()
+    marked = []
+    for index, step in enumerate(steps, start=1):
+        if isinstance(step, dict):
+            matches = wanted & {str(step.get("id")), str(step.get("name")), f"step_{index}"}
+            if matches:
+                found |= matches
+                step = {**step, "require_human_approval": True}
+        marked.append(step)
+    for name in sorted(wanted - found):
+        logger.warning(
+            "Workflow %s asks for human approval of '%s', which is not one of its steps",
+            data.get("__yaml_path") or data.get("name") or "definition",
+            name,
+        )
+    return marked
 
 
 def _step_reference(step: dict[str, Any], index: int) -> str:
@@ -235,6 +274,10 @@ def resolve_workflow_steps_list(
     data: dict[str, Any], workflow_type: str = ""
 ) -> list[dict[str, Any]]:
     """Resolve workflow steps from flat or tiered workflow definition layouts."""
+    return _mark_approval_steps(data, _resolve_steps_list(data, workflow_type))
+
+
+def _resolve_steps_list(data: dict[str, Any], workflow_type: str) -> list[dict[str, Any]]:
     if workflow_type:
         workflow_types_mapping = data.get("workflow_types", {})
         mapped_type = workflow_types_mapping.get(workflow_type, workflow_type)

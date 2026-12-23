@@ -18,6 +18,7 @@ from nexus.core.command_bridge.models import (
 from nexus.core.config import NEXUS_STORAGE_BACKEND
 from nexus.core.runtime_mode import is_postgres_backend
 from nexus.core.utils.log_utils import log_unauthorized_access
+from nexus.core.workflow_runtime.workflow_reprocess_continue_service import approval_wait_text
 
 if TYPE_CHECKING:
     from nexus.core.interactive.context import InteractiveContext
@@ -850,6 +851,8 @@ async def respond_handler(ctx: InteractiveContext, deps: IssueHandlerDeps) -> No
                 f"Check /logs {issue_num} to monitor progress.\n\n"
                 f"🔗 {issue_url}"
             )
+        elif tool_used == "approval-required":
+            await ctx.reply_text(f"✅ Response posted.\n{approval_wait_text(issue_num)}")
         else:
             await ctx.reply_text(
                 f"⚠️ Response posted but failed to continue agent.\n"

@@ -65,6 +65,7 @@ from nexus.core.config import (
     WEBHOOK_SECRET,
     TELEGRAM_TOKEN,
     get_default_project,
+    get_repo,
     get_repos,
     get_inbox_dir,
     get_inbox_storage_backend,

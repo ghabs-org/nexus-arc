@@ -30,6 +30,9 @@ the artifact itself is not required to read the bundled notes.
 - 1.0.6 has a local notarization record and versioned source history, but its release
   date and complete frozen build contents are not established by that record.
 
+- 1.1.0 dates a source version (`source-release`), prepared on 23 December 2026. No
+  desktop build of it is recorded.
+
 Unreleased work is separate. `source_version` describes source, **not** the running
 server, installed desktop version, public distribution or update-feed availability.
 The assistant must retain these qualifications. Unknown versions return an explicit

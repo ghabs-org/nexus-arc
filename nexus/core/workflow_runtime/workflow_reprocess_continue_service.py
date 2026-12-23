@@ -306,6 +306,14 @@ async def _prepare_reprocess_workflow_instance(
     return True
 
 
+def approval_wait_text(issue_num: Any) -> str:
+    """Why an agent did not start: a person has to answer the approval request."""
+    return (
+        f"⏸️ Issue #{issue_num} is waiting for approval. Use the Approve or Deny button "
+        "on the approval request, or /resume to send the request again."
+    )
+
+
 async def _launch_reprocess(
     ctx: Any,
     deps: Any,
@@ -336,8 +344,10 @@ async def _launch_reprocess(
             text=f"✅ Reprocess started for issue #{issue_num}. Agent PID: {pid} (Tool: {tool_used})\n\n🔗 {issue_url}",
         )
         return
+    failed = f"❌ Failed to launch reprocess for issue #{issue_num}."
     await ctx.edit_message_text(
-        message_id=msg_id, text=f"❌ Failed to launch reprocess for issue #{issue_num}."
+        message_id=msg_id,
+        text=approval_wait_text(issue_num) if tool_used == "approval-required" else failed,
     )
 
 
@@ -683,7 +693,9 @@ async def _launch_continue_agent(
         return
     await _finalize_progress_message(
         msg_id,
-        f"❌ Failed to continue agent for issue #{issue_num}.",
+        approval_wait_text(issue_num)
+        if tool_used == "approval-required"
+        else f"❌ Failed to continue agent for issue #{issue_num}.",
     )
 
 

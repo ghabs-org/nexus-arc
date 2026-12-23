@@ -603,7 +603,12 @@ class ProcessOrchestrator:
                             f"🔗 Auto-chained {completed_agent} → {next_agent} "
                             f"for issue #{issue_num} (PID: {pid}, tool: {tool_used})"
                         )
-                    elif tool_used in {"duplicate-suppressed", "workflow-terminal", "launch-skipped"}:
+                    elif tool_used in {
+                        "duplicate-suppressed",
+                        "workflow-terminal",
+                        "launch-skipped",
+                        "approval-required",
+                    }:
                         logger.info(
                             f"⏭️ Auto-chain launch skipped for issue #{issue_num} "
                             f"({completed_agent} → {next_agent}, reason: {tool_used})"

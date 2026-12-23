@@ -8,6 +8,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-23
+
+### Changed
+
+- **Steps that need approval now wait for it** — A workflow pauses before a step marked
+  `require_human_approval`, listed in `require_approval_for` or named in
+  `monitoring.human_approval_gates`, until a person presses Approve. Deny stops the
+  workflow and records who denied it and why. No answer keeps it waiting. Earlier
+  versions only told the agent that approval was needed. The rule that a person merges
+  the pull request is unchanged. See [Approval before a step](docs/WORKFLOWS.md#approval-before-a-step).
+- **Finished Studio runs are removed after 90 days** — Owners can change this, preview it
+  or turn it off. The first removal is a week after the update at the earliest. See
+  [Finished runs](docs/STUDIO.md#finished-runs).
+- **Studio totals are added up in the database** — Spending, token usage, metrics and the
+  overview no longer load every record. Daily costs apply the long-context price per call.
+
 ### Fixed
 
 - **Automatic model routing deadlines and status** — Studio accepts a router timeout

@@ -99,6 +99,7 @@ from nexus.core.handlers.ops_command_handlers import direct_handler as ops_direc
 from nexus.core.handlers.ops_command_handlers import stats_handler as ops_stats_handler
 from nexus.core.handlers.issue_command_handlers import assign_handler as issue_assign_handler
 from nexus.core.handlers.issue_command_handlers import comments_handler as issue_comments_handler
+from nexus.core.handlers.issue_command_handlers import implement_handler as issue_implement_handler
 from nexus.core.handlers.issue_command_handlers import (
     plan_handler as issue_plan_handler,
 )
@@ -3186,13 +3187,6 @@ async def respond_command(
             "multiline": True,
             "parse_mode": "append",
         },
-    )
-    await _run_bridge_handler_args(
-        interaction,
-        command_name="direct",
-        parsed_args=[project, agent, message],
-        handler=ops_direct_handler,
-        deps_factory=_ops_bridge_deps,
     )
 
 

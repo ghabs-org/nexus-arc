@@ -1,6 +1,6 @@
 {
   "format": "nexus-studio-release-notes/v1",
-  "source_version": "1.0.6",
+  "source_version": "1.1.0",
   "notice": "These notes describe recorded source and local builds, not the version installed on a particular server or device. No public release or automatic update availability is implied. Historical entries were reconstructed on 2026-11-09; missing evidence is stated explicitly.",
   "entries": [
     {
@@ -9,6 +9,24 @@
       "status": "unreleased",
       "title": "Changes awaiting a new release",
       "changes": [
+        "No changes since 1.1.0 yet."
+      ],
+      "limitations": [
+        "Changes listed here are not evidence that an existing desktop build or hosted Studio includes them."
+      ],
+      "evidence": [
+        "nexus/studio_static/release-notes.json"
+      ]
+    },
+    {
+      "version": "1.1.0",
+      "date": "2026-12-23",
+      "status": "source-release",
+      "title": "Approvals, run retention and faster totals",
+      "changes": [
+        "Finished runs are now removed after 90 days, with their steps and checkpoints. Owners can change the number of days, preview what would go, or keep every run, in Workbench under Controls. The first removal is a week after the update at the earliest. Conversations, workflows, agents, builds, files and spending totals stay.",
+        "Steps workflows now follow human_approval_gates in a workflow file: the run waits before the named step until a person approves it. Earlier versions ignored that setting.",
+        "Spending limits, token usage, metrics and the overview are added up by the database when Studio uses SQL state, so they stay quick as history grows. Daily costs no longer apply the long-context price to a day of short calls.",
         "The unified MCP endpoint now applies the same roles and privacy rules as the rest of Studio. Viewers can no longer change workflows or read other people's runs through it, and members can manage run-as grants only for their own account.",
         "Conditions in steps workflows accept comparisons, and/or/not, lookups and a few text functions, and can no longer run code. A step whose condition cannot be evaluated is skipped, with the reason in the audit log, where it used to run.",
         "Steps workflows ignore repeated or late completions, keep every result when parallel steps finish together, wait between retries, and drop old outputs when a loop starts again. A step that finishes while a workflow is paused waits for resume before the next one starts.",
@@ -38,7 +56,8 @@
         "Workflow cards and the workflows API now surface reviewed lifecycle activation state: inactive or changed-since-activation workflows are badged and cannot be run or scheduled until their saved build is reviewed and activated in Quick Build. Restoring a saved version warns when lifecycle activation is still required, and launch errors name the blocking resource."
       ],
       "limitations": [
-        "These changes are not evidence that an existing desktop build or hosted Studio includes them.",
+        "This entry dates the source version. It is not evidence that a desktop build, public package or hosted Studio includes it.",
+        "No signed desktop build of 1.1.0 is recorded here.",
         "The related disabled-provider routing fix belongs to the separate Nexus Router repository and requires its own deployment."
       ],
       "evidence": [
@@ -47,7 +66,12 @@
         "git:797dd81",
         "nexus/core/studio_release_notes.py",
         "nexus/studio_static/conversation-content.js",
-        "nexus/core/studio_runtime.py"
+        "nexus/core/studio_runtime.py",
+        "git:a2d4049",
+        "git:c0558d3",
+        "nexus/core/studio_retention.py",
+        "nexus/core/studio_totals.py",
+        "tests/test_workflow_approvals.py"
       ]
     },
     {

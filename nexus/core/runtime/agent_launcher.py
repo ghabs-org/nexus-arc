@@ -80,6 +80,9 @@ _git_platform_cache = {}
 _launch_policy_plugin = None
 
 
+APPROVAL_REQUIRED = "approval-required"  # Launch result: a person must approve the step first
+
+
 def _run_coro_sync(coro_factory):
     def _close_awaitable_if_needed(candidate: object | None) -> None:
         if candidate is None or not inspect.isawaitable(candidate):
@@ -1923,11 +1926,11 @@ def get_workflow_name(tier_name):
     return "new_feature"
 
 
-def _resolve_issue_step_context(issue_url: str) -> tuple[str, int]:
-    """Resolve active workflow step context for a Git issue URL."""
+def _resolve_issue_workflow_status(issue_url: str) -> dict | None:
+    """Workflow status for a Git issue URL, or None when there is no workflow."""
     issue_match = re.search(r"/issues/(\d+)(?:$|[/?#])", str(issue_url or ""))
     if not issue_match:
-        return "", 0
+        return None
 
     issue_number = str(issue_match.group(1))
     try:
@@ -1935,11 +1938,15 @@ def _resolve_issue_step_context(issue_url: str) -> tuple[str, int]:
 
         status = _run_coro_sync(lambda: get_workflow_status(issue_number))
     except Exception:
-        status = None
+        return None
+    return status if isinstance(status, dict) else None
 
-    if not isinstance(status, dict):
+
+def _resolve_issue_step_context(issue_url: str) -> tuple[str, int]:
+    """Resolve active workflow step context for a Git issue URL."""
+    status = _resolve_issue_workflow_status(issue_url)
+    if status is None:
         return "", 0
-
     step_id = str(
         status.get("current_step_id")
         or status.get("current_step_name")
@@ -1989,8 +1996,20 @@ def invoke_ai_agent(
         project_name: Project name for resolving workflow definition
 
     Returns:
-        Tuple of (PID of launched process or None if failed, tool_used: str)
+        Tuple of (PID of launched process or None if failed, tool_used: str).
+        ``(None, "approval-required")`` when the workflow waits for a person:
+        no agent may start until the step is approved.
     """
+    waiting = (_resolve_issue_workflow_status(issue_url) or {}).get("pending_approval")
+    if waiting:
+        logger.info(
+            "Not launching %s for %s: step %s (%s) waits for human approval",
+            agent_type,
+            issue_url,
+            waiting.get("step_num"),
+            waiting.get("step_name"),
+        )
+        return None, APPROVAL_REQUIRED
     pid = None
     tool_name: str | None = None
     resolved_execution_mode = normalize_execution_mode(execution_mode) or parse_execution_mode_from_text(
@@ -2521,6 +2540,7 @@ def launch_next_agent(
     Returns:
         ``(pid, tool_name)`` on success.
         ``(None, "duplicate-suppressed")`` when a duplicate launch is intentionally skipped.
+        ``(None, "approval-required")`` when the step waits for a person.
         ``(None, None)`` on failure.
     """
     issue_number = str(issue_number)
@@ -2767,6 +2787,7 @@ def launch_next_agent(
             except Exception as e:
                 logger.warning(f"Failed to send notification: {e}")
         return pid, tool_used
-    else:
-        logger.error(f"❌ Failed to launch @{next_agent} for issue #{issue_number}")
-        return None, None
+    if tool_used == APPROVAL_REQUIRED:
+        return None, tool_used
+    logger.error(f"❌ Failed to launch @{next_agent} for issue #{issue_number}")
+    return None, None

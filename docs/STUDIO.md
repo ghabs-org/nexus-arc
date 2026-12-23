@@ -281,6 +281,18 @@ still requires real identity-provider/account setup, TLS/reverse proxy, broker a
 DB/storage permissions, backups, retention and monitoring. These implementation
 features do not provision those services automatically.
 
+### Finished runs
+
+An hourly sweep removes runs that finished and have not changed for 90 days, with their
+steps, saved workflow state and checkpoints. This cannot be undone. Owners set the number
+of days in **Workbench, Controls, Finished runs**, preview what a number would remove, or
+leave it empty to keep every run. A workspace that never saved the setting gets a week
+before the first removal.
+
+These stay: conversations, workflows, agents, builds, files, the audit log, and the usage
+records behind spending and token totals. An old run also stays while a build, an
+evaluation report, a rating or a linked agent's task still uses it.
+
 ## Example consumer and verification
 
 ```sh

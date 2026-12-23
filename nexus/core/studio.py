@@ -97,6 +97,10 @@ def _identity(value: Any) -> str:
     return value
 
 
+class RunNotFoundError(FileNotFoundError):
+    """No saved run has this ID. The message is safe to show."""
+
+
 class StudioService:
     """Workspace operations; delegated credentials use Nexus encryption and private state."""
 
@@ -263,6 +267,9 @@ class StudioService:
         from nexus.core.studio_spend_limits import StudioSpendLimits
 
         self.spend_limits = StudioSpendLimits(self)
+        from nexus.core.studio_retention import StudioRetention
+
+        self.retention = StudioRetention(self)
         from nexus.core.studio_api_tokens import StudioApiTokens
 
         self.api_tokens = StudioApiTokens(self)
@@ -770,19 +777,28 @@ class StudioService:
         *,
         keep: Callable[[dict], bool] | None = None,
         without: dict | None = None,
+        since: tuple[str, str] | None = None,
+        before: tuple[str, str] | None = None,
         **where,
     ) -> list[dict]:
         """Records of a collection, most recently updated first.
 
         ``where`` keeps records whose field equals a value, or one of a tuple of
-        values; ``without`` drops them. Both compare text fields. ``keep`` is a
-        check on the whole record, such as who may see it. The limit counts only
-        records that passed. SQL state filters in the database, so prefer these
+        values; ``without`` drops them. Both compare text fields, and a dot in the
+        name reaches into a nested object. ``since`` and ``before`` are (field, UTC
+        time): keep records from then on, or older ones that have the field. ``keep`` is a check on the whole record, such as who
+        may see it. The limit counts only records that passed. SQL state filters in the database, so prefer these
         over loading a collection and filtering it afterwards.
         """
         if self.sql_state:
             values = self.sql_state.records(
-                collection, limit, keep=keep, without=without, **where
+                collection,
+                limit,
+                keep=keep,
+                without=without,
+                since=since,
+                before=before,
+                **where,
             )
             if collection == "sessions":
                 values = [_session_summary(item) for item in values]
@@ -796,6 +812,10 @@ class StudioService:
             try:
                 value = self._read(path)
                 if not matches(value, where, without) or keep and not keep(value):
+                    continue
+                if since and str(value.get(since[0]) or "") < since[1]:
+                    continue
+                if before and not "" < str(value.get(before[0]) or "") < before[1]:
                     continue
                 if collection == "sessions":
                     value = _session_summary(value)
@@ -876,7 +896,13 @@ class StudioService:
 
     def run(self, identity: str) -> dict:
         with self.lock:
-            return self._read(self._path("runs", identity))
+            path = self._path("runs", identity)
+            if not path.exists():
+                raise RunNotFoundError(
+                    "This run is not saved here. Finished runs are removed after the time "
+                    "set in Workbench, Controls"
+                )
+            return self._read(path)
 
     def _record_event(self, topic: str, payload: dict) -> None:
         event = {

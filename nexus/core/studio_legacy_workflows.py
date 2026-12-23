@@ -6,7 +6,7 @@ import asyncio
 from datetime import UTC, datetime
 
 from nexus.adapters.storage.file import FileStorage
-from nexus.core.models import ApprovalGateType, StepStatus, WorkflowState
+from nexus.core.models import StepStatus, WorkflowState
 from nexus.core.studio_graph import StudioPausedError
 from nexus.core.workflow import WorkflowEngine
 from nexus.core.yaml_loader import YamlWorkflowLoader
@@ -20,8 +20,11 @@ class StudioLegacyWorkflows:
         if self.studio.sql_state:
             from nexus.core.studio_state import StudioWorkflowStorage
 
-            return WorkflowEngine(StudioWorkflowStorage(self.studio))
-        return WorkflowEngine(FileStorage(self.studio.state / "workflow-runtime"))
+            storage = StudioWorkflowStorage(self.studio)
+        else:
+            storage = FileStorage(self.studio.state / "workflow-runtime")
+        # Studio stops at approvals itself: it asks for whole parallel groups at once.
+        return WorkflowEngine(storage, enforce_approvals=False)
 
     @staticmethod
     def gate(step):
@@ -125,11 +128,7 @@ class StudioLegacyWorkflows:
                 )
                 self.snapshot(state, workflow)
                 continue
-            needs_approval = step.require_human_approval or any(
-                gate.required and gate.gate_type != ApprovalGateType.PR_MERGE
-                for gate in step.approval_gates
-            )
-            if needs_approval and self.gate(step) not in state["approved"]:
+            if step.needs_human_approval and self.gate(step) not in state["approved"]:
                 workflow = await engine.pause_workflow(workflow.id)
                 self.snapshot(state, workflow)
                 self.studio._update_run(
@@ -345,14 +344,7 @@ class StudioLegacyWorkflows:
         gates = [
             item
             for item in pending
-            if (
-                item.require_human_approval
-                or any(
-                    gate.required and gate.gate_type != ApprovalGateType.PR_MERGE
-                    for gate in item.approval_gates
-                )
-            )
-            and self.gate(item) not in state["approved"]
+            if item.needs_human_approval and self.gate(item) not in state["approved"]
         ]
         if gates:
             workflow = await engine.pause_workflow(workflow.id)

@@ -986,6 +986,9 @@ class StudioOperations:
         from nexus.core.studio_monitor import start
 
         self.health_worker = start(self.studio, self.stop_event)
+        from nexus.core.studio_retention import start as start_retention
+
+        self.retention_worker = start_retention(self.studio, self.stop_event)
         self.studio.notifications.start()
 
     def close(self):
@@ -993,6 +996,8 @@ class StudioOperations:
         self.studio.notifications.close()
         if getattr(self, "health_worker", None):
             self.health_worker.join(timeout=2)
+        if getattr(self, "retention_worker", None):
+            self.retention_worker.join(timeout=2)
         if self.worker:
             self.worker.join(timeout=2)
         from nexus.tools import tool_registry

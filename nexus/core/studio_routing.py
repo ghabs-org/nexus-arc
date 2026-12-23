@@ -194,11 +194,20 @@ SUBSCRIPTION_CLIS = {"codex", "claude-code", "agy", "copilot", "opencode"}
 
 
 def estimate_cost(table, provider, model, prompt_tokens, completion_tokens):
-    """(usd, source) for a usage row, from the router's /pricing table; (None, None) if unpriced."""
+    """(usd, source) for one call, from the router's /pricing table; (None, None) if unpriced."""
+    rates, source = token_rates(table, provider, model, prompt_tokens)
+    if rates is None:
+        return None, None
+    usd = (int(prompt_tokens or 0) * rates[0] + int(completion_tokens or 0) * rates[1]) / 1e6
+    return round(usd, 6), source
+
+
+def token_rates(table, provider, model, prompt_tokens):
+    """((input, output) USD per million tokens, source) of one call; (None, None) if unpriced."""
     import fnmatch
 
     if provider in SUBSCRIPTION_CLIS:
-        return 0.0, "subscription"
+        return (0.0, 0.0), "subscription"
     model_id = router_model_id(provider, model) if model and model != "default" else None
     if provider == "agent-link" and model and "/" in model:
         model_id = model  # Linked agents report a router-style pricing key.
@@ -220,11 +229,7 @@ def estimate_cost(table, provider, model, prompt_tokens, completion_tokens):
         # Long-context rates price the whole request (Haiku 5.5 over 100K, OpenAI over 272K).
         input_rate = tier.get("input_per_mtok", input_rate)
         output_rate = tier.get("output_per_mtok", output_rate)
-    usd = (
-        int(prompt_tokens or 0) * float(input_rate)
-        + int(completion_tokens or 0) * float(output_rate)
-    ) / 1e6
-    return round(usd, 6), "tariff"
+    return (float(input_rate), float(output_rate)), "tariff"
 
 
 def trim_explain(explain) -> dict | None:

@@ -23,6 +23,7 @@ from nexus.core.events import (
     WorkflowStarted,
 )
 from nexus.core.models import (
+    PENDING_APPROVAL,
     AuditEvent,
     DryRunReport,
     StepStatus,
@@ -62,6 +63,7 @@ logger = logging.getLogger(__name__)
 # Type aliases for transition callbacks.
 OnStepTransition = Callable[[Workflow, WorkflowStep, dict], Awaitable[None]]
 OnWorkflowComplete = Callable[[Workflow, dict], Awaitable[None]]
+OnApprovalRequired = Callable[[Workflow, WorkflowStep], Awaitable[None]]
 
 _MAX_LOOP_ITERATIONS = max(
     1, int(os.getenv("NEXUS_MAX_LOOP_ITERATIONS", "20"))
@@ -116,6 +118,8 @@ class WorkflowEngine:
         on_step_transition: OnStepTransition | None = None,
         on_workflow_complete: OnWorkflowComplete | None = None,
         event_bus: EventBus | None = None,
+        on_approval_required: OnApprovalRequired | None = None,
+        enforce_approvals: bool = True,
     ):
         """
         Initialize workflow engine.
@@ -127,8 +131,15 @@ class WorkflowEngine:
             on_workflow_complete: Async callback invoked when the workflow finishes.
                 Signature: ``async (workflow, last_step_outputs) -> None``
             event_bus: Optional EventBus for reactive event emission.
+            on_approval_required: Async callback invoked when a step waits for a
+                person. Signature: ``async (workflow, step) -> None``
+            enforce_approvals: Pause before every step that needs human approval
+                until ``approve_step`` or ``deny_step`` is called. Turn this off
+                only when the caller stops at those steps itself.
         """
         self.storage = storage
+        self._on_approval_required = on_approval_required
+        self._enforce_approvals = enforce_approvals
         self._on_step_transition = on_step_transition
         self._on_workflow_complete = on_workflow_complete
         self._event_bus = event_bus
@@ -181,10 +192,15 @@ class WorkflowEngine:
 
     async def start_workflow(self, workflow_id: str) -> Workflow:
         """Start workflow execution."""
+        callbacks: list[Callable[[], Awaitable[None]]] = []
         async with self._exclusive(workflow_id):
-            return await self._start_workflow(workflow_id)
+            workflow = await self._start_workflow(workflow_id, callbacks)
+        await self._run_callbacks(workflow, callbacks)
+        return workflow
 
-    async def _start_workflow(self, workflow_id: str) -> Workflow:
+    async def _start_workflow(
+        self, workflow_id: str, callbacks: list[Callable[[], Awaitable[None]]]
+    ) -> Workflow:
         workflow = await self.storage.load_workflow(workflow_id)
         if not workflow:
             raise ValueError(f"Workflow {workflow_id} not found")
@@ -199,7 +215,13 @@ class WorkflowEngine:
             workflow.current_step = 0
 
             first_step = workflow.get_step(1)
-            if first_step and first_step.status == StepStatus.PENDING:
+            if (
+                first_step
+                and first_step.status == StepStatus.PENDING
+                and self.requires_approval(first_step)
+            ):
+                await self.hold_for_approval(workflow, first_step, callbacks)
+            elif first_step and first_step.status == StepStatus.PENDING:
                 first_step.status = StepStatus.RUNNING
                 first_step.started_at = datetime.now(UTC)
                 workflow.current_step = first_step.step_num
@@ -246,6 +268,10 @@ class WorkflowEngine:
         """Resume paused workflow.
 
         A step that finished during the pause is advanced now.
+
+        Raises:
+            ValueError: The workflow is not paused, or a step waits for approval.
+                Only ``approve_step`` and ``deny_step`` move that on.
         """
         callbacks: list[Callable[[], Awaitable[None]]] = []
         async with self._exclusive(workflow_id):
@@ -255,6 +281,12 @@ class WorkflowEngine:
 
             if workflow.state != WorkflowState.PAUSED:
                 raise ValueError(f"Cannot resume workflow in state {workflow.state.value}")
+
+            waiting = workflow.pending_approval
+            if waiting:
+                raise ValueError(
+                    f"Step {waiting['step_num']} ({waiting['step_name']}) waits for human approval"
+                )
 
             workflow.state = WorkflowState.RUNNING
             workflow.updated_at = datetime.now(UTC)
@@ -272,6 +304,136 @@ class WorkflowEngine:
         await self._run_callbacks(workflow, callbacks)
         return workflow
 
+    def requires_approval(self, step: WorkflowStep) -> bool:
+        """Whether this engine stops before *step* until a person approves it."""
+        return self._enforce_approvals and step.needs_human_approval
+
+    async def hold_for_approval(
+        self,
+        workflow: Workflow,
+        step: WorkflowStep,
+        callbacks: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        """Pause in front of *step*. The caller saves, then runs *callbacks*."""
+        step.status = StepStatus.PENDING
+        step.started_at = None
+        workflow.current_step = step.step_num
+        workflow.state = WorkflowState.PAUSED
+        workflow.metadata[PENDING_APPROVAL] = {
+            "step_num": step.step_num,
+            "step_name": step.name,
+            "agent": step.agent.name,
+            "requested_at": datetime.now(UTC).isoformat(),
+        }
+        await self._audit(
+            workflow.id,
+            "APPROVAL_REQUESTED",
+            {"step_num": step.step_num, "step_name": step.name, "agent": step.agent.name},
+        )
+        await self._emit(WorkflowPaused(workflow_id=workflow.id))
+        announce = self._on_approval_required
+        if announce:
+            callbacks.append(lambda: announce(workflow, step))
+
+    async def _answer_approval(
+        self, workflow_id: str, step_num: int | None
+    ) -> tuple[Workflow, WorkflowStep]:
+        """Load the workflow and take the approval it waits for."""
+        workflow = await self.storage.load_workflow(workflow_id)
+        if not workflow:
+            raise ValueError(f"Workflow {workflow_id} not found")
+        waiting = workflow.pending_approval
+        step = workflow.get_step(waiting["step_num"]) if waiting else None
+        if workflow.state != WorkflowState.PAUSED or step is None:
+            raise ValueError(f"Workflow {workflow_id} is not waiting for approval")
+        if step_num is not None and step_num != step.step_num:
+            raise ValueError(
+                f"Step {step_num} is not waiting for approval; step {step.step_num} is"
+            )
+        del workflow.metadata[PENDING_APPROVAL]
+        workflow.updated_at = datetime.now(UTC)
+        return workflow, step
+
+    async def approve_step(
+        self, workflow_id: str, approved_by: str, step_num: int | None = None
+    ) -> Workflow:
+        """Start the step that waits for approval.
+
+        Pass the *step_num* the person was asked about, so that an old request
+        cannot approve a later step.
+
+        Raises:
+            ValueError: Nothing waits for approval, or another step does.
+        """
+        async with self._exclusive(workflow_id):
+            workflow, step = await self._answer_approval(workflow_id, step_num)
+            with trace_span(traceparent=self._ensure_workflow_trace(workflow)):
+                workflow.state = WorkflowState.RUNNING
+                step.status = StepStatus.RUNNING
+                step.started_at = datetime.now(UTC)
+                await self.storage.save_workflow(workflow)
+                await self._audit(
+                    workflow_id,
+                    "APPROVAL_GRANTED",
+                    {
+                        "step_num": step.step_num,
+                        "step_name": step.name,
+                        "approved_by": approved_by,
+                    },
+                )
+                await self._emit(
+                    StepStarted(
+                        workflow_id=workflow_id,
+                        step_num=step.step_num,
+                        step_name=step.name,
+                        agent_type=step.agent.name,
+                    )
+                )
+        logger.info("Step %s of workflow %s approved by %s", step.step_num, workflow_id, approved_by)
+        transition = self._on_step_transition
+        if transition:
+            previous = [
+                item
+                for item in workflow.steps
+                if item.status == StepStatus.COMPLETED and item.completed_at
+            ]
+            latest = max(previous, key=lambda item: item.completed_at, default=None)
+            outputs = latest.outputs if latest else {}
+            await self._run_callbacks(workflow, [lambda: transition(workflow, step, outputs)])
+        return workflow
+
+    async def deny_step(
+        self, workflow_id: str, denied_by: str, reason: str = "", step_num: int | None = None
+    ) -> Workflow:
+        """Cancel the workflow instead of running the step that waits for approval.
+
+        Raises:
+            ValueError: Nothing waits for approval, or another step does.
+        """
+        async with self._exclusive(workflow_id):
+            workflow, step = await self._answer_approval(workflow_id, step_num)
+            with trace_span(traceparent=self._ensure_workflow_trace(workflow)):
+                now = datetime.now(UTC)
+                step.status = StepStatus.SKIPPED
+                step.completed_at = now
+                step.error = f"Denied by {denied_by}" + (f": {reason}" if reason else "")
+                workflow.state = WorkflowState.CANCELLED
+                workflow.completed_at = now
+                await self.storage.save_workflow(workflow)
+                await self._audit(
+                    workflow_id,
+                    "APPROVAL_DENIED",
+                    {
+                        "step_num": step.step_num,
+                        "step_name": step.name,
+                        "denied_by": denied_by,
+                        "reason": reason,
+                    },
+                )
+                await self._emit(WorkflowCancelled(workflow_id=workflow_id))
+        logger.info("Step %s of workflow %s denied by %s", step.step_num, workflow_id, denied_by)
+        return workflow
+
     async def cancel_workflow(self, workflow_id: str) -> Workflow:
         """Cancel workflow execution."""
         async with self._exclusive(workflow_id):
@@ -286,6 +448,7 @@ class WorkflowEngine:
             raise ValueError(f"Cannot cancel workflow in state {workflow.state.value}")
 
         workflow.state = WorkflowState.CANCELLED
+        workflow.metadata.pop(PENDING_APPROVAL, None)
         workflow.updated_at = datetime.now(UTC)
         workflow.completed_at = datetime.now(UTC)
 
@@ -345,8 +508,7 @@ class WorkflowEngine:
         await self._run_callbacks(workflow, callbacks)
         return workflow
 
-    @staticmethod
-    def _ignored_completion(workflow: Workflow, step: WorkflowStep) -> str | None:
+    def _ignored_completion(self, workflow: Workflow, step: WorkflowStep) -> str | None:
         """Why a completion must change nothing, or None when it applies."""
         if workflow.is_complete():
             return f"the workflow is already {workflow.state.value}"
@@ -354,6 +516,12 @@ class WorkflowEngine:
             return f"the step is already {step.status.value}"
         if workflow.state == WorkflowState.PENDING:
             raise ValueError(f"Workflow {workflow.id} has not been started")
+        if (
+            step.status == StepStatus.PENDING
+            and not step.retry_count  # A retry runs under the approval it already has.
+            and self.requires_approval(step)
+        ):
+            return "the step waits for human approval"
         if step.status == StepStatus.PENDING and step.step_num != workflow.current_step:
             # Callers run retries and parallel siblings without marking them RUNNING.
             current = workflow.get_step(workflow.current_step)
@@ -472,7 +640,11 @@ class WorkflowEngine:
             evaluate_condition=self._evaluate_condition,
             emit=self._emit,
             audit=self._audit,
+            needs_approval=self.requires_approval,
         )
+        if outcome.held_step:
+            await self.hold_for_approval(workflow, outcome.held_step, callbacks)
+            return True
         if outcome.goto_reset_error:
             logger.error(outcome.goto_reset_error)
             workflow.state = WorkflowState.FAILED
@@ -639,7 +811,8 @@ class WorkflowEngine:
         equals ``workflow.current_step`` **or** its ``parallel_with`` list contains
         the name of the step at position ``workflow.current_step`` (indicating it
         is part of a parallel group).  A step waiting out its retry backoff is not
-        runnable until ``retry_at``.
+        runnable until ``retry_at``, and a step that needs human approval is not
+        runnable until it is approved.
 
         This method does not mutate workflow state; callers must explicitly start
         each step via the normal engine flow.
@@ -665,6 +838,8 @@ class WorkflowEngine:
         now = datetime.now(UTC)
 
         def ready(step: WorkflowStep) -> bool:
+            if self.requires_approval(step) and not step.retry_count:
+                return False
             return step.status == StepStatus.PENDING and not (step.retry_at and step.retry_at > now)
 
         # Include the current step if it is still pending (not yet started)

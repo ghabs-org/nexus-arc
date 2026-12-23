@@ -129,6 +129,19 @@ class StudioCollaboration:
             if record["owner_id"] == owner(actor)
         ]
 
+    def count_feedback(self, actor):
+        """The number of ratings per value, "1" and "-1", given by this account."""
+        from collections import Counter
+
+        from nexus.core.studio_totals import count
+
+        ratings = Counter()
+        for (rating,), number in count(
+            self.studio, "response-feedback", ("rating",), owner_id=owner(actor)
+        ).items():
+            ratings[str(rating)] += number
+        return ratings
+
     def promote(self, data, actor):
         record = self.studio._read(self.studio._path("response-feedback", data.get("feedback_id")))
         if record["owner_id"] != owner(actor):

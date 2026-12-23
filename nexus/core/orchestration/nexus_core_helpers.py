@@ -659,58 +659,6 @@ async def get_workflow_context(issue_number: str, audit_limit: int = 25) -> dict
     }
 
 
-async def handle_approval_gate(
-    workflow_id: str,
-    issue_number: str,
-    step_num: int,
-    step_name: str,
-    agent_name: str,
-    approvers: list[str],
-    approval_timeout: int,
-    project: str = "nexus",
-) -> None:
-    """
-    Called after complete_step when the next step has approval_required=True.
-    Persists the pending approval and sends a Telegram notification.
-
-    Args:
-        workflow_id: The workflow ID (for reference)
-        issue_number: Git issue number
-        step_num: Step number awaiting approval
-        step_name: Step name awaiting approval
-        agent_name: Agent that will run the step when approved
-        approvers: List of required approvers
-        approval_timeout: Timeout in seconds
-        project: Project name
-    """
-
-    def _notify_approval_required(**kwargs):
-        from nexus.core.integrations.notifications import notify_approval_required
-
-        notify_approval_required(**kwargs)
-
-    workflow_plugin = get_workflow_state_plugin(
-        **_WORKFLOW_STATE_PLUGIN_BASE_KWARGS,
-        notify_approval_required=_notify_approval_required,
-        cache_key=_WORKFLOW_STATE_PLUGIN_CACHE_KEY,
-    )
-
-    await workflow_plugin.request_approval_gate(
-        workflow_id=workflow_id,
-        issue_number=issue_number,
-        step_num=step_num,
-        step_name=step_name,
-        agent_name=agent_name,
-        approvers=approvers,
-        approval_timeout=approval_timeout,
-        project=project,
-    )
-
-    logger.info(
-        f"Approval gate triggered for issue #{issue_number} " f"step {step_num} ({step_name})."
-    )
-
-
 async def complete_step_for_issue(
     issue_number: str,
     completed_agent_type: str,

@@ -1,7 +1,7 @@
 # Signed macOS release and verified updates
 
 Documentation checked against source on **10 November 2026**. Source is version
-**1.0.6**, with a retained local notarization record but no established release date
+**1.1.0**, which has no recorded desktop build. Version 1.0.6 has a retained local notarization record but no established release date
 or complete frozen source manifest in that record. The [release catalog](STUDIO-RELEASE-NOTES.md)
 distinguishes that build from Unreleased work and fully checkpointed artifacts.
 

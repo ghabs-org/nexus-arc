@@ -419,7 +419,7 @@
   ],
   "source_head": "797dd816d3d9b27f788d3651f12415f9320bb690",
   "source_head_scope": "Source inspected before this documentation alignment; not a deployed-revision claim",
-  "source_version": "1.0.6",
+  "source_version": "1.1.0",
   "later_local_build": {
     "version": "1.0.6",
     "date": null,

@@ -58,6 +58,7 @@ from nexus.core.config import (
     TELEGRAM_CHAT_ID,
     TELEGRAM_TOKEN,
     get_default_repo,
+    get_default_project,
     get_repo,
     get_repos,
     get_inbox_storage_backend,
@@ -69,6 +70,7 @@ from nexus.core.config import (
     get_track_short_projects,
 )
 from nexus.adapters.git.utils import build_issue_url, resolve_repo
+from nexus.adapters.notifications.base import Button
 from nexus.core.analytics.reporting import get_stats_report
 from nexus.core.audit_store import AuditStore
 from nexus.core.auth import (

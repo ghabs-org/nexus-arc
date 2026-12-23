@@ -131,8 +131,16 @@ def choices(value):
 
 def matches(record, where, without=None):
     """The same record filter as ``StudioSQLState.records``, for records already loaded."""
-    return all(record.get(name) in choices(value) for name, value in where.items()) and not any(
-        record.get(name) in choices(value) for name, value in (without or {}).items()
+
+
+    def field(name):
+        value = record
+        for key in name.split("."):
+            value = value.get(key) if isinstance(value, dict) else None
+        return value
+
+    return all(field(name) in choices(value) for name, value in where.items()) and not any(
+        field(name) in choices(value) for name, value in (without or {}).items()
     )
 
 
@@ -263,6 +271,29 @@ class StudioSQLState:
         if not count and not missing_ok:
             raise FileNotFoundError("Studio record not found")
 
+    def delete_where(self, collection, **where):
+        """Delete the records whose fields have one of the given values."""
+        with self.transaction() as conn:
+            self.check_fence(conn)
+            conn.execute(
+                self.table.delete().where(
+                    self.table.c.namespace == self.namespace,
+                    self.table.c.collection == collection,
+                    *(self._is(name, value) for name, value in where.items()),
+                )
+            )
+
+    def delete_jobs(self, run_ids):
+        """Forget the saved requests of finished runs."""
+        with self.transaction() as conn:
+            conn.execute(
+                self.jobs.delete().where(
+                    self.jobs.c.namespace == self.namespace,
+                    self.jobs.c.run_id.in_(run_ids),
+                    self.jobs.c.status.not_in(("queued", "running")),
+                )
+            )
+
     def run_rows(self, collection, run_id):
         # Keep unrelated workflow contents out of the replay process.
         with self.transaction() as conn:
@@ -273,31 +304,154 @@ class StudioSQLState:
             )
             return list(conn.execute(query).scalars())
 
-    def records(self, collection, limit=None, *, keep=None, without=None, **where):
+    def _field(self, name):
+        """The text of a body field; a dot reaches into a nested object."""
+        return self.table.c.body[tuple(name.split("."))].as_string()
+
+    def _is(self, name, value):
+        accepted = self._field(name).in_([item for item in choices(value) if item is not None])
+        if None in choices(value):
+            accepted = self.sa.or_(accepted, self._field(name).is_(None))
+        return accepted
+
+    def _sortable(self, text):
+        """Timestamps compare by character, not by the rules of the database's language."""
+        return text.collate("C") if self.engine.dialect.name == "postgresql" else text
+
+    def _owned(self, owner):
+        first = self.sa.func.nullif(self._field("owner_id"), "")
+        return self.sa.func.coalesce(first, self._field("requester_nexus_id")) == owner
+
+    def _grouped(self, collection, columns, conditions, totals):
+        """Rows of ``columns`` with their ``totals``, a function of the inner query's columns."""
+        sa = self.sa
+        # The inner query names each expression once: PostgreSQL does not see two
+        # expressions with their own bound parameters as the same GROUP BY key.
+        inner = (
+            sa.select(*(column.label(name) for name, column in columns.items()))
+            .where(
+                self.table.c.namespace == self.namespace,
+                self.table.c.collection == collection,
+                *conditions,
+            )
+            .subquery()
+        )
+        keys, sums = totals(inner.c)
+        with self.transaction() as conn:
+            return conn.execute(sa.select(*keys, *sums).select_from(inner).group_by(*keys)).all()
+
+    def count(self, collection, by, owner, inside, where):
+        """See ``studio_totals.count``."""
+        sa = self.sa
+        columns = {
+            f"k{index}": self.table.c.body[name].as_boolean() if name == "ok" else self._field(name)
+            for index, name in enumerate(by)
+        }
+        conditions = [self._is(name, value) for name, value in where.items()]
+        if owner is not None:
+            conditions.append(self._owned(owner))
+        if inside:
+            other = self.table.alias()
+            conditions.append(
+                self.table.c.identity.in_(
+                    sa.select(other.c.identity).where(
+                        other.c.namespace == self.namespace,
+                        other.c.collection == inside[0],
+                        other.c.body["status"].as_string() == inside[1],
+                    )
+                )
+            )
+        rows = self._grouped(
+            collection,
+            columns or {"k": self.table.c.namespace},
+            conditions,
+            lambda c: (list(c), [sa.func.count()]),
+        )
+        return {tuple(row[:-1]) if columns else (): row[-1] for row in rows}
+
+    def usage(self, names, tiers, since, owner):
+        """See ``studio_totals.usage``; ``tiers`` are the prompt sizes where a price changes."""
+        sa, body = self.sa, self.table.c.body
+        created = sa.func.coalesce(self._field("created_at"), "")
+        prompt, completion, total = (
+            body[("usage", key)].as_float()
+            for key in ("prompt_tokens", "completion_tokens", "total_tokens")
+        )
+        spent = sa.func.coalesce(prompt, 0) + sa.func.coalesce(completion, 0)
+        columns = {
+            **{
+                f"k{index}": sa.func.substr(created, 1, 10) if name == "day" else self._field(name)
+                for index, name in enumerate(names)
+            },
+            "tier": sum(
+                (sa.case((prompt > limit, 1), else_=0) for limit in tiers), sa.literal(0)
+            ),
+            "reported": sa.case((sa.func.coalesce(prompt, completion, total).is_(None), 0), else_=1),
+            "metered": sa.case((sa.or_(prompt.is_(None), completion.is_(None)), 0), else_=1),
+            "prompt": sa.func.coalesce(prompt, 0),
+            "completion": sa.func.coalesce(completion, 0),
+            "total": sa.func.coalesce(total, spent),
+            "seconds": sa.func.coalesce(body["duration_seconds"].as_float(), 0),
+        }
+        conditions = [self._sortable(created) >= since]
+        if owner is not None:
+            conditions.append(self._owned(owner))
+
+        def totals(c):
+            timed = sa.case((c.seconds > 0, c.seconds), else_=0)
+            keys = [c[name] for name in columns if name.startswith("k")]
+            return [*keys, c.tier, c.reported, c.metered], [
+                sa.func.count(),
+                sa.func.min(c.prompt),
+                sa.func.sum(c.prompt),
+                sa.func.sum(c.completion),
+                sa.func.sum(c.total),
+                sa.func.sum(timed),
+                sa.func.sum(sa.case((c.seconds > 0, 1), else_=0)),
+            ]
+
+        groups = []
+        for row in self._grouped("invocation-traces", columns, conditions, totals):
+            _, reported, metered, calls, smallest, *tokens, seconds, timed = row[len(names) :]
+            groups.append(
+                {
+                    **dict(zip(names, row, strict=False)),
+                    "reported": bool(reported),
+                    "metered": bool(metered),
+                    "smallest_prompt": int(smallest),
+                    "calls": calls,
+                    "prompt_tokens": int(tokens[0]),
+                    "completion_tokens": int(tokens[1]),
+                    "total_tokens": int(tokens[2]),
+                    "seconds": float(seconds),
+                    "timed": int(timed),
+                }
+            )
+        return groups
+
+    def records(
+        self, collection, limit=None, *, keep=None, without=None, since=None, before=None, **where
+    ):
         """Records of a collection; with a limit, the most recently updated ones.
 
         The database applies ``where``, ``without`` and the limit, so other
         records are not loaded. See ``StudioService.records``.
         """
 
-        def field(name):
-            return self.table.c.body[name].as_string()
-
         query = self.sa.select(self.table.c.body).where(
             self.table.c.namespace == self.namespace, self.table.c.collection == collection
         )
         for name, value in where.items():
-            accepted = field(name).in_([item for item in choices(value) if item is not None])
-            if None in choices(value):
-                accepted = self.sa.or_(accepted, field(name).is_(None))
-            query = query.where(accepted)
+            query = query.where(self._is(name, value))
+        if since:
+            query = query.where(self._sortable(self._field(since[0])) >= since[1])
+        if before:
+            query = query.where(self._sortable(self._field(before[0])) < before[1])
         for name, value in (without or {}).items():
-            query = query.where(self.sa.func.coalesce(field(name), "").not_in(choices(value)))
+            query = query.where(self.sa.func.coalesce(self._field(name), "").not_in(choices(value)))
         if limit is not None:
-            updated = self.sa.func.coalesce(field("updated_at"), "")
-            if self.engine.dialect.name == "postgresql":
-                updated = updated.collate("C")  # timestamps sort by character, not by locale
-            query = query.order_by(updated.desc())
+            updated = self.sa.func.coalesce(self._field("updated_at"), "")
+            query = query.order_by(self._sortable(updated).desc())
             if keep is None:
                 query = query.limit(limit)
         with self.transaction() as conn:

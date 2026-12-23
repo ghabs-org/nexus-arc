@@ -113,34 +113,25 @@ class StudioSpendLimits:
         """This month's priced spend and unknown-cost calls, for the workspace and each account."""
         month = _month()
         cached = self._cache
-        # ponytail: re-reads every trace, cached 30 s; keep a running monthly total if traces grow large.
         if cached and cached[0] == month and time.monotonic() - cached[1] < SPEND_CACHE_SECONDS:
             return cached[2]
-        from nexus.core.studio_routing import estimate_cost
+        from nexus.core.studio_totals import usage
 
         table = self.studio.telemetry.pricing_table()
         totals = {"usd": 0.0, "unknown": 0, "accounts": {}}
-        for row in self.studio.records("invocation-traces", limit=None):
-            if not str(row.get("created_at") or "").startswith(month):
-                continue
-            usage = row.get("usage") or {}
-            usd, source = estimate_cost(
-                table,
-                row.get("provider"),
-                row.get("model"),
-                usage.get("prompt_tokens", 0),
-                usage.get("completion_tokens", 0),
-            )
-            if source == "tariff" and not usage:
-                usd = None  # tokens not reported: the cost is unknown, not zero
+        for group in usage(self.studio, table, ("owner_id",), since=f"{month}-01"):
+            # Tokens not reported: the cost is unknown, not zero.
+            unknown = group["usd"] is None or group["source"] == "tariff" and not group["reported"]
             account = totals["accounts"].setdefault(
-                row.get("owner_id") or "desktop", {"usd": 0.0, "unknown": 0}
+                group["owner_id"] or "desktop", {"usd": 0.0, "unknown": 0}
             )
             for bucket in (totals, account):
-                if usd is None:
-                    bucket["unknown"] += 1
+                if unknown:
+                    bucket["unknown"] += group["calls"]
                 else:
-                    bucket["usd"] = round(bucket["usd"] + usd, 6)
+                    bucket["usd"] += group["usd"]
+        for bucket in (totals, *totals["accounts"].values()):
+            bucket["usd"] = round(bucket["usd"], 6)
         self._cache = (month, time.monotonic(), totals)
         return totals
 

@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
+PENDING_APPROVAL = "pending_approval"  # Metadata key of Workflow.pending_approval
+
 
 class WorkflowState(Enum):
     """Workflow execution state."""
@@ -155,6 +157,18 @@ class WorkflowStep:
         """Check if step has a specific approval gate type."""
         return any(gate.gate_type == gate_type and gate.required for gate in self.approval_gates)
 
+    @property
+    def needs_human_approval(self) -> bool:
+        """Whether a person must approve this step before it runs.
+
+        The pull request merge gate is excluded: it limits what an agent may do
+        during a step and applies to every step by default.
+        """
+        return self.require_human_approval or any(
+            gate.required and gate.gate_type != ApprovalGateType.PR_MERGE
+            for gate in self.approval_gates
+        )
+
     def get_approval_constraints(self) -> str:
         """Get combined approval constraint messages for all gates."""
         messages = [
@@ -192,6 +206,11 @@ class Workflow:
     require_approval_for: list[str] = field(default_factory=list)  # Step IDs requiring human approval
     # Why the engine ignored the last completion it was given. Never persisted.
     completion_ignored: str | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def pending_approval(self) -> dict[str, Any] | None:
+        """The step waiting for a person: step_num, step_name, agent and requested_at."""
+        return (self.metadata or {}).get(PENDING_APPROVAL)
 
     def get_step(self, step_num: int) -> WorkflowStep | None:
         """Get step by number."""

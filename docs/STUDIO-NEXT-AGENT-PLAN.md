@@ -6,7 +6,7 @@ Previous release review: **10 November 2026**. Delivery status: **open**.
 
 Current source includes bundled [release history](STUDIO-RELEASE-NOTES.md),
 read-only subscription status checks, automatic model routing and its configurable
-20-second default deadline. Source version is **1.0.6**. The latest fully
+20-second default deadline. Source version is **1.1.0**. The latest fully
 checkpointed DMG is **1.0.5**; the retained 1.0.6 local build record does not
 establish a release date or complete build source contents. Later source fixes
 remain Unreleased until included in an explicitly requested build.

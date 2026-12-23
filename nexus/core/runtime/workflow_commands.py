@@ -184,6 +184,15 @@ async def resume_handler(ctx: InteractiveContext):
             )
             return
 
+    if (status_before or {}).get("pending_approval"):
+        await workflow_plugin.repeat_approval_request(issue_num)
+        await ctx.reply_text(
+            f"⏸️ Issue #{issue_num} is waiting for approval of step "
+            f"`{status_before['current_step_name']}`.\n"
+            "I sent the approval request again. Use its Approve or Deny button."
+        )
+        return
+
     success = await workflow_plugin.resume_workflow(issue_num)
     if not success:
         details = await workflow_plugin.get_workflow_status(issue_num)

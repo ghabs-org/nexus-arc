@@ -89,6 +89,7 @@ def _skip_reason(condition: str | None, context: dict[str, Any]) -> str:
 @dataclass
 class SuccessTransitionOutcome:
     activated_step: WorkflowStep | None = None
+    held_step: WorkflowStep | None = None  # Next, but a person must approve it first
     goto_reset_error: str | None = None
 
 
@@ -104,6 +105,7 @@ async def advance_after_success(
     evaluate_condition: Callable[[str | None, dict[str, Any]], bool],
     emit: Callable[[NexusEvent], Awaitable[None]],
     audit: Callable[[str, str, dict], Awaitable[None]],
+    needs_approval: Callable[[WorkflowStep], bool] = lambda _step: False,
 ) -> SuccessTransitionOutcome:
     """Advance workflow state after a successful step completion."""
     outcome = SuccessTransitionOutcome()
@@ -170,6 +172,9 @@ async def advance_after_success(
 
         if evaluate_condition(next_step.condition, context):
             workflow.current_step = next_step.step_num
+            if needs_approval(next_step):
+                outcome.held_step = next_step
+                return outcome
             next_step.status = StepStatus.RUNNING
             next_step.started_at = datetime.now(UTC)
             outcome.activated_step = next_step

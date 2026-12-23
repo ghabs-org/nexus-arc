@@ -508,6 +508,39 @@ child = Workflow("child", edges=[(START, step_a, step_b)])
 parent = Workflow("parent", edges=[(START, workflow_node(child), final_step)])
 ```
 
+## Approval before a step
+
+A workflow file for `WorkflowEngine` can require a person's approval before a step runs.
+Use any of these; they mean the same:
+
+```yaml
+require_approval_for: ["deploy"]        # step IDs
+
+monitoring:
+  human_approval_gates:
+    - before: "deploy"
+
+steps:
+  - id: "deploy"
+    agent_type: "deployer"
+    require_human_approval: true
+```
+
+The engine stops before that step: the workflow is paused, `workflow.pending_approval`
+names the step, and `on_approval_required(workflow, step)` is called once. The bot uses it
+to send a message with **Approve** and **Deny**.
+
+- `approve_step(workflow_id, approved_by, step_num)` starts the step.
+- `deny_step(workflow_id, denied_by, reason, step_num)` cancels the workflow. The audit log
+  records who denied it and why.
+- Without an answer the workflow keeps waiting. `resume_workflow`, `/continue` and
+  `/reprocess` do not get past it; `/resume` sends the question again.
+- A retry of an approved step does not ask again. A loop that returns to the step does.
+
+`NEXUS_STRICT_APPROVALS=true` requires approval before every step. The pull request merge
+gate is separate: it tells the agent not to merge, and does not pause the workflow. Pass
+`enforce_approvals=False` to `WorkflowEngine` if your application stops at these steps itself.
+
 ## Current limitations
 
 - This is a Nexus-native runtime, not a Google ADK runtime adapter.

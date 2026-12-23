@@ -441,11 +441,9 @@ class StudioWorkbench:
             from datetime import timedelta
 
             cutoff = datetime.now(UTC) - timedelta(hours=hours)
-            events = [
-                item
-                for item in self.studio.records("audit-records", limit=None)
-                if datetime.fromisoformat(item["timestamp"]) >= cutoff
-            ]
+            events = self.studio.records(
+                "audit-records", limit=None, since=("timestamp", cutoff.isoformat())
+            )
         else:
             events = source.get_events(hours)
         if self.studio.team and actor["role"] != "owner":
@@ -586,6 +584,11 @@ class StudioWorkbench:
                 }
         if area == "spendlimits":
             return self.studio.spend_limits.status(actor)
+        if area == "retention":
+            if len(parts) == 2 and parts[1] == "preview":
+                days = (query.get("days") or [""])[0]
+                return self.studio.retention.preview(int(days) if days else None, actor)
+            return self.studio.retention.status(actor)
         if area == "apitokens":
             return self.studio.api_tokens.list(actor)
         if area == "usage":
@@ -747,6 +750,8 @@ class StudioWorkbench:
             return 200, self.studio.spend_limits.save(payload, actor)
         if parts == ["spendlimits", "override"]:
             return 200, self.studio.spend_limits.override(payload, actor)
+        if parts == ["retention", "save"]:
+            return 200, self.studio.retention.save(payload, actor)
         if parts == ["apitokens", "create"]:
             return 201, self.studio.api_tokens.create(payload, actor)
         if len(parts) == 3 and parts[0] == "apitokens" and parts[2] == "revoke":

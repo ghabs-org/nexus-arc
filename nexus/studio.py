@@ -936,8 +936,11 @@ def make_studio_handler(
                 self.send_payload(404, {"error": "Not found"})
             except PermissionError as exc:
                 self.send_payload(403, {"error": str(exc)})
-            except FileNotFoundError:
-                self.send_payload(404, {"error": "Resource not found"})
+            except FileNotFoundError as exc:
+                from nexus.core.studio import RunNotFoundError
+
+                known = isinstance(exc, RunNotFoundError)
+                self.send_payload(404, {"error": str(exc) if known else "Resource not found"})
             except (ValueError, OSError) as exc:
                 self.send_payload(400, {"error": str(exc)})
 
