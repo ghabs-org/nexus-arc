@@ -631,7 +631,12 @@ class StudioResourceLifecycle:
             self.studio.configuration._apply(configuration["id"], configuration["digest"], actor)
             return result
 
-    def launch_status(self, key):
+    def snapshot(self):
+        """All markers in one read, and room for values, to check many resources at once."""
+        rows = self.studio.records("resource-lifecycle", limit=None)
+        return {"markers": {row["key"]: row for row in rows if "key" in row}, "values": {}}
+
+    def launch_status(self, key, saved=None):
         """Lifecycle state for display: mirrors assert_launch without raising.
 
         "unmanaged" means no lifecycle marker exists anywhere in the
@@ -639,41 +644,51 @@ class StudioResourceLifecycle:
         Otherwise status is "inactive" when any marker is inactive,
         "changed" when an active marker no longer matches its content, and
         "active" when every managed dependency may launch.
+
+        ``saved`` is a ``snapshot`` that several calls share.
         """
         seen, inactive, changed, managed = set(), [], [], False
-        # definitions() enriches records with this status; guard the nested
-        # definitions() calls made while resolving dependencies.
-        depth = getattr(self.studio, "_lifecycle_status_depth", 0)
-        self.studio._lifecycle_status_depth = depth + 1
-        try:
-            def visit(current):
-                nonlocal managed
-                if current in seen:
-                    return
-                seen.add(current)
-                marker = self.marker(current)
-                if marker:
-                    managed = True
-                    if not marker.get("active"):
-                        inactive.append(current)
-                try:
-                    value = self.current(current)
-                except (FileNotFoundError, ValueError):
-                    return
-                if (
-                    marker
-                    and marker.get("active")
-                    and marker.get("content_digest")
-                    and marker["content_digest"]
-                    != content_digest(current.split(":", 1)[0], value)
-                ):
-                    changed.append(current)
-                for child in dependencies(current.split(":", 1)[0], value):
-                    visit(child)
 
-            visit(key)
-        finally:
-            self.studio._lifecycle_status_depth = depth
+        def details(current):
+            """The dependencies and content of a resource, or None without one."""
+            if saved is not None and current in saved["values"]:
+                return saved["values"][current]
+            kind = current.split(":", 1)[0]
+            try:
+                value = self.current(current)
+            except (FileNotFoundError, ValueError):
+                found = None
+            else:
+                found = dependencies(kind, value), value
+            if saved is not None:
+                saved["values"][current] = found
+            return found
+
+        def visit(current):
+            nonlocal managed
+            if current in seen:
+                return
+            seen.add(current)
+            marker = saved["markers"].get(current) if saved is not None else self.marker(current)
+            if marker:
+                managed = True
+                if not marker.get("active"):
+                    inactive.append(current)
+            found = details(current)
+            if found is None:
+                return
+            children, value = found
+            if (
+                marker
+                and marker.get("active")
+                and marker.get("content_digest")
+                and marker["content_digest"] != content_digest(current.split(":", 1)[0], value)
+            ):
+                changed.append(current)
+            for child in children:
+                visit(child)
+
+        visit(key)
         status = (
             "inactive" if inactive else "changed" if changed else "active" if managed else "unmanaged"
         )

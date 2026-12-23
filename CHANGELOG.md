@@ -24,6 +24,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`/doctor` in Telegram** — The command was listed but had no handler. The OpenClaw check
   now also looks on the machine it runs on, where it used to report a running gateway as
   not installed, and the reply names each problem it found.
+- **Slow activation and constant load** — Studio read and checked every agent and workflow
+  each time it needed one. It now reads only that one, and does not parse unchanged files
+  again. Reviewing and activating a build no longer takes minutes, and an active scheduled
+  build no longer keeps a CPU core busy.
 - **Refresh from workspace** — Quick Build no longer refuses builds whose agents were saved
   before agents had a default agent card.
 - **Command check at startup** — `/sessions` exists only in Telegram on purpose, so the bots

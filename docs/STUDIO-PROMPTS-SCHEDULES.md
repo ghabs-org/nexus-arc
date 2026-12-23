@@ -64,7 +64,7 @@ not start. A schedule that runs every few minutes sends at most one of each a da
 | The previous run still waits for an answer | It starts when that run ends |
 | An expired sign-in, a refused model, a missing worker image or lost access | It is skipped. A recurring schedule continues with its next date |
 
-Activation is checked continuously. Sign-ins, models and the worker image are checked every
+Activation is checked every ten seconds, and again when a run is due. Sign-ins, models and the worker image are checked every
 ten minutes from a day before the run, from local facts only: no provider is called, so a
 problem that nobody has met yet can still stop a run. Other workspace members see that a
 schedule is blocked but not why; workspace owners and the schedule's owner see the reason.

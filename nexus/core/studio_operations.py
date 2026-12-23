@@ -38,6 +38,7 @@ class StudioOperations:
         self.stop_event = threading.Event()
         self.worker = None
         self.schedule_checks = {}
+        self.schedule_reads = {}
         self.tools = {}
         self.reconcile_connectors()
 

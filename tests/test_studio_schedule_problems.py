@@ -170,7 +170,7 @@ def test_an_expired_sign_in_is_found_a_day_ahead(studio):
     [(_, text)] = studio.sent
     assert "a provider sign-in has expired" in text
     sign_in(studio, 5000)
-    tick(studio)
+    tick(studio, NOW + timedelta(seconds=11))
     assert problem(studio) is None and not studio.launched
 
 
@@ -243,3 +243,18 @@ def test_a_solved_problem_or_switched_off_alert_sends_nothing(studio):
     activate(studio, True)
     tick(studio)
     assert not studio.sent and len(studio.launched) == 1
+
+
+def test_a_run_that_is_not_due_is_not_checked_every_second(studio, monkeypatch):
+    calls = []
+    check = studio.resource_lifecycle.assert_launch
+    monkeypatch.setattr(
+        studio.resource_lifecycle, "assert_launch", lambda key: calls.append(key) or check(key)
+    )
+    due = NOW + timedelta(days=3)
+    add_schedule(studio, due)
+    for second in range(20):
+        studio.operations.tick(NOW + timedelta(seconds=second))
+    assert len(calls) == 2
+    studio.operations.tick(due)  # At its time it starts without waiting
+    assert len(studio.launched) == 1

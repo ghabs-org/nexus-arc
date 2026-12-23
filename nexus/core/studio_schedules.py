@@ -12,6 +12,7 @@ from nexus.core.studio_resource_lifecycle import ResourceNotReadyError
 from nexus.core.studio_run_checks import ProviderNotReadyError
 
 LOOK_AHEAD = timedelta(hours=24)  # How early a person hears that a run cannot start
+READ_AGAIN = timedelta(seconds=10)  # Resources of a run that is not due yet
 CHECK_SECONDS = 600  # Provider sign-ins, models and worker images
 ALERT_AGAIN = timedelta(hours=23)  # A schedule that runs every few minutes stays quiet
 RESOURCE = {"inactive", "changed", "missing"}
@@ -170,17 +171,23 @@ class StudioSchedules:
                 state = self.state(item)
                 due_at = state.get("next_run_at")
                 late = bool(due_at) and _timestamp(due_at) <= now
+                if not due_at:
+                    continue
+                if not late:
+                    reads = self.studio.operations.schedule_reads
+                    revision, at = reads.get(item["id"], (None, now))
+                    if revision == item["revision"] and abs(now - at) < READ_AGAIN:
+                        continue
+                    reads[item["id"]] = (item["revision"], now)
                 try:
                     self.studio.resource_lifecycle.assert_launch("schedules:" + item["id"])
                 except (ValueError, FileNotFoundError) as exc:
                     # Preserve the due time until its reviewed build can activate.
-                    if due_at:
-                        self._problem(item, due_at, late, now, *_reason(exc))
+                    self._problem(item, due_at, late, now, *_reason(exc))
                     continue
                 if not late:
-                    if due_at:
-                        self._solved(item, RESOURCE)
-                        upcoming.append((item, due_at))
+                    self._solved(item, RESOURCE)
+                    upcoming.append((item, due_at))
                     continue
                 if state.get("run_id"):
                     previous = self.studio.run(state["run_id"])

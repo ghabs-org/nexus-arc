@@ -7,6 +7,7 @@ the selected workspace, and provider factories are injectable for applications.
 from __future__ import annotations
 
 import asyncio
+import copy
 import difflib
 import hashlib
 import json
@@ -154,6 +155,7 @@ class StudioService:
 
         self.model_discovery = ModelDiscovery(self)
         self.closing = False
+        self._parsed_definitions: dict[str, dict] = {}  # by the checksum of the file
         self._updated: dict[Path, dict] = {}  # when each record file was updated, by directory
         self.sql_state = None
         state_options = state_options or {}
@@ -524,6 +526,21 @@ class StudioService:
                     item["status"] = "Couldn’t verify sign-in"
         return self.model_discovery.apply(items)
 
+    def _load_definition(self, path: Path) -> dict:
+        """One saved definition. A file with known content is not parsed again."""
+        content = path.read_bytes()
+        revision = hashlib.sha256(content).hexdigest()
+        doc = self._parsed_definitions.get(revision)
+        if doc is None:
+            doc = yaml.safe_load(content.decode("utf-8"))
+            if not isinstance(doc, dict):
+                raise ValueError("Definition must be a mapping")
+            if len(self._parsed_definitions) >= 1000:
+                self._parsed_definitions.clear()
+            self._parsed_definitions[revision] = doc
+        # Callers change what they get
+        return {"id": path.stem, "document": copy.deepcopy(doc), "revision": revision}
+
     def definitions(self, kind: str) -> list[dict]:
         if kind not in {"agents", "workflows"}:
             raise ValueError("Unknown definition collection")
@@ -533,35 +550,41 @@ class StudioService:
             if not path.resolve().is_relative_to(self.root):
                 continue
             try:
-                doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-                if not isinstance(doc, dict):
-                    raise ValueError("Definition must be a mapping")
-                record = {
-                    "id": path.stem,
-                    "document": doc,
-                    "revision": hashlib.sha256(path.read_bytes()).hexdigest(),
-                }
-                lifecycle = getattr(self, "resource_lifecycle", None)
-                if lifecycle is not None and not getattr(
-                    self, "_lifecycle_status_depth", 0
-                ):
-                    # Surface reviewed-activation state so list/UI consumers
-                    # can tell a Current version from a runnable resource.
-                    record["lifecycle"] = lifecycle.launch_status(
-                        f"{kind}:{path.stem}"
-                    )
-                records.append(record)
+                records.append(self._load_definition(path))
             except (ValueError, OSError, yaml.YAMLError) as exc:
                 records.append({"id": path.stem, "error": str(exc)})
+        lifecycle = getattr(self, "resource_lifecycle", None)
+        if lifecycle is not None:
+            # Surface reviewed-activation state so list/UI consumers
+            # can tell a Current version from a runnable resource.
+            saved = lifecycle.snapshot()
+            for record in records:
+                if "document" in record:
+                    try:
+                        record["lifecycle"] = lifecycle.launch_status(
+                            f"{kind}:{record['id']}", saved
+                        )
+                    except (ValueError, OSError) as exc:
+                        error = {"id": record["id"], "error": str(exc)}
+                        record.clear()
+                        record.update(error)
         return records
 
     def definition(self, kind: str, identity: str) -> dict:
         identity = _identity(identity)
-        for item in self.definitions(kind):
-            if item["id"] == identity:
-                if "error" in item:
-                    raise ValueError(item["error"])
-                return item["document"]
+        if kind not in {"agents", "workflows"}:
+            raise ValueError("Unknown definition collection")
+        path = self.root / kind / f"{identity}.yaml"
+        # The listed name counts: some file systems also open "Writer" as "writer"
+        if (
+            path.parent.is_dir()
+            and path.name in os.listdir(path.parent)
+            and path.resolve().is_relative_to(self.root)
+        ):
+            try:
+                return self._load_definition(path)["document"]
+            except (OSError, yaml.YAMLError) as exc:
+                raise ValueError(str(exc)) from exc
         raise FileNotFoundError(f"{kind.rstrip('s').title()} not found: {identity}")
 
     def _definition_document(self, kind: str, payload: dict) -> tuple[str, dict]:
