@@ -291,7 +291,7 @@ class EventBus:
         with self._lock:
             return self._subscriptions.pop(subscription_id, None) is not None
 
-    async def emit(self, event: NexusEvent) -> None:
+    async def emit(self, event: NexusEvent) -> list[Any]:
         """Emit an event to all matching subscribers.
 
         Handlers are executed concurrently via ``asyncio.gather``.
@@ -300,6 +300,10 @@ class EventBus:
 
         Args:
             event: The event to dispatch.
+
+        Returns:
+            What each handler returned, or its exception. Chat handlers return
+            whether the message was accepted; most handlers return ``None``.
         """
         with self._lock:
             subs = list(self._subscriptions.values())
@@ -314,7 +318,7 @@ class EventBus:
                     matching_handlers.append(sub.handler)
 
         if not matching_handlers:
-            return
+            return []
 
         results = await asyncio.gather(
             *(self._safe_call(handler, event) for handler in matching_handlers),
@@ -329,14 +333,16 @@ class EventBus:
                     result,
                     exc_info=result,
                 )
+        return list(results)
 
     @staticmethod
-    async def _safe_call(handler: Any, event: NexusEvent) -> None:
+    async def _safe_call(handler: Any, event: NexusEvent) -> Any:
         """Call handler, wrapping sync callables if necessary."""
         try:
             result = handler(event)
             if asyncio.iscoroutine(result):
-                await result
+                result = await result
+            return result
         except Exception:
             raise
 

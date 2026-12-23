@@ -131,7 +131,7 @@ class OpenClawEventHandler:
             bus.unsubscribe(sub_id)
         self._subscriptions.clear()
 
-    async def _handle(self, event: NexusEvent) -> None:
+    async def _handle(self, event: NexusEvent) -> bool | None:
         data = dict(getattr(event, "data", {}) or {})
         workflow_id = _safe_str(getattr(event, "workflow_id", ""))
         project_key = _safe_str(
@@ -219,6 +219,7 @@ class OpenClawEventHandler:
         except Exception as exc:
             self._last_send_ok = False
             logger.error("OpenClawEventHandler send failed: %s", exc)
+        return self._last_send_ok
 
     async def on_load(self, registry: Any) -> None:
         logger.info("OpenClawEventHandler loaded")

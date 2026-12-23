@@ -81,7 +81,7 @@ class DiscordEventHandler(BaseChatEventHandler):
 
     # -- Handler ------------------------------------------------------------
 
-    async def _handle(self, event: NexusEvent) -> None:
+    async def _handle(self, event: NexusEvent) -> bool | None:
         colour, emoji, label = _EVENT_FORMAT.get(
             event.event_type, (0x808080, "📌", event.event_type)
         )
@@ -172,6 +172,7 @@ class DiscordEventHandler(BaseChatEventHandler):
         except Exception as exc:
             self._last_send_ok = False
             logger.error("DiscordEventHandler send failed: %s", exc)
+        return self._last_send_ok
 
     # -- PluginLifecycle ----------------------------------------------------
 

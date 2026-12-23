@@ -56,7 +56,10 @@ from nexus.core.project.registry import normalize_project_key as _svc_normalize_
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")
 
 TELEGRAM_ALLOWED_USER_IDS = _parse_int_list("TELEGRAM_ALLOWED_USER_IDS")
-TELEGRAM_CHAT_ID = TELEGRAM_ALLOWED_USER_IDS[0] if TELEGRAM_ALLOWED_USER_IDS else None
+# Where alerts go: its own setting, or the first allowed user.
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "").strip() or (
+    TELEGRAM_ALLOWED_USER_IDS[0] if TELEGRAM_ALLOWED_USER_IDS else None
+)
 
 # --- DISCORD CONFIGURATION ---
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN")

@@ -80,11 +80,27 @@ def _get_eventbus_loop() -> asyncio.AbstractEventLoop:
         return loop
 
 
-def _emit_eventbus_sync(*, bus: Any, event: Any, timeout: float = 10.0) -> None:
-    """Emit an EventBus event from sync code without spinning a new loop per call."""
+def _emit_eventbus_sync(*, bus: Any, event: Any, timeout: float = 30.0) -> Any:
+    """Emit an EventBus event from sync code without spinning a new loop per call.
+
+    The timeout covers a send and its plain-text retry (10 s each): giving up earlier
+    would send the alert a second time through the fallback.
+    """
     loop = _get_eventbus_loop()
     future = asyncio.run_coroutine_threadsafe(bus.emit(event), loop)
-    future.result(timeout=timeout)
+    return future.result(timeout=timeout)
+
+
+def _alert_refused(results: Any) -> bool:
+    """True when a channel reported a failed send and none reported a delivery."""
+    outcomes = list(results or [])
+    failed = any(r is False or isinstance(r, BaseException) for r in outcomes)
+    return failed and not any(r is True for r in outcomes)
+
+
+def _forget_alert_dedup(dedup_key: str) -> None:
+    with _ALERT_DEDUP_LOCK:
+        _ALERT_DEDUP_CACHE.pop(dedup_key, None)
 
 
 def _extract_issue_number(text: str) -> str:
@@ -862,7 +878,9 @@ def emit_alert(
         dedup_ttl_seconds: Override dedupe TTL in seconds for this call.
 
     Returns:
-        ``True`` if the alert was delivered by at least one channel.
+        ``False`` when every channel refused the alert. Inside a running event loop the
+        send is only scheduled, so ``True`` there means scheduled: await
+        ``asyncio.to_thread(emit_alert, ...)`` to learn whether it was delivered.
     """
     from nexus.core.events import AlertAction, SystemAlert
 
@@ -925,7 +943,14 @@ def emit_alert(
         try:
             if loop and loop.is_running():
                 # Already in an async context — schedule as a task
-                loop.create_task(bus.emit(event))
+                task = loop.create_task(bus.emit(event))
+
+                def _check_delivery(done: asyncio.Task) -> None:
+                    if done.cancelled() or done.exception() or _alert_refused(done.result()):
+                        _forget_alert_dedup(resolved_dedup_key)
+                        logger.error("Alert was not delivered (source=%s issue=%s)", source, resolved_issue)
+
+                task.add_done_callback(_check_delivery)
                 logger.info(
                     "Alert EventBus emit scheduled via active loop "
                     "(path=async-task severity=%s source=%s workflow_id=%s issue=%s project=%s)",
@@ -936,7 +961,10 @@ def emit_alert(
                     resolved_project,
                 )
             else:
-                _emit_eventbus_sync(bus=bus, event=event)
+                results = _emit_eventbus_sync(bus=bus, event=event)
+                if _alert_refused(results):
+                    logger.error("Alert was not delivered (source=%s issue=%s)", source, resolved_issue)
+                    return False
                 logger.info(
                     "Alert EventBus emit delivered via background bridge "
                     "(path=sync-bridge severity=%s source=%s workflow_id=%s issue=%s project=%s)",

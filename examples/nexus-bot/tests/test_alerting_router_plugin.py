@@ -58,3 +58,24 @@ def test_no_router_an_unreachable_one_or_no_alerts_send_nothing(monkeypatch, sen
         use_router(monkeypatch, router)
         asyncio.run(system._check_router_plugin())
     assert sent == []
+
+
+def test_a_refused_alert_is_retried_until_it_is_delivered(monkeypatch):
+    use_router(monkeypatch, FakeRouter({"openclaw_plugin": {"alerts": [dict(ALERT)]}}))
+    answers, sent = [False, True], []
+    monkeypatch.setattr(alerting, "emit_alert", lambda message, **kw: sent.append(message) or answers.pop(0))
+    system = alerting.AlertingSystem()
+    for _ in range(3):
+        asyncio.run(system._check_router_plugin())
+    assert len(sent) == 2
+
+
+def test_a_refused_workflow_alert_does_not_start_the_cooldown(monkeypatch):
+    workflow = {"issue_number": "7", "status": "active", "hours_stuck": 3.0}
+    answers, sent = [False, True], []
+    monkeypatch.setattr(alerting, "emit_alert", lambda message, **kw: sent.append(message) or answers.pop(0))
+    system = alerting.AlertingSystem()
+    monkeypatch.setattr(system, "_find_stuck_workflows", lambda: [workflow])
+    for _ in range(3):
+        asyncio.run(system._check_stuck_workflows())
+    assert len(sent) == 2

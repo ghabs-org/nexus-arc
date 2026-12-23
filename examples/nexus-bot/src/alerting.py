@@ -105,9 +105,8 @@ class AlertingSystem:
                         f"Threshold: {self.error_rate_threshold} errors/hour\n\n"
                         f"Check /logs and /audit for details."
                     )
-                    emit_alert(message, severity="error", source="alerting")
-                    self.last_alerts[alert_key] = datetime.now()
-                    logger.info("Alert sent: %s", alert_key)
+                    if await self._deliver(alert_key, message, severity="error", source="alerting"):
+                        self.last_alerts[alert_key] = datetime.now()
         except Exception as e:
             logger.error("Error checking error rates: %s", e)
 
@@ -133,9 +132,8 @@ class AlertingSystem:
                     message += "\n\nUse /continue <issue#> to check status\n"
                     message += "Use /kill <issue#> to stop stuck agents"
 
-                    emit_alert(message, severity="warning", source="alerting")
-                    self.last_alerts[alert_key] = datetime.now()
-                    logger.info("Alert sent: %s", alert_key)
+                    if await self._deliver(alert_key, message, severity="warning", source="alerting"):
+                        self.last_alerts[alert_key] = datetime.now()
         except Exception as e:
             logger.error("Error checking stuck workflows: %s", e)
 
@@ -155,9 +153,8 @@ class AlertingSystem:
                         f"Threshold: {self.agent_failure_threshold} failures/hour\n\n"
                         f"Check /audit and /logs for details."
                     )
-                    emit_alert(message, severity="warning", source="alerting")
-                    self.last_alerts[alert_key] = datetime.now()
-                    logger.info("Alert sent: %s", alert_key)
+                    if await self._deliver(alert_key, message, severity="warning", source="alerting"):
+                        self.last_alerts[alert_key] = datetime.now()
         except Exception as e:
             logger.error("Error checking agent failures: %s", e)
 
@@ -176,18 +173,30 @@ class AlertingSystem:
             key = f"router_plugin:{alert.get('code')}:{alert.get('since')}"
             if key in self.router_alerts_sent or not alert.get("message"):
                 continue
-            emit_alert(
+            if await self._deliver(
+                key,
                 f"🧭 Nexus Router\n\n{alert['message']}",
                 severity="warning",
                 source="nexus-router",
                 dedup_key=key,
-            )
-            self.router_alerts_sent.add(key)
-            logger.info("Alert sent: %s", key)
+            ):
+                self.router_alerts_sent.add(key)
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    async def _deliver(self, key: str, message: str, **options) -> bool:
+        """Send an alert and report whether a channel accepted it.
+
+        The caller only marks an alert as sent on ``True``, so the next check retries it.
+        """
+        delivered = bool(await asyncio.to_thread(emit_alert, message, **options))
+        if delivered:
+            logger.info("Alert sent: %s", key)
+        else:
+            logger.warning("Alert not delivered: %s", key)
+        return delivered
 
     def _find_stuck_workflows(self) -> list[dict]:
         """Find workflows that haven't made progress recently."""
@@ -241,8 +250,7 @@ class AlertingSystem:
         """Send a custom alert via EventBus."""
         try:
             full_message = f"{title}\n\n{message}"
-            emit_alert(full_message, severity="info", source="alerting")
-            logger.info("Custom alert sent: %s", title)
+            await self._deliver(title, full_message, severity="info", source="alerting")
         except Exception as e:
             logger.error("Error sending custom alert: %s", e)
 

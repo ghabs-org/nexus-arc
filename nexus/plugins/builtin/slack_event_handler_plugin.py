@@ -102,7 +102,7 @@ class SlackEventHandler:
 
     # -- Handler ------------------------------------------------------------
 
-    async def _handle(self, event: NexusEvent) -> None:
+    async def _handle(self, event: NexusEvent) -> bool | None:
         emoji, label = _EVENT_FORMAT.get(event.event_type, ("📌", event.event_type))
         send_as_message = False
         buttons: list[Button] = []
@@ -185,6 +185,7 @@ class SlackEventHandler:
         except Exception as exc:
             self._last_send_ok = False
             logger.error("SlackEventHandler send failed: %s", exc)
+        return self._last_send_ok
 
     # -- PluginLifecycle ----------------------------------------------------
 
