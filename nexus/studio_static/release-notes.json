@@ -14,6 +14,7 @@
         "Studio checks before a run starts whether your sign-in has expired, the model was refused for your account or the worker image is missing, and says what to do. Auto skips a provider with such a problem, and Providers shows it.",
         "Run alerts: choose a saved Telegram, Slack or Discord connection in Workbench under Controls, and Studio tells you when a run needs your approval, stops or finishes after more than a minute. An alert never includes your task, the answer or an error text. The guided connection setup has an Allow sending messages checkbox for this.",
         "Scheduled runs that cannot start are no longer skipped silently. Schedules and the Approval inbox show the reason, and Studio looks a day ahead for builds that are not activated, expired sign-ins, refused models and a missing worker image. If you get alerts when a run stops, you now also hear about these.",
+        "Refresh from workspace works again for older Quick Builds. It refused builds whose agents were saved before agents had an agent card, so an edited build could not be activated.",
         "Studio reminds you about an approval that is still waiting: after 4 hours, then once a day for up to a week. Change this or turn it off in Workbench under Controls, Run alerts.",
         "Git webhooks need a secret. Without one, or with the example value, every event is refused instead of accepted from anyone who can reach the webhook."
       ],

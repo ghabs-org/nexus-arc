@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **`/doctor` in Telegram** — The command was listed but had no handler. The OpenClaw check
   now also looks on the machine it runs on, where it used to report a running gateway as
   not installed, and the reply names each problem it found.
+- **Refresh from workspace** — Quick Build no longer refuses builds whose agents were saved
+  before agents had a default agent card.
 - **Command check at startup** — `/sessions` exists only in Telegram on purpose, so the bots
   no longer warn about it.
 - **Routing feedback cards** — They are only sent to Telegram chats, no longer to agents.

@@ -159,7 +159,14 @@ class StudioBuildMaintenance:
         # Refreshing records the workspace; it must never rewrite a resource.
         drift = []
         for kind, identity, document in self.builder.documents(normalized):
-            if studio.definition(kind, identity) != document:
+            current = studio.definition(kind, identity)
+            if kind == "agents" and "agent_card" not in current.get("spec", {}):
+                # Saved before agents got a card. The default one is not an edit.
+                document = {
+                    **document,
+                    "spec": {k: v for k, v in document["spec"].items() if k != "agent_card"},
+                }
+            if current != document:
                 drift.append(f"{kind}:{identity}")
         for item in normalized.get("resources", []):
             current = _resource(studio.catalog.get(item["kind"], item["id"], archived=True))

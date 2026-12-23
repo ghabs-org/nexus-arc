@@ -148,3 +148,30 @@ def test_delete_build_keeps_resources_as_ordinary_items(studio):
         studio.builder.get(build["id"])
     assert studio.definition("agents", "qb-delete12-writer")
     studio.resource_lifecycle.assert_launch(workflow)
+
+
+def test_refresh_accepts_agents_saved_before_they_had_an_agent_card(studio, monkeypatch):
+    monkeypatch.setattr(studio, "providers", lambda: [{"id": "codex", "configured": True}])
+    build = seed(studio, team_proposal(), identity="nocards123")
+    agents = [a["id"] for a in build["proposal"]["agents"]]
+    for agent in agents:
+        edit(studio, "agents", agent, lambda d: d["spec"].pop("agent_card"))
+    workflow = build["proposal"]["workflow"]["id"]
+    edit(studio, "workflows", workflow, lambda d: d["steps"][0].update(name="First"))
+    files = {a: (studio.root / "agents" / f"{a}.yaml").read_bytes() for a in agents}
+
+    preview = refresh(studio, build)
+    assert [c["resource"] for c in preview["changes"]] == [f"workflows:{workflow}"]
+    refreshed = refresh(studio, build, digest=preview["digest"])["build"]
+    reviewed = plan(studio, refreshed, "activate")
+    assert reviewed["errors"] == []
+    apply(studio, refreshed, reviewed)
+    studio.resource_lifecycle.assert_launch(f"workflows:{workflow}")
+    # Neither step rewrites an agent file
+    assert files == {a: (studio.root / "agents" / f"{a}.yaml").read_bytes() for a in agents}
+
+    # A card that somebody wrote is an edit like any other
+    card = {"description": "Mine", "version": "2.0.0", "skills": []}
+    edit(studio, "agents", agents[0], lambda d: d["spec"].update(agent_card=card))
+    changed = refresh(studio, studio.builder.get(build["id"]))["changes"]
+    assert [c["resource"] for c in changed] == [f"agents:{agents[0]}"]
