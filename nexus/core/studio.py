@@ -99,6 +99,10 @@ def _identity(value: Any) -> str:
     return value
 
 
+class SubmissionConflictError(ValueError):
+    """A submission key is taken, or an earlier launch with it has an uncertain outcome."""
+
+
 class RunNotFoundError(FileNotFoundError):
     """No saved run has this ID. The message is safe to show."""
 
@@ -1079,6 +1083,24 @@ class StudioService:
     def _delta(self, identity: str, text: str) -> None:
         self.conversations.delta(identity, text)
 
+    def _launch_receipt(self, requester, token, submission: str) -> Path:
+        scope = json.dumps([requester, token, submission])
+        return self._path("launch-receipts", hashlib.sha256(scope.encode()).hexdigest())
+
+    def _received_run(self, receipt: dict) -> dict:
+        if not self._path("runs", receipt["run_id"]).exists():
+            raise SubmissionConflictError(
+                "Launch receipt has no run. Review Activity before resubmitting"
+            )
+        return self.run(receipt["run_id"])
+
+    def submitted_run(self, requester, token, submission: str) -> dict:
+        """The run that this account and API token started with a submission key."""
+        path = self._launch_receipt(requester, token, submission)
+        if not path.exists():
+            raise RunNotFoundError("No run was started with this request ID")
+        return self._received_run(self._read(path))
+
     def start_run(self, payload: dict, *, callback_origin=None, step_rerun=None) -> dict:
         """Queue an explicitly selected agent/chat/workflow/tool; no implicit provider fallback."""
         payload = dict(payload)
@@ -1092,9 +1114,8 @@ class StudioService:
                 r"[a-zA-Z0-9_-]{16,80}", submission
             ):
                 raise ValueError("Use a unique 16 to 80 character submission key")
-            scope = [payload.get("requester_nexus_id"), payload.get("_api_token"), submission]
-            receipt_path = self._path(
-                "launch-receipts", hashlib.sha256(json.dumps(scope).encode()).hexdigest()
+            receipt_path = self._launch_receipt(
+                payload.get("requester_nexus_id"), payload.get("_api_token"), submission
             )
             fingerprint = hashlib.sha256(
                 json.dumps([payload, step_rerun], sort_keys=True).encode()
@@ -1105,10 +1126,8 @@ class StudioService:
                 return None
             receipt = self._read(receipt_path)
             if receipt["fingerprint"] != fingerprint:
-                raise ValueError("Submission key already used with different inputs")
-            if not self._path("runs", receipt["run_id"]).exists():
-                raise ValueError("Launch receipt has no run. Review Activity before resubmitting")
-            return self.run(receipt["run_id"])
+                raise SubmissionConflictError("Submission key already used with different inputs")
+            return self._received_run(receipt)
 
         if "session_title" in payload:
             from nexus.core.studio_catalog import _text

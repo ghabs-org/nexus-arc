@@ -264,6 +264,34 @@ browser never sends the token on its own.
 - Studio stores only the secret's SHA-256 and shows the token once.
 - Runs a token starts record `api_token_id`.
 
+**Quick Build drafts via MCP or HTTP (shared Studio).** Configure a trusted HTTPS
+Studio origin and send a Studio API bearer token with at least the operator role.
+Use an operator token when only draft generation is needed. The endpoint exposes
+only generation and its status; the token itself retains its other Studio API
+permissions. This is separate from `/api/mcp/{entrypoint}` task credentials.
+
+- Streamable HTTP MCP: `/api/quick-build/mcp`. Submit `create_quick_build` with
+  `{"request_id":"brief-37","task":"Design a two-step research review"}`. Optional
+  inputs: `provider` (defaults to `codex`), `model`, `effort`. Poll `get_quick_build`
+  with `{"request_id":"brief-37"}` using the same token.
+- HTTP fallback: `POST /api/quick-build` with the identical JSON object and
+  `Content-Type: application/json`. A 202 receipt contains `request_id`, `run_id`,
+  `build_id`, `status` and `studio_path`. Poll `GET /api/runs/{run_id}`; when
+  completed, inspect the draft at `GET /api/builds/{build_id}` or in Quick Build.
+- Use a unique request ID (1–150 characters, leading alphanumeric, then letters,
+  digits, `.`, `_`, `:` or `-`). The same token and identical arguments recover the
+  same submission, also through `create_quick_build` on the
+  [unified `/api/mcp` endpoint](CONNECTORS.md). A changed payload or uncertain dispatch
+  returns HTTP 409. Check Activity before trying a new ID or token. A queued run
+  is not a finished draft. Generation can incur model costs. Neither route
+  applies resources, activates a workflow or grants worker tools.
+
+The `nexus.tools.studio_quick_build.create_quick_build` client prefers MCP and uses
+HTTP when the SDK or tool is absent. It does not retry failed calls or downgrade
+on authorization errors. `examples/nexus-bot/src/studio_quick_build_client.py`
+reads `STUDIO_URL` and `STUDIO_API_TOKEN` from the environment, takes `request_id`
+and `task` as positional arguments, and supports `--api-only` for HTTP-only clients.
+
 Roles stay the four fixed ones, bound to Nexus IDs in the team configuration.
 There are no per-resource grants, custom roles or identity-provider claim mapping:
 Nexus project access is the identity gate.

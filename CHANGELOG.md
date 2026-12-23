@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **Quick Build drafts without MCP** — `POST /api/quick-build` starts a draft with a plain web
+  request, and `/api/quick-build/mcp` is an MCP address that offers only drafts and their
+  status. Both need a Studio API token with the operator role and share request IDs with
+  `create_quick_build` on `/api/mcp`, so a retry on another address never pays twice.
+  `nexus.tools.studio_quick_build` is a ready-made client.
+
 ### Changed
 
 - **Git webhooks need a secret** — Without `WEBHOOK_SECRET`, or with the example value, the

@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
-from nexus.core.studio import StudioService
+from nexus.core.studio import StudioService, SubmissionConflictError
 from nexus.core.studio_desktop import (
     DesktopLaunchCredential,
     WorkspaceInUseError,
@@ -24,6 +24,7 @@ from nexus.core.studio_desktop import (
     check_workspace_root,
     end_owned_process_group,
 )
+from nexus.core.studio_quick_build_api import API_PATH, MCP_PATH, QuickBuildAPI
 from nexus.core.studio_team import TeamAccessError
 from nexus.core.studio_termination import serve_until_stopped, termination_requested
 from nexus.core.trace_context import trace_span
@@ -113,6 +114,8 @@ def make_studio_handler(
     With a native ``launch`` credential, ``/api/`` routes without their own
     authentication also require the shell-issued desktop session cookie.
     """
+
+    quick_build = QuickBuildAPI(service)
 
     class StudioHandler(BaseHTTPRequestHandler):
         server_version = "NexusStudio/1"
@@ -668,7 +671,7 @@ def make_studio_handler(
                 return self.handle_a2a(route, card=True)
             if route == "/api/mcp":
                 return self.handle_unified_mcp()
-            if route.startswith("/api/mcp/"):
+            if route == MCP_PATH or route.startswith("/api/mcp/"):
                 return self.handle_mcp(route)
             try:
                 if route.startswith("/api/public-shares/"):
@@ -966,11 +969,23 @@ def make_studio_handler(
                 if origin and origin != expected:
                     raise PermissionError("Cross-origin MCP requests are disabled")
                 with trace_span(traceparent=self.headers.get("traceparent")):
-                    record = service.mcp_server.authorize(
-                        parts[2],
-                        self.headers.get("Authorization", "").removeprefix("Bearer "),
-                        principal_id=self.headers.get("X-Principal-Id"),
-                    )
+                    if route == MCP_PATH:
+                        if not self.bearer_request():
+                            return self.send_payload(
+                                401, {"error": "A Studio API token is required"}
+                            )
+                        try:
+                            quick_build.authorize_actor(self.actor)
+                        except TeamAccessError:
+                            return self.send_payload(403, {"error": "Quick Build access required"})
+                        gateway, record = quick_build, self.actor
+                    else:
+                        gateway = service.mcp_server
+                        record = gateway.authorize(
+                            parts[2],
+                            self.headers.get("Authorization", "").removeprefix("Bearer "),
+                            principal_id=self.headers.get("X-Principal-Id"),
+                        )
                     if self.command != "POST":
                         self.send_response(405)
                         self.send_header("Allow", "POST")
@@ -984,7 +999,7 @@ def make_studio_handler(
                         raise ValueError("MCP request exceeds one MiB")
                     request = json.loads(self.rfile.read(length))
                     request_id = request.get("id") if isinstance(request, dict) else None
-                    result = service.mcp_server.dispatch(record, request)
+                    result = gateway.dispatch(record, request)
                 if result is None:
                     return self.send_payload(202, {})
                 return self.send_payload(
@@ -1240,7 +1255,7 @@ def make_studio_handler(
                 return self.handle_a2a(route)
             if route == "/api/mcp":
                 return self.handle_unified_mcp()
-            if route.startswith("/api/mcp/"):
+            if route == MCP_PATH or route.startswith("/api/mcp/"):
                 return self.handle_mcp(route)
             if route == "/api/studio/otel/v1/traces":
                 return self.handle_otel()
@@ -1406,6 +1421,14 @@ def make_studio_handler(
                     raise ValueError("Request must be an object")
                 route = urlparse(self.path).path
                 parts = route.strip("/").split("/")
+                if route == API_PATH:
+                    if not self.bearer_request():
+                        return self.send_payload(401, {"error": "A Studio API token is required"})
+                    try:
+                        result = quick_build.submit(self.actor, payload)
+                    except SubmissionConflictError as exc:
+                        return self.send_payload(409, {"error": str(exc)})
+                    return self.send_payload(202, result)
                 if service.team:
                     payload.pop("requester_nexus_id", None)
                     payload.pop("_role", None)

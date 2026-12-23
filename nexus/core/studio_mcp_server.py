@@ -94,6 +94,11 @@ UNIFIED_TOOL_ROLES = {
 
 
 class StudioMCPServer:
+    instructions = (
+        "Only this explicitly configured target is exposed. Submit once with a stable request_id "
+        "and poll its task. Human approval remains in Nexus Studio."
+    )
+
     def __init__(self, studio):
         self.studio = studio
         self._sessions: dict[str, threading.Event] = {}
@@ -314,7 +319,7 @@ class StudioMCPServer:
                 "protocolVersion": "2025-11-25",
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "nexus-studio", "version": "1.0.0"},
-                "instructions": "Only this explicitly configured target is exposed. Submit once with a stable request_id and poll its task. Human approval remains in Nexus Studio.",
+                "instructions": self.instructions,
             }
         if method == "ping":
             return {}
@@ -326,8 +331,12 @@ class StudioMCPServer:
         spec = next((tool for tool in self.tools(record) if tool["name"] == name), None)
         if spec is None:
             raise A2AError(-32602, "Tool not found")
+        return self.call(record, spec, arguments)
+
+    def call(self, record, spec, arguments):
         from nexus.core.studio_openapi import _validate
 
+        name = spec["name"]
         try:
             _validate({}, spec["inputSchema"], arguments)
             if name in {"submit_task", "provide_input"}:
@@ -1101,29 +1110,9 @@ class StudioMCPServer:
                     return run
             return self.studio.start_run(payload)
         if name == "create_quick_build":
-            request_id = _text(arguments["request_id"], "Request ID", 150)
-            payload = {
-                "kind": "build",
-                "task": arguments["task"],
-                "worker_tools": "none",
-                # Scoped to this user and API token by start_run.
-                "idempotency_key": hashlib.sha256(
-                    ("mcp-quick-build\0" + request_id).encode()
-                ).hexdigest(),
-                **{k: arguments[k] for k in ("provider", "model", "effort") if arguments.get(k)},
-            }
-            if isinstance(actor, dict) and actor.get("nexus_id"):
-                payload["requester_nexus_id"] = actor["nexus_id"]
-            if isinstance(actor, dict) and actor.get("token_id"):
-                payload["_api_token"] = actor["token_id"]
-            run = self.studio.start_run(payload)
-            return {
-                "request_id": request_id,
-                "run_id": run["id"],
-                "build_id": run["build_id"],
-                "status": run["status"],
-                "studio_path": "/#quick-build",
-            }
+            from nexus.core.quick_build import request_draft
+
+            return request_draft(self.studio, actor, arguments)
         if name == "a2a_list_targets":
             effective_origin = origin or (
                 self.studio.team.public_url if self.studio.team else "http://127.0.0.1"

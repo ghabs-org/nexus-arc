@@ -66,6 +66,45 @@ def _keys(value: Any, allowed: set[str], label: str) -> dict:
     return value
 
 
+def _submission_key(request_id: Any) -> str:
+    text = _text(request_id, "Request ID", 150)
+    return hashlib.sha256(("mcp-quick-build\0" + text).encode()).hexdigest()
+
+
+def _draft_receipt(request_id: str, run: dict) -> dict:
+    return {
+        "request_id": request_id.strip(),
+        "run_id": run["id"],
+        "build_id": run["build_id"],
+        "status": run["status"],
+        "studio_path": "/#quick-build",
+    }
+
+
+def request_draft(studio, actor: dict | None, arguments: dict) -> dict:
+    """Generate a draft for another tool. The same request ID and token return the same run."""
+    actor = actor if isinstance(actor, dict) else {}
+    payload = {
+        "kind": "build",
+        "task": arguments["task"],
+        "worker_tools": "none",
+        # Scoped to this user and API token by start_run.
+        "idempotency_key": _submission_key(arguments["request_id"]),
+        **{k: arguments[k] for k in ("provider", "model", "effort") if arguments.get(k)},
+    }
+    if actor.get("nexus_id"):
+        payload["requester_nexus_id"] = actor["nexus_id"]
+    if actor.get("token_id"):
+        payload["_api_token"] = actor["token_id"]
+    return _draft_receipt(arguments["request_id"], studio.start_run(payload))
+
+
+def requested_draft(studio, actor: dict, request_id: str) -> dict:
+    """The state of a draft that this user and API token asked for."""
+    run = studio.submitted_run(actor["nexus_id"], actor["token_id"], _submission_key(request_id))
+    return _draft_receipt(request_id, run)
+
+
 class QuickBuilder:
     """Generate drafts without saving definitions; apply only a reviewed revision.
 
