@@ -27,7 +27,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **Checks before a Studio run starts** — An expired sign-in, a refused model or a missing
   worker image is named before the run is saved. See [Before a run starts](docs/STUDIO.md#before-a-run-starts).
 - **Run alerts** — Studio can tell you through Telegram, Slack or Discord when a run needs
-  approval, stops or finishes. See [Run alerts](docs/STUDIO.md#run-alerts).
+  approval, stops or finishes. The Studio image now includes the Telegram and Slack
+  libraries this needs. See [Run alerts](docs/STUDIO.md#run-alerts).
 
 ## [1.1.0] - 2026-12-23
 

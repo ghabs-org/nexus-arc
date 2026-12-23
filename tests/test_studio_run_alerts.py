@@ -1,6 +1,8 @@
 import os
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -157,3 +159,10 @@ def test_a_shared_service_connection_is_for_owners(studio):
             studio.run_alerts._usable("phone", "bob")
     finally:
         studio.team = team
+
+
+def test_the_studio_image_can_send_through_every_alert_service():
+    dockerfile = (Path(__file__).parents[1] / "Dockerfile.studio").read_text()
+    extras = re.search(r"/nexus-arc\[([^\]]+)\]", dockerfile)[1].split(",")
+    assert {"telegram", "slack"} <= set(extras)
+    assert '"aiohttp' in dockerfile  # Discord sends through aiohttp.

@@ -18,8 +18,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends git \
 
 COPY pyproject.toml README.md LICENSE MANIFEST.in /nexus-arc/
 COPY nexus /nexus-arc/nexus
+# Telegram and Slack connections and run alerts send through the vendors' libraries.
 # MCP 2's httpx2 dependency does not supply the httpx used by delegated OAuth.
-RUN pip install --no-cache-dir "/nexus-arc[postgres,openai,anthropic,documents,mcp,studio-oauth]" "cryptography>=42.0" "aiohttp>=3.9" \
+RUN pip install --no-cache-dir "/nexus-arc[postgres,openai,anthropic,documents,mcp,studio-oauth,telegram,slack]" "cryptography>=42.0" "aiohttp>=3.9" \
     && rm -rf /nexus-arc
 
 EXPOSE 5003
