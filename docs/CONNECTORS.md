@@ -372,7 +372,8 @@ endpoints at `POST /api/mcp/<entrypoint_id>`.
   work.
 - Tools cover Studio status, catalog read/authoring (`save_agent`,
   `save_workflow`, `save_catalog_item`, `archive_catalog_item`), runs
-  (`list_runs`, `get_run`, `start_run`, `cancel_run`), entrypoint A2A tasks,
+  (`list_runs`, `get_run`, `start_run`, `cancel_run`), Quick Build
+  drafts (`create_quick_build`; review and activation stay in Studio), entrypoint A2A tasks,
   evaluation reports, Agent Link connected agents, run-as grants
   (`list_run_as_grants`, `create_run_as_grant`, `revoke_run_as_grant`),
   LinkedIn connector actions (`linkedin_auth_status`, `linkedin_publish`),

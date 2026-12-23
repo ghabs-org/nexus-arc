@@ -54,6 +54,7 @@ UNIFIED_TOOL_ROLES = {
     **dict.fromkeys(
         (
             "start_run",
+            "create_quick_build",
             "cancel_run",
             "a2a_send_message",
             "entrypoint_submit_task",
@@ -392,6 +393,9 @@ class StudioMCPServer:
 
     @staticmethod
     def unified_tools():
+        from nexus.adapters.ai.base import EFFORT_LEVELS
+        from nexus.core.quick_build import BUILD_PROVIDERS
+
         kind_schema = {"type": "string", "enum": list(_ALL_LIST_KINDS)}
         return [
             {
@@ -468,6 +472,25 @@ class StudioMCPServer:
                     "additionalProperties": False,
                 },
                 "annotations": {"readOnlyHint": False, "idempotentHint": False},
+            },
+            {
+                "name": "create_quick_build",
+                "description": "Generate a Quick Build draft from a plain description. May incur model costs. "
+                "Never saves or activates anything: a person reviews and applies the draft in Studio. "
+                "Reuse request_id only to recover the same submission; poll run_id with get_run.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "request_id": {"type": "string", "minLength": 1, "maxLength": 150},
+                        "task": {"type": "string", "minLength": 1, "maxLength": 16000},
+                        "provider": {"type": "string", "enum": [*BUILD_PROVIDERS, "auto"]},
+                        "model": {"type": "string", "maxLength": 200},
+                        "effort": {"type": "string", "enum": list(EFFORT_LEVELS)},
+                    },
+                    "required": ["request_id", "task"],
+                    "additionalProperties": False,
+                },
+                "annotations": {"readOnlyHint": False, "idempotentHint": True},
             },
             {
                 "name": "a2a_list_targets",
@@ -1077,6 +1100,30 @@ class StudioMCPServer:
                         )
                     return run
             return self.studio.start_run(payload)
+        if name == "create_quick_build":
+            request_id = _text(arguments["request_id"], "Request ID", 150)
+            payload = {
+                "kind": "build",
+                "task": arguments["task"],
+                "worker_tools": "none",
+                # Scoped to this user and API token by start_run.
+                "idempotency_key": hashlib.sha256(
+                    ("mcp-quick-build\0" + request_id).encode()
+                ).hexdigest(),
+                **{k: arguments[k] for k in ("provider", "model", "effort") if arguments.get(k)},
+            }
+            if isinstance(actor, dict) and actor.get("nexus_id"):
+                payload["requester_nexus_id"] = actor["nexus_id"]
+            if isinstance(actor, dict) and actor.get("token_id"):
+                payload["_api_token"] = actor["token_id"]
+            run = self.studio.start_run(payload)
+            return {
+                "request_id": request_id,
+                "run_id": run["id"],
+                "build_id": run["build_id"],
+                "status": run["status"],
+                "studio_path": "/#quick-build",
+            }
         if name == "a2a_list_targets":
             effective_origin = origin or (
                 self.studio.team.public_url if self.studio.team else "http://127.0.0.1"
