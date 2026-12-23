@@ -4,8 +4,8 @@ from typing import Any
 from nexus.core.config import (
     BASE_DIR,
     PROJECT_CONFIG,
-    get_inbox_storage_backend,
     get_inbox_dir,
+    get_inbox_storage_backend,
     get_project_display_names,
     get_task_types,
     normalize_project_key,

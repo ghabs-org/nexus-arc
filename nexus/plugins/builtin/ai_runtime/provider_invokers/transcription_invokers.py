@@ -2,7 +2,8 @@ import os
 import shutil
 import subprocess
 import tempfile
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 
 def transcribe_with_copilot_cli(

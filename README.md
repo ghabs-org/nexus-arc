@@ -179,6 +179,8 @@ steps:
       backoff: exponential
 ```
 
+A `condition` can compare values, combine them with `and`, `or` and `not`, look up earlier outputs, and use a few text functions. It never runs code. A step whose condition cannot be evaluated is skipped, and the audit log says why.
+
 `timeout_seconds` applies per agent step for the whole workflow. See
 [examples/workflows](examples/workflows/) for routes, tools, inputs and outputs.
 

@@ -9,7 +9,7 @@ from enum import Enum
 from typing import Any
 
 
-class SocialPlatform(str, Enum):
+class SocialPlatform(str, Enum):  # noqa: UP042
     """Supported social publishing platforms."""
 
     DISCORD = "discord"
@@ -65,7 +65,7 @@ class PublishResult:
         post_id: str,
         *,
         dry_run: bool = False,
-    ) -> "PublishResult":
+    ) -> PublishResult:
         return cls(
             success=True,
             platform=platform,
@@ -85,7 +85,7 @@ class PublishResult:
         error: str,
         *,
         dry_run: bool = False,
-    ) -> "PublishResult":
+    ) -> PublishResult:
         return cls(
             success=False,
             platform=platform,
@@ -212,12 +212,12 @@ class SocialPublishError(RuntimeError):
 # Idempotency helper (lives here to avoid circular imports with social_publish)
 # ---------------------------------------------------------------------------
 
-import hashlib as _hashlib
+import hashlib as _hashlib  # noqa: E402
 
 _IDEMPOTENCY_HASH_LENGTH = 16
 
 
 def derive_idempotency_key(campaign_id: str, platform: str, scheduled_time_utc: str) -> str:
     """Derive a stable idempotency key from (campaign_id, platform, scheduled_time_utc)."""
-    raw = f"{campaign_id}:{platform}:{scheduled_time_utc}".encode("utf-8")
+    raw = f"{campaign_id}:{platform}:{scheduled_time_utc}".encode()
     return _hashlib.sha256(raw).hexdigest()[: _IDEMPOTENCY_HASH_LENGTH * 2]

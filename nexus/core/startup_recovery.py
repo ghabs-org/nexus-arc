@@ -6,7 +6,10 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from nexus.core.openclaw_affinity_state import OpenClawAffinityStateStore, scan_and_repair_affinity_state
+from nexus.core.openclaw_affinity_state import (
+    OpenClawAffinityStateStore,
+    scan_and_repair_affinity_state,
+)
 
 _INSTRUCTION_TEMPLATE_MARKERS = (
     "<agent_type from workflow steps",

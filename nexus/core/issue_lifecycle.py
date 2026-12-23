@@ -34,7 +34,9 @@ def get_git_platform(
 ):
     """Resolve provider adapter from host orchestration helper."""
     try:
-        from nexus.core.orchestration.nexus_core_helpers import get_git_platform as _host_get_git_platform
+        from nexus.core.orchestration.nexus_core_helpers import (
+            get_git_platform as _host_get_git_platform,
+        )
     except Exception as exc:
         raise RuntimeError("Host get_git_platform is not available") from exc
     return _host_get_git_platform(repo_key, project_name=project_name, token_override=token_override)
@@ -177,7 +179,7 @@ def create_issue(
                     title,
                     getattr(duplicate, "number", "unknown"),
                 )
-                return str(getattr(duplicate, "url"))
+                return str(duplicate.url)
 
         try:
             issue_obj = asyncio.run(

@@ -34,7 +34,7 @@ from typing import Any, Literal, Protocol
 
 logger = logging.getLogger(__name__)
 
-from nexus.core.trace_context import current_trace_id
+from nexus.core.trace_context import current_trace_id  # noqa: E402
 
 ActorKind = Literal["user", "agent", "workflow", "operator"]
 RunAsMode = Literal["audit", "enforce"]
@@ -46,7 +46,7 @@ def resolve_mode(value: str | None = None) -> RunAsMode:
     return "enforce" if raw == "enforce" else "audit"
 
 
-class RunAsDenied(PermissionError):
+class RunAsDenied(PermissionError):  # noqa: N818
     """Raised when a run-as context is not allowed to perform an action."""
 
     def __init__(self, decision: RunAsDecision):

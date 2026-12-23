@@ -1,4 +1,5 @@
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from nexus.core.chat_agents_schema import get_project_chat_agents
 

@@ -98,13 +98,13 @@ async function attachDebugger(section, form, plan, run) {
           : i && plan.format === "yaml"
             ? plan.steps[i - 1].output_preview
             : run.task;
-        return `<details class="arc-capability"><summary>${i + 1}. ${escapeHtml(step.name)} · ${escapeHtml(trace?.status || step.status)} ${trace ? Number(trace.duration_seconds).toFixed(2) + " s" : ""}</summary>
+        return `<details class="arc-capability"><summary>${escapeHtml(i + 1)}. ${escapeHtml(step.name)} · ${escapeHtml(trace?.status || step.status)} ${trace ? Number(trace.duration_seconds).toFixed(2) + " s" : ""}</summary>
         ${step.route ? `<p>Decision · ${escapeHtml(step.route)}</p>` : ""}
         ${trace?.duration_seconds > 30 ? "<p>Review this step’s latency and retry count before increasing timeouts.</p>" : ""}
         ${step.input_preview !== undefined ? `<h4>Resolved input</h4><pre class="workbench-output">${escapeHtml(step.input_preview)}</pre>` : ""}
         <h4>Task or upstream output</h4><pre class="workbench-output">${escapeHtml(inputs)}</pre>
         <h4>Output preview</h4><pre class="workbench-output">${escapeHtml(step.output_preview || "No saved output")}</pre>
-        <button type="button" class="secondary" data-restart="${i}">Select starting step</button></details>`;
+        <button type="button" class="secondary" data-restart="${escapeHtml(i)}">Select starting step</button></details>`;
       })
       .join("");
   panel.querySelectorAll("[data-restart]").forEach(
@@ -118,7 +118,7 @@ async function attachDebugger(section, form, plan, run) {
 
 function connectorRow(c, i) {
   const button = (mode, label) =>
-    `<button type="button" class="secondary" data-probe="${i}" value="${mode}">${label}</button>`;
+    `<button type="button" class="secondary" data-probe="${escapeHtml(i)}" value="${escapeHtml(mode)}">${escapeHtml(label)}</button>`;
   return `<article class="library-row"><div><strong>${escapeHtml(c.name)}</strong>
   <p>${escapeHtml(c.issues.join(", ") || "Local checks passed")}</p>
   ${c.status ? `<p>Last probe · ${escapeHtml(c.status)} · ${escapeHtml(new Date(c.checked).toLocaleString())}</p>` : ""}
@@ -161,28 +161,28 @@ async function missionControl() {
               `<p>${escapeHtml(x.name || x.id)} · ${x.data?.enabled === false ? "Disabled" : x.data?.enabled ? "Enabled" : "Check settings"}</p>`,
           )
           .join("") || "None saved"
-      : key + " unavailable";
-  host.innerHTML = `<div class="card-actions"><button class="secondary" id="mission-refresh">Refresh</button>${["inbox", "schedules", "connectors", "providers"].map((key) => `<a href="#${key}">${key}</a>`).join("")}</div>
-    <h3>Recent runs</h3><small>Snapshot of up to 100 visible runs</small><p>${runs ? ["running", "queued", "waiting", "failed", "interrupted"].map((s) => open.filter((r) => r.status === s).length + " " + s).join(" · ") : "Runs unavailable"}</p>
+      : escapeHtml(key) + " unavailable";
+  host.innerHTML = `<div class="card-actions"><button class="secondary" id="mission-refresh">Refresh</button>${["inbox", "schedules", "connectors", "providers"].map((key) => `<a href="#${escapeHtml(key)}">${escapeHtml(key)}</a>`).join("")}</div>
+    <h3>Recent runs</h3><small>Snapshot of up to 100 visible runs</small><p>${escapeHtml(runs ? ["running", "queued", "waiting", "failed", "interrupted"].map((s) => open.filter((r) => r.status === s).length + " " + s).join(" · ") : "Runs unavailable")}</p>
     ${open.map((r) => `<article class="library-row"><div><strong>${escapeHtml(r.workflow_id || r.agent_id || r.kind)}</strong> · ${escapeHtml(r.status)} ${r.awaiting_approval?.length ? " · Approval required" : ""}<p>${escapeHtml(String(r.task || "").slice(0, 100))}</p>${r.status === "failed" ? escapeHtml(diagnosis(r)) : ""}${r.fallback_from ? "Fallback from " + escapeHtml(r.fallback_from) : ""}${(r.attempts || []).map((a) => `<p>${escapeHtml(a.provider)} · ${escapeHtml(a.reason)}</p>`).join("")}</div><button class="secondary" data-run="${escapeHtml(r.id)}">Inspect</button></article>`).join("")}
     <details class="arc-capability"><summary>Schedules and connector configuration</summary><h4>Schedules</h4>${resource(schedules, "Schedules")}<h4>Connectors</h4>${connectors ? connectors.items.map(connectorRow).join("") || "None saved" : "Unavailable"}<p>Local checks include setup and delegated OAuth status. Read probes use the selected connector and your account. Changing its revision stops recurring checks.</p></details>
     <details class="arc-capability"><summary>Usage and budgets · 30 days</summary>
     ${
       usage
-        ? `<p>${sum("tokens").toLocaleString()} reported tokens · $${sum("usd").toFixed(4)} estimated · ${sum("unknown")} unpriced calls</p>${[
+        ? `<p>${escapeHtml(sum("tokens").toLocaleString())} reported tokens · $${sum("usd").toFixed(4)} estimated · ${escapeHtml(sum("unknown"))} unpriced calls</p>${[
             "provider",
             "agent",
             "workflow_id",
           ]
             .map(
               (key) =>
-                `<h4>${key === "workflow_id" ? "Workflow" : key}</h4>` +
+                `<h4>${escapeHtml(key === "workflow_id" ? "Workflow" : key)}</h4>` +
                 groups
                   .filter((g) => g.dimension === key)
                   .sort((a, b) => b.seconds - a.seconds)
                   .map(
                     (g) =>
-                      `<p>${escapeHtml(g.name)} · ${g.calls} calls · ${g.tokens} tokens · $${g.usd.toFixed(4)} priced · ${g.unknown} unknown · ${g.seconds.toFixed(1)} s${g.seconds / g.calls > 30 ? " · Review model latency and prompt length" : ""}</p>`,
+                      `<p>${escapeHtml(g.name)} · ${escapeHtml(g.calls)} calls · ${escapeHtml(g.tokens)} tokens · $${g.usd.toFixed(4)} priced · ${escapeHtml(g.unknown)} unknown · ${g.seconds.toFixed(1)} s${g.seconds / g.calls > 30 ? " · Review model latency and prompt length" : ""}</p>`,
                   )
                   .join(""),
             )
@@ -207,7 +207,7 @@ async function missionControl() {
           d,
           i,
         ) => `<article class="library-row"><div><strong>${escapeHtml(d.rule)} · ${escapeHtml(d.status)}</strong><p>${escapeHtml(d.text)}</p><small>${escapeHtml(d.updated_at)}</small>
-    ${d.status === "uncertain" ? `<div class="card-actions"><button data-review="${i}" value="acknowledge">Acknowledge</button><button data-review="${i}" value="retry">Retry delivery</button></div>` : ""}</div></article>`,
+    ${d.status === "uncertain" ? `<div class="card-actions"><button data-review="${escapeHtml(i)}" value="acknowledge">Acknowledge</button><button data-review="${escapeHtml(i)}" value="retry">Retry delivery</button></div>` : ""}</div></article>`,
       )
       .join("")}`;
   $("mission-refresh").onclick = missionControl;

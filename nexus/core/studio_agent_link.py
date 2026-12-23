@@ -254,6 +254,7 @@ def upgrade(handler, hub):
         hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
     ).decode()
     handler.close_connection = True
+    handler.connection.settimeout(None)  # A linked agent may stay quiet for hours.
     handler.protocol_version = "HTTP/1.1"  # Clients reject a 101 on HTTP/1.0.
     handler.send_response(101)
     handler.send_header("Upgrade", "websocket")

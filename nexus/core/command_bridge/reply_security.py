@@ -49,7 +49,7 @@ class ReplyTokenClaims:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any] | None) -> "ReplyTokenClaims":
+    def from_dict(cls, payload: dict[str, Any] | None) -> ReplyTokenClaims:
         data = payload if isinstance(payload, dict) else {}
         allowed_actions = data.get("allowed_actions", [])
         return cls(

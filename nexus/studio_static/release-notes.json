@@ -9,6 +9,12 @@
       "status": "unreleased",
       "title": "Changes awaiting a new release",
       "changes": [
+        "The unified MCP endpoint now applies the same roles and privacy rules as the rest of Studio. Viewers can no longer change workflows or read other people's runs through it, and members can manage run-as grants only for their own account.",
+        "Conditions in steps workflows accept comparisons, and/or/not, lookups and a few text functions, and can no longer run code. A step whose condition cannot be evaluated is skipped, with the reason in the audit log, where it used to run.",
+        "Steps workflows ignore repeated or late completions, keep every result when parallel steps finish together, wait between retries, and drop old outputs when a loop starts again. A step that finishes while a workflow is paused waits for resume before the next one starts.",
+        "Studio pages load with less data: scripts and styles are compressed and reused until they change. Run and conversation lists read only the records they show when Studio uses SQL state, and a quiet run is checked less often.",
+        "Studio closes idle connections, answers health checks at /healthz and no longer logs an error when a browser disconnects. The Compose file adds a health check and a memory limit.",
+        "Connectors no longer asks for shared sign-in settings in local mode, where there is no sign-in service.",
         "Studio learns provider readiness timings per account and adjusts the wait before a configured fallback. Run diagnostics show the learned limit and flag slowdowns.",
         "Graph v2 supports sample execution with simulated step outputs. Run diagnostics show failed and repeated steps, provider fallbacks and slow operations. Repeated launch requests can reuse a saved receipt.",
         "Owners can schedule read-only connector checks and configure hosted notifications with service credentials. SQL workers share pending delivery records. Stale claims require explicit review.",

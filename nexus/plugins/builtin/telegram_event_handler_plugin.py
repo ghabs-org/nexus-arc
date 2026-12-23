@@ -21,8 +21,8 @@ import logging
 from typing import Any
 
 from nexus.core.events import (
-    AlertAction,
     AgentTimeout,
+    AlertAction,
     NexusEvent,
     StepCompleted,
     StepFailed,

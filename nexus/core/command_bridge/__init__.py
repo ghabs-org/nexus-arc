@@ -5,7 +5,6 @@ from __future__ import annotations
 from importlib import import_module
 from typing import Any
 
-
 _EXPORTS: dict[str, tuple[str, str]] = {
     "BridgeAuditPayload": ("nexus.core.command_bridge.schemas", "BridgeAuditPayload"),
     "BridgeClientPayload": ("nexus.core.command_bridge.schemas", "BridgeClientPayload"),

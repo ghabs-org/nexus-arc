@@ -17,7 +17,7 @@ DISK_MIN_FREE_MB_ENV = "NEXUS_DISK_MIN_FREE_MB"
 VOLUME_MAX_WRITE_MB_ENV = "NEXUS_VOLUME_MAX_WRITE_MB"
 
 
-class ComputeBudgetExceeded(TimeoutError):
+class ComputeBudgetExceeded(TimeoutError):  # noqa: N818
     """Raised when a tool or task exceeds its wall-clock or CPU budget."""
 
 

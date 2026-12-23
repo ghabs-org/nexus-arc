@@ -867,7 +867,9 @@ class WorkflowStateEnginePlugin:
                 ledger.record(idem_key)
 
             if result is not None:
-                self._mark_completion_outcome(result, applied=True)
+                # Another process may have finished this step since it was read.
+                ignored = getattr(result, "completion_ignored", None)
+                self._mark_completion_outcome(result, applied=not ignored, reason=ignored or "")
             return result
 
     async def reset_to_agent_for_issue(self, issue_number: str, agent_ref: str) -> bool:

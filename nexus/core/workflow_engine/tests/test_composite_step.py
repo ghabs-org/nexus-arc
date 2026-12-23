@@ -2,12 +2,11 @@
 from __future__ import annotations
 
 import asyncio
-import pytest
 
 from nexus.agents.base import AgentContext, AgentOutput, BaseAgent
-from nexus.agents.sequential import SequentialAgent
-from nexus.agents.parallel import ParallelAgent
 from nexus.agents.loop import LoopAgent
+from nexus.agents.parallel import ParallelAgent
+from nexus.agents.sequential import SequentialAgent
 from nexus.core.workflow_engine.composite_step import CompositeStep
 
 

@@ -469,7 +469,7 @@ async def track_handler(ctx: InteractiveContext, deps: IssueHandlerDeps) -> None
                 f"👁️ Now tracking issue #{issue_num} (global)\n\n"
                 f"Title: {details.get('title', 'N/A')}\n"
                 f"Status: {details.get('state', 'N/A')}\n"
-                f"Labels: {', '.join([l['name'] for l in details.get('labels', [])])}\n\n"
+                f"Labels: {', '.join([label['name'] for label in details.get('labels', [])])}\n\n"
                 f"🔗 {deps.default_issue_url(issue_num)}\n\n"
                 "💡 Tip: Use /track <project> <issue#> for per-project tracking"
             )

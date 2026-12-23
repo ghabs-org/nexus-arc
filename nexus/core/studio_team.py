@@ -500,6 +500,7 @@ class ContainerCLIProvider:
     async def inspect_models(self, version=False):
         """Use the same isolation, credentials and cleanup as generation."""
         from types import SimpleNamespace
+
         from nexus.core.studio_model_discovery import command
 
         context = SimpleNamespace(metadata={}, model_override=None, effort=None, timeout=25)

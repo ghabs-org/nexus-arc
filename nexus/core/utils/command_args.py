@@ -2,7 +2,6 @@
 
 from collections.abc import Sequence
 
-
 # Commands that only require a project key, not a specific issue number.
 PROJECT_ONLY_COMMANDS = {
     "agents",
@@ -26,9 +25,9 @@ def normalize_command_args(
     
     This ensures that handlers receive the arguments they expect in a predictable 
     order, regardless of which chat platform triggered the command.
-    """
+    """  # noqa: W291, W293
     if command in PROJECT_ONLY_COMMANDS:
         return [project_key] + list(rest or [])
-    
+
     # For issue-specific commands, we expect [project, issue, ...rest]
     return [project_key, str(issue_num or "")] + list(rest or [])

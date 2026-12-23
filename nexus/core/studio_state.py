@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import contextvars
 import json
+import logging
 import threading
 import time
 import uuid
 from contextlib import contextmanager
+
+logger = logging.getLogger(__name__)
 
 job_fence = contextvars.ContextVar("studio_sql_job_fence", default=None)
 
@@ -121,6 +124,18 @@ def _psycopg2_url(url):
     return url
 
 
+def choices(value):
+    """The accepted values of a record filter: one value, or a collection of them."""
+    return tuple(value) if isinstance(value, (tuple, list, set, frozenset)) else (value,)
+
+
+def matches(record, where, without=None):
+    """The same record filter as ``StudioSQLState.records``, for records already loaded."""
+    return all(record.get(name) in choices(value) for name, value in where.items()) and not any(
+        record.get(name) in choices(value) for name, value in (without or {}).items()
+    )
+
+
 class StudioSQLState:
     def __init__(self, url, namespace):
         try:
@@ -180,6 +195,16 @@ class StudioSQLState:
         else:
             with self.engine.begin() as conn:
                 yield conn
+
+    def ping(self):
+        """Whether the database answers."""
+        try:
+            with self.engine.connect() as conn:
+                conn.execute(self.sa.select(1))
+            return True
+        except Exception:
+            logger.warning("Studio state database does not answer", exc_info=True)
+            return False
 
     def where(self, collection, identity):
         return self.sa.and_(
@@ -248,16 +273,45 @@ class StudioSQLState:
             )
             return list(conn.execute(query).scalars())
 
-    def records(self, collection):
+    def records(self, collection, limit=None, *, keep=None, without=None, **where):
+        """Records of a collection; with a limit, the most recently updated ones.
+
+        The database applies ``where``, ``without`` and the limit, so other
+        records are not loaded. See ``StudioService.records``.
+        """
+
+        def field(name):
+            return self.table.c.body[name].as_string()
+
+        query = self.sa.select(self.table.c.body).where(
+            self.table.c.namespace == self.namespace, self.table.c.collection == collection
+        )
+        for name, value in where.items():
+            accepted = field(name).in_([item for item in choices(value) if item is not None])
+            if None in choices(value):
+                accepted = self.sa.or_(accepted, field(name).is_(None))
+            query = query.where(accepted)
+        for name, value in (without or {}).items():
+            query = query.where(self.sa.func.coalesce(field(name), "").not_in(choices(value)))
+        if limit is not None:
+            updated = self.sa.func.coalesce(field("updated_at"), "")
+            if self.engine.dialect.name == "postgresql":
+                updated = updated.collate("C")  # timestamps sort by character, not by locale
+            query = query.order_by(updated.desc())
+            if keep is None:
+                query = query.limit(limit)
         with self.transaction() as conn:
-            return list(
-                conn.execute(
-                    self.sa.select(self.table.c.body).where(
-                        self.table.c.namespace == self.namespace,
-                        self.table.c.collection == collection,
-                    )
-                ).scalars()
-            )
+            if keep is None:
+                return list(conn.execute(query).scalars())
+            found = []
+            rows = conn.execute(query, execution_options={"yield_per": 100}).scalars()
+            for body in rows:
+                if limit is not None and len(found) >= limit:
+                    break
+                if keep(body):
+                    found.append(body)
+            rows.close()
+            return found
 
     def job_request(self, run_id):
         """Private original request for an explicitly reviewed Activity retry."""
@@ -494,16 +548,23 @@ class StudioSQLState:
                 try:
                     on_interrupted(row["run_id"], row["payload"])
                 except Exception:  # the lease is already settled; keep reaping
-                    pass
+                    logger.exception("Could not save the interrupted turn of run %s", row["run_id"])
         return len(rows)
 
 
 class StudioDurableExecutor:
+    # Idle workers look for new work often just after some was queued here, then
+    # slow down. Jobs queued by another process wait at most ``idle_poll``.
+    busy_poll, idle_poll, busy_window = 0.2, 1.0, 5.0
+    longest_error_wait = 5.0
+
     def __init__(self, studio, workers=4, lease_seconds=60):
         if type(workers) is not int or not 0 <= workers <= 16:
             raise ValueError("Choose zero to sixteen Studio workers")
         self.studio, self.store = studio, studio.sql_state
         self.lease_seconds, self.stop = lease_seconds, threading.Event()
+        self.wake, self.queued_at = threading.Condition(), time.monotonic()
+        self.reaping, self.next_reap = threading.Lock(), 0.0
         self.threads = [
             threading.Thread(target=self.worker, name=f"nexus-durable-{i}", daemon=True)
             for i in range(workers)
@@ -515,18 +576,47 @@ class StudioDurableExecutor:
         if callback != self.studio._execute:
             raise ValueError("Durable executor accepts Studio execution jobs only")
         self.store.enqueue(run_id, payload, session_id)
+        self.nudge()
 
     def resume(self, run_id, payload, session_id):
         self.store.resume(run_id, payload, session_id)
+        self.nudge()
+
+    def nudge(self):
+        """Tell idle workers that work was queued."""
+        with self.wake:
+            # The caller may not have committed yet, so workers also keep polling quickly.
+            self.queued_at = time.monotonic()
+            self.wake.notify_all()
+
+    def pause(self):
+        """Wait for work, a shutdown, or the next poll."""
+        with self.wake:
+            if self.stop.is_set():
+                return
+            busy = time.monotonic() - self.queued_at < self.busy_window
+            self.wake.wait(self.busy_poll if busy else self.idle_poll)
+
+    def reap(self):
+        """Settle expired leases. One worker at a time, a few times per lease, is enough."""
+        if time.monotonic() < self.next_reap or not self.reaping.acquire(blocking=False):
+            return
+        try:
+            self.next_reap = time.monotonic() + min(2.0, self.lease_seconds / 4)
+            if self.store.reap(self.studio.save_unsuccessful_turn):
+                self.studio.speech.cleanup()
+        finally:
+            self.reaping.release()
 
     def worker(self):
+        failures = 0
         while not self.stop.is_set():
             try:
-                if self.store.reap(self.studio.save_unsuccessful_turn):
-                    self.studio.speech.cleanup()
+                self.reap()
                 job = self.store.claim(self.lease_seconds)
+                failures = 0
                 if not job:
-                    self.stop.wait(0.2)
+                    self.pause()
                     continue
                 done = threading.Event()
 
@@ -578,10 +668,14 @@ class StudioDurableExecutor:
             except Exception:
                 # Do not replay ambiguous attempts. A lease expiration exposes
                 # interruption; an operator reviews persisted checkpoints/effects.
-                self.stop.wait(0.2)
+                logger.exception("Studio worker could not run or claim a job")
+                failures += 1
+                self.stop.wait(min(self.longest_error_wait, 0.2 * 2 ** min(failures - 1, 10)))
 
     def shutdown(self, wait=True, cancel_futures=False):
         self.stop.set()
+        with self.wake:
+            self.wake.notify_all()
         if wait:
             for thread in self.threads:
                 thread.join()

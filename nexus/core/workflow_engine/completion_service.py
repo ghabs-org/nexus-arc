@@ -1,7 +1,7 @@
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from nexus.core.autofix_learning import build_autofix_payload, is_autofix_candidate
@@ -55,6 +55,7 @@ def apply_retry_transition(
         initial_delay=step.initial_delay,
         default_base=default_backoff_base,
     )
+    step.retry_at = datetime.now(UTC) + timedelta(seconds=backoff)
     return True, backoff, max_retries
 
 
@@ -79,6 +80,7 @@ async def apply_step_completion_result(
 ) -> StepCompletionApplyResult:
     """Apply step outputs/error, emit step event, and handle retry path when needed."""
     step.completed_at = datetime.now(UTC)
+    step.retry_at = None
     step.outputs = outputs
     step.error = error
     candidate = is_autofix_candidate(

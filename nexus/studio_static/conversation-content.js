@@ -81,7 +81,7 @@ function routeInfoHtml(run){
     const id=escapeHtml(run.id);
     const current=explain?.task&&ROUTE_TASKS.includes(explain.task)?explain.task:"";
     actions=run.router_feedback?`<p class="route-feedback-done" role="status">Thanks, your feedback went to the router (${escapeHtml(run.router_feedback.verdict==="correct"?"good pick":"wrong pick")}).</p>`
-      :`<div class="route-feedback" role="group" aria-label="Was this the right model?"><span class="route-feedback-label">Right model?</span><button class="secondary" data-route-feedback="correct" data-run-id="${id}">Good pick</button><button class="secondary" data-route-feedback="too_cheap" data-run-id="${id}">Needed stronger</button><button class="secondary" data-route-feedback="too_powerful" data-run-id="${id}">Lighter would do</button><label class="route-task-fix">Task<select data-route-task="${id}" data-current="${current}" aria-label="Correct the task type">${current?"":`<option value="">Pick…</option>`}${ROUTE_TASKS.map(task=>`<option value="${task}"${task===current?" selected":""}>${routeLabel(task)}${task===current?" (router)":""}</option>`).join("")}</select></label></div>`;
+      :`<div class="route-feedback" role="group" aria-label="Was this the right model?"><span class="route-feedback-label">Right model?</span><button class="secondary" data-route-feedback="correct" data-run-id="${id}">Good pick</button><button class="secondary" data-route-feedback="too_cheap" data-run-id="${id}">Needed stronger</button><button class="secondary" data-route-feedback="too_powerful" data-run-id="${id}">Lighter would do</button><label class="route-task-fix">Task<select data-route-task="${id}" data-current="${escapeHtml(current)}" aria-label="Correct the task type">${current?"":`<option value="">Pick…</option>`}${ROUTE_TASKS.map(task=>`<option value="${escapeHtml(task)}"${task===current?" selected":""}>${escapeHtml(routeLabel(task))}${task===current?" (router)":""}</option>`).join("")}</select></label></div>`;
   }
   return `<p class="route-summary">${head}</p>${routeWhyHtml(explain)}${actions}`;
 }
@@ -92,7 +92,7 @@ function routeWhyHtml(explain){
   if(explain.complexity)facts.push(["Complexity",routeLabel(explain.complexity)]);
   if(explain.classifier)facts.push(["Classifier",routeLabel(explain.classifier)]);
   if(explain.policy)facts.push(["Policy",explain.policy]);
-  const dl=facts.length?`<dl class="route-facts">${facts.map(([k,v])=>`<dt>${k}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`:"";
+  const dl=facts.length?`<dl class="route-facts">${facts.map(([k,v])=>`<dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd>`).join("")}</dl>`:"";
   const rows=explain.candidates.map((item,index)=>`<li${index===0?' class="is-picked"':""}><span class="route-cand-model">${escapeHtml(item.model)}</span><span class="route-cand-score">${Number.isFinite(item.score)?Number(item.score).toFixed(2):"n/a"}</span>${index===0?'<span class="route-cand-tag">picked</span>':""}</li>`).join("");
   const more=Number(explain.considered)-explain.candidates.length;
   const extra=more>0?`<p class="route-more">+${more} more model${more===1?"":"s"} scored lower</p>`:"";

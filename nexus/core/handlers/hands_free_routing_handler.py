@@ -11,12 +11,11 @@ if TYPE_CHECKING:
     from nexus.core.interactive.context import InteractiveContext
 
 from nexus.adapters.notifications.base import Button
-from nexus.core.command_bridge.models import requester_context_from_raw_event
 from nexus.core.chat_agents_schema import (
     get_default_project_chat_agent_type,
     get_project_chat_agent_config,
 )
-
+from nexus.core.command_bridge.models import requester_context_from_raw_event
 from nexus.core.handlers.agent_context_utils import (
     load_agent_prompt_from_definition,
     load_role_context,

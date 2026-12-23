@@ -70,10 +70,11 @@ class StudioRunRetry:
                 and (
                     run.get("status") != "interrupted"
                     or run.get("graph_nodes")
-                    or any(
-                        row.get("run_id") == run_id
-                        and row.get("kind") in {"node", "tool", "invocation"}
-                        for row in studio.records("execution-events", limit=None)
+                    or studio.records(
+                        "execution-events",
+                        limit=1,
+                        run_id=run_id,
+                        kind=("node", "tool", "invocation"),
                     )
                 )
             ):
@@ -93,18 +94,17 @@ class StudioRunRetry:
             expected_owner = run.get("requester_nexus_id") or "desktop"
             traces = [
                 row
-                for row in studio.records("node-traces", limit=None)
-                if row.get("run_id") == run_id
-                and (row.get("owner_id") or "desktop") == expected_owner
+                for row in studio.records("node-traces", limit=None, run_id=run_id)
+                if (row.get("owner_id") or "desktop") == expected_owner
             ]
             trace_ids = {row["id"]: row["node_id"] for row in traces}
             # Canonical events retain retry ordering even when legacy trace rows are overwritten.
             rows = [
                 row
-                for row in studio.records("execution-events", limit=None)
-                if row.get("run_id") == run_id
-                and row.get("kind") == "node"
-                and (row.get("owner_id") or "desktop") == expected_owner
+                for row in studio.records(
+                    "execution-events", limit=None, run_id=run_id, kind="node"
+                )
+                if (row.get("owner_id") or "desktop") == expected_owner
             ]
             for row in sorted(rows, key=lambda item: item.get("sequence", 0)):
                 if row.get("node_id"):
@@ -164,9 +164,8 @@ class StudioRunRetry:
 
             effects = [
                 row
-                for row in studio.records("integration-effects", limit=None)
-                if row.get("run_id") == run_id
-                and (row.get("owner_id") or "desktop") == expected_owner
+                for row in studio.records("integration-effects", limit=None, run_id=run_id)
+                if (row.get("owner_id") or "desktop") == expected_owner
                 and row.get("status") not in {"completed", "reviewed-retry"}
             ]
             if effects:
@@ -306,12 +305,11 @@ class StudioRunRetry:
                     )
                     # Only recorded failed tools lose uncertain-attempt receipts; containers keep their receipts.
                     for event in [
-                        *studio.records("execution-events", limit=None),
-                        *studio.records("node-traces", limit=None),
+                        *studio.records("execution-events", limit=None, run_id=run_id),
+                        *studio.records("node-traces", limit=None, run_id=run_id),
                     ]:
                         if (
-                            event.get("run_id") == run_id
-                            and (event.get("phase") == "tool" or event.get("kind") == "tool")
+                            (event.get("phase") == "tool" or event.get("kind") == "tool")
                             and event.get("node_id") in candidates
                         ):
                             state["started"].pop(event["node_id"], None)
@@ -364,19 +362,15 @@ class StudioRunRetry:
                         studio.team.authorize(actor, "/api/catalog/prompts")
                     if session_id and (
                         session_id in studio.active_sessions
-                        or any(
-                            other.get("session_id") == session_id
-                            and other["status"] in {"queued", "running"}
-                            for other in studio.records("runs", limit=None)
+                        or studio.records(
+                            "runs", limit=1, session_id=session_id, status=("queued", "running")
                         )
                     ):
                         raise ValueError("This conversation already has a running task.")
                     if build_id and (
                         build_id in studio.active_builds
-                        or any(
-                            other.get("build_id") == build_id
-                            and other["status"] in {"queued", "running"}
-                            for other in studio.records("runs", limit=None)
+                        or studio.records(
+                            "runs", limit=1, build_id=build_id, status=("queued", "running")
                         )
                     ):
                         raise ValueError("This build already has a running task.")

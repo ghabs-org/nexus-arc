@@ -8,59 +8,49 @@ from typing import Any
 
 from nexus.core.config.backend_enums import (
     RATE_LIMIT_BACKEND_ALIASES as _RATE_LIMIT_BACKEND_ALIASES,
-    STORAGE_BACKEND_ALIASES as _STORAGE_BACKEND_ALIASES,
-    VALID_RATE_LIMIT_BACKENDS as _VALID_RATE_LIMIT_BACKENDS,
-    VALID_STORAGE_BACKENDS as _VALID_STORAGE_BACKENDS,
-    normalize_backend_enum as _normalize_backend_enum,
 )
-from nexus.core.config.chat import (
-    get_chat_agent_types as _svc_get_chat_agent_types,
-    get_chat_agents as _svc_get_chat_agents,
-    get_system_operations as _svc_get_system_operations,
-)
-from nexus.core.config.env import (
-    env_bool as _env_bool,
-    env_float as _env_float,
-    get_int_env as _get_int_env,
-    parse_csv_list as _parse_csv_list,
-    parse_int_list as _parse_int_list,
-)
+from nexus.core.config.backend_enums import STORAGE_BACKEND_ALIASES as _STORAGE_BACKEND_ALIASES
+from nexus.core.config.backend_enums import VALID_RATE_LIMIT_BACKENDS as _VALID_RATE_LIMIT_BACKENDS
+from nexus.core.config.backend_enums import VALID_STORAGE_BACKENDS as _VALID_STORAGE_BACKENDS
+from nexus.core.config.backend_enums import normalize_backend_enum as _normalize_backend_enum
+from nexus.core.config.chat import get_chat_agent_types as _svc_get_chat_agent_types
+from nexus.core.config.chat import get_chat_agents as _svc_get_chat_agents
+from nexus.core.config.chat import get_system_operations as _svc_get_system_operations
+from nexus.core.config.env import env_bool as _env_bool
+from nexus.core.config.env import env_float as _env_float
+from nexus.core.config.env import get_int_env as _get_int_env
+from nexus.core.config.env import parse_csv_list as _parse_csv_list
+from nexus.core.config.env import parse_int_list as _parse_int_list
 from nexus.core.config.loaders import (
     load_and_validate_project_config as _svc_load_and_validate_project_config,
 )
 from nexus.core.config.paths import load_path_config_from_env
-from nexus.core.config.projects import (
-    get_default_project as _svc_get_default_project,
-    get_track_short_projects as _svc_get_track_short_projects,
-    get_workflow_profile as _svc_get_workflow_profile,
-)
-from nexus.core.config.repos import (
-    get_default_repo as _svc_get_default_repo,
-    get_git_sync_settings as _svc_get_git_sync_settings,
-    get_gitlab_base_url as _svc_get_gitlab_base_url,
-    get_project_platform as _svc_get_project_platform,
-    get_repo_branch as _svc_get_repo_branch,
-    get_repo as _svc_get_repo,
-    get_repos as _svc_get_repos,
-)
+from nexus.core.config.projects import get_default_project as _svc_get_default_project
+from nexus.core.config.projects import get_track_short_projects as _svc_get_track_short_projects
+from nexus.core.config.projects import get_workflow_profile as _svc_get_workflow_profile
+from nexus.core.config.repos import get_default_repo as _svc_get_default_repo
+from nexus.core.config.repos import get_git_sync_settings as _svc_get_git_sync_settings
+from nexus.core.config.repos import get_gitlab_base_url as _svc_get_gitlab_base_url
+from nexus.core.config.repos import get_project_platform as _svc_get_project_platform
+from nexus.core.config.repos import get_repo as _svc_get_repo
+from nexus.core.config.repos import get_repo_branch as _svc_get_repo_branch
+from nexus.core.config.repos import get_repos as _svc_get_repos
+from nexus.core.config.runtime import default_rate_limit_backend as _default_rate_limit_backend
+from nexus.core.config.runtime import get_inbox_dir as _svc_get_inbox_dir
+from nexus.core.config.runtime import get_nexus_dir as _svc_get_nexus_dir
+from nexus.core.config.runtime import get_nexus_dir_name as _svc_get_nexus_dir_name
+from nexus.core.config.runtime import get_tasks_active_dir as _svc_get_tasks_active_dir
+from nexus.core.config.runtime import get_tasks_closed_dir as _svc_get_tasks_closed_dir
+from nexus.core.config.runtime import get_tasks_logs_dir as _svc_get_tasks_logs_dir
+from nexus.core.config.runtime import normalize_auth_authority as _normalize_auth_authority
 from nexus.core.config.runtime import (
-    default_rate_limit_backend as _default_rate_limit_backend,
-    get_inbox_dir as _svc_get_inbox_dir,
-    get_nexus_dir as _svc_get_nexus_dir,
-    get_nexus_dir_name as _svc_get_nexus_dir_name,
-    get_tasks_active_dir as _svc_get_tasks_active_dir,
-    get_tasks_closed_dir as _svc_get_tasks_closed_dir,
-    get_tasks_logs_dir as _svc_get_tasks_logs_dir,
-    normalize_auth_authority as _normalize_auth_authority,
     normalize_chat_transcript_owner as _normalize_chat_transcript_owner,
-    normalize_runtime_mode as _normalize_runtime_mode,
 )
+from nexus.core.config.runtime import normalize_runtime_mode as _normalize_runtime_mode
 from nexus.core.config.validators import validate_project_config as _svc_validate_project_config
-from nexus.core.project.registry import (
-    get_project_aliases as _svc_get_project_aliases,
-    get_project_registry as _svc_get_project_registry,
-    normalize_project_key as _svc_normalize_project_key,
-)
+from nexus.core.project.registry import get_project_aliases as _svc_get_project_aliases
+from nexus.core.project.registry import get_project_registry as _svc_get_project_registry
+from nexus.core.project.registry import normalize_project_key as _svc_normalize_project_key
 
 # --- TELEGRAM CONFIGURATION ---
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN")

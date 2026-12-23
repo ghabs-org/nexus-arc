@@ -1786,7 +1786,7 @@ def store_ai_provider_keys(
     copilot_candidate = str(copilot_github_token or "").strip()
     opencode_candidate = str(opencode_api_key or "").strip()
     record = get_user_credentials(session_record.nexus_id)
-    existing_ai_key_set = bool(
+    bool(
         record
         and (
             record.codex_api_key_enc

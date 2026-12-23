@@ -91,9 +91,10 @@ class StudioFeatures:
                 return {
                     "items": [
                         r
-                        for r in studio.records("sessions", limit=None)
-                        if r.get("knowledge_project_id") == parts[1]
-                        and (not studio.team or studio.team.visible(r, actor))
+                        for r in studio.records(
+                            "sessions", limit=None, knowledge_project_id=parts[1]
+                        )
+                        if not studio.team or studio.team.visible(r, actor)
                     ]
                 }
             if parts[2] == "export":

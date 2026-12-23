@@ -2,7 +2,7 @@
 const serverFiles={root:"files",path:"",selection:null,generation:0};
 function fileQuery(root,path){return `root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`;}
 function fileParent(path){return path.split("/").slice(0,-1).join("/");}
-function workspaceFileRows(items){return items.map((item,index)=>`<article class="library-row"><div><h2>${escapeHtml(item.name)}</h2><p>${item.kind==="directory"?"Folder":`${Number(item.size)} bytes`}</p></div><button type="button" class="secondary" data-server-file="${index}">${item.kind==="directory"?"Open folder":"Preview"}</button></article>`).join("")||"<p>No exposed files in this folder.</p>";}
+function workspaceFileRows(items){return items.map((item,index)=>`<article class="library-row"><div><h2>${escapeHtml(item.name)}</h2><p>${item.kind==="directory"?"Folder":`${Number(item.size)} bytes`}</p></div><button type="button" class="secondary" data-server-file="${escapeHtml(index)}">${item.kind==="directory"?"Open folder":"Preview"}</button></article>`).join("")||"<p>No exposed files in this folder.</p>";}
 async function refreshServerFiles(){
   const generation=++serverFiles.generation;$("files-error").textContent="";$("files-preview").hidden=true;serverFiles.selection=null;
   try{

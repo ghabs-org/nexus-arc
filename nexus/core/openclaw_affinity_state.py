@@ -48,7 +48,7 @@ class OpenClawAffinityRecord:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any] | None) -> "OpenClawAffinityRecord":
+    def from_dict(cls, payload: dict[str, Any] | None) -> OpenClawAffinityRecord:
         data = payload if isinstance(payload, dict) else {}
         history = data.get("history", [])
         return cls(

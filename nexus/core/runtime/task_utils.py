@@ -3,7 +3,7 @@ import logging
 import os
 import re
 
-from nexus.core.config import get_nexus_dir_name, BASE_DIR
+from nexus.core.config import BASE_DIR, get_nexus_dir_name
 from nexus.core.storage.capabilities import get_storage_capabilities
 
 logger = logging.getLogger(__name__)

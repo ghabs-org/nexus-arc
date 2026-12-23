@@ -1,9 +1,15 @@
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from nexus.core.events import NexusEvent, StepSkipped, StepStarted
 from nexus.core.models import StepStatus, Workflow, WorkflowState, WorkflowStep
+from nexus.core.workflow_engine.condition_eval import condition_error
+
+FINISHED_STEP_STATUSES = frozenset(
+    {StepStatus.COMPLETED, StepStatus.SKIPPED, StepStatus.FAILED}
+)
 
 
 def resolve_route_target(
@@ -38,6 +44,11 @@ def reset_step_for_goto(step: WorkflowStep, *, max_loop_iterations: int) -> None
             f"Step '{step.name}' has been re-activated {step.iteration} times "
             f"(limit {max_loop_iterations}). Aborting to prevent infinite loop."
         )
+    reset_step_for_reentry(step)
+
+
+def reset_step_for_reentry(step: WorkflowStep) -> None:
+    """Forget the previous pass of a step that a loop is about to run again."""
     step.iteration += 1
     step.status = StepStatus.PENDING
     step.started_at = None
@@ -45,6 +56,34 @@ def reset_step_for_goto(step: WorkflowStep, *, max_loop_iterations: int) -> None
     step.error = None
     step.outputs = {}
     step.retry_count = 0
+    step.retry_at = None
+
+
+def in_parallel_group(step: WorkflowStep, other: WorkflowStep) -> bool:
+    """Whether two steps are declared to run alongside each other."""
+    return (
+        step.name in other.parallel_with
+        or other.name in step.parallel_with
+        or bool(set(step.parallel_with) & set(other.parallel_with))
+    )
+
+
+def _finished_alongside(workflow: Workflow, step: WorkflowStep, sibling: WorkflowStep) -> bool:
+    """Whether a parallel *sibling* of *step* already finished in this pass."""
+    if sibling.status != StepStatus.COMPLETED or not in_parallel_group(step, sibling):
+        return False
+    # The first step of the group opens each pass. A sibling that finished before
+    # that still holds the result of an earlier loop.
+    group = [item for item in workflow.steps if item is step or in_parallel_group(step, item)]
+    opened = min(group, key=lambda item: item.step_num).started_at
+    return opened is None or sibling.completed_at is None or sibling.completed_at >= opened
+
+
+def _skip_reason(condition: str | None, context: dict[str, Any]) -> str:
+    problem = condition_error(condition, context)
+    if problem:
+        return f"Condition could not be evaluated ({problem}): {condition}"
+    return f"Condition evaluated to False: {condition}"
 
 
 @dataclass
@@ -84,6 +123,16 @@ async def advance_after_success(
         next_step = workflow.get_next_step()
 
     while next_step:
+        if _finished_alongside(workflow, completed_step, next_step):
+            workflow.current_step = next_step.step_num
+            next_step = workflow.get_next_step()
+            continue
+
+        if next_step.status in FINISHED_STEP_STATUSES:
+            # A goto went back past this step. Its old outputs, error and spent
+            # retries belong to the previous pass.
+            reset_step_for_reentry(next_step)
+
         if next_step.routes:
             next_step.status = StepStatus.SKIPPED
             next_step.completed_at = datetime.now(UTC)
@@ -136,6 +185,7 @@ async def advance_after_success(
 
         next_step.status = StepStatus.SKIPPED
         next_step.completed_at = datetime.now(UTC)
+        reason = _skip_reason(next_step.condition, context)
         await audit(
             workflow_id,
             "STEP_SKIPPED",
@@ -143,7 +193,7 @@ async def advance_after_success(
                 "step_num": next_step.step_num,
                 "step_name": next_step.name,
                 "condition": next_step.condition,
-                "reason": f"Condition evaluated to False: {next_step.condition}",
+                "reason": reason,
             },
         )
         await emit(
@@ -152,7 +202,7 @@ async def advance_after_success(
                 step_num=next_step.step_num,
                 step_name=next_step.name,
                 agent_type=next_step.agent.name,
-                reason=f"Condition evaluated to False: {next_step.condition}",
+                reason=reason,
             )
         )
         workflow.current_step = next_step.step_num

@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import gzip
+import hashlib
 import json
+import logging
 import secrets
 import sqlite3
+import threading
+import time
+from contextlib import suppress
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -20,6 +27,8 @@ from nexus.core.studio_desktop import (
 from nexus.core.studio_team import TeamAccessError
 from nexus.core.studio_termination import serve_until_stopped, termination_requested
 from nexus.core.trace_context import trace_span
+
+logger = logging.getLogger(__name__)
 
 _ASSETS = {
     "/release-notes.html": ("release-notes.html", "text/html; charset=utf-8"),
@@ -57,6 +66,9 @@ _ASSETS = {
     "/studio.js": ("studio.js", "text/javascript; charset=utf-8"),
 }
 _MAX_BODY = 1024 * 1024
+_SOCKET_TIMEOUT = 60  # Seconds one read or write on a request may stall.
+_SSE_HEARTBEAT = 15  # Seconds between comments that reveal a departed client.
+_ALLOWED_METHODS = "GET, HEAD, POST, DELETE, OPTIONS"
 _DESKTOP_SESSION_REQUIRED = {"error": "Open this workspace from Nexus Studio Desktop"}
 
 # Bundled static fonts, glyphs and license/provenance records share the public asset policy.
@@ -78,6 +90,21 @@ for _module in (Path(__file__).parent / "studio_static" / "vendor" / "mermaid").
     _ASSETS["/" + _relative] = (_relative, "text/javascript; charset=utf-8")
 
 
+@lru_cache(maxsize=512)
+def _asset_variants(name: str, _modified: int, _size: int) -> tuple[bytes, bytes | None, str]:
+    """Content, gzip copy (when it helps) and entity tag of one bundled file.
+
+    Keyed by modification time and size, so an edited file is read again.
+    """
+    body = (Path(__file__).parent / "studio_static" / name).read_bytes()
+    packed = None
+    if Path(name).suffix not in {".woff2", ".png", ".ico"}:
+        packed = gzip.compress(body, 6, mtime=0)
+        if len(packed) >= len(body) * 0.9:
+            packed = None
+    return body, packed, hashlib.sha256(body).hexdigest()[:32]
+
+
 def make_studio_handler(
     service: StudioService, token: str, launch: DesktopLaunchCredential | None = None
 ):
@@ -89,19 +116,32 @@ def make_studio_handler(
 
     class StudioHandler(BaseHTTPRequestHandler):
         server_version = "NexusStudio/1"
+        timeout = _SOCKET_TIMEOUT
 
         def log_message(self, *args):
             pass
+
+        def handle(self):
+            # A client that closes its tab or loses its network is not a server error.
+            with suppress(ConnectionError, TimeoutError):
+                super().handle()
 
         def send_payload(self, status, data, *, headers=None):
             body = json.dumps(data, ensure_ascii=False).encode()
             self.send_bytes(status, body, "application/json; charset=utf-8", headers=headers)
 
         def send_bytes(self, status, body, content_type, *, headers=None):
+            try:
+                self._send_bytes(status, body, content_type, headers or {})
+            except (ConnectionError, TimeoutError):
+                # Nobody is left to answer; callers must not try an error reply.
+                self.close_connection = True
+
+        def _send_bytes(self, status, body, content_type, headers):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", headers.get("Cache-Control", "no-store"))
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header(
                 "Content-Security-Policy",
@@ -121,11 +161,50 @@ def make_studio_handler(
                 + "; base-uri 'none'; object-src 'none'",
             )
             self.send_header("Referrer-Policy", "no-referrer")
-            for name, value in (headers or {}).items():
-                self.send_header(name, value)
+            for name, value in headers.items():
+                if name != "Cache-Control":
+                    self.send_header(name, value)
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
+        def send_asset(self, route):
+            """A bundled file, compressed when accepted and revalidated by its tag."""
+            name, mime = _ASSETS[route]
+            stat = (Path(__file__).parent / "studio_static" / name).stat()
+            body, packed, tag = _asset_variants(name, stat.st_mtime_ns, stat.st_size)
+            accepted = {
+                item.split(";")[0].strip().lower(): item.replace(" ", "")
+                for item in self.headers.get("Accept-Encoding", "").split(",")
+            }
+            use_gzip = bool(packed and "gzip" in accepted) and not accepted["gzip"].endswith(
+                (";q=0", ";q=0.0")
+            )
+            etag = f'"{tag}-gz"' if use_gzip else f'"{tag}"'
+            # no-cache keeps a copy but asks every time, so an upgrade shows at once.
+            # Pages themselves are never stored; their scripts and styles are.
+            page = mime.startswith("text/html")
+            headers = {} if page else {"Cache-Control": "no-cache", "ETag": etag}
+            if packed:
+                headers["Vary"] = "Accept-Encoding"
+            known = {
+                item.strip().removeprefix("W/")
+                for item in self.headers.get("If-None-Match", "").split(",")
+            }
+            if not page and (etag in known or "*" in known):
+                return self.send_bytes(304, b"", mime, headers=headers)
+            if use_gzip:
+                headers["Content-Encoding"] = "gzip"
+            return self.send_bytes(200, packed if use_gzip else body, mime, headers=headers)
+
+        def send_health(self):
+            """Liveness for a container or proxy probe. Says nothing about the workspace."""
+            healthy = not service.closing
+            if healthy and service.sql_state:
+                healthy = service.sql_state.ping()
+            return self.send_payload(
+                200 if healthy else 503, {"status": "ok" if healthy else "unavailable"}
+            )
         def trusted_host(self):
             if service.team:
                 return self.headers.get("Host") == service.team.host
@@ -153,6 +232,14 @@ def make_studio_handler(
             if not service.team:
                 return records
             return [record for record in records if service.team.visible(record, self.actor)]
+
+        def visible_records(self, collection, keep=lambda record: True):
+            """The 100 most recently updated records this person may see."""
+            team, actor = service.team, self.actor
+            return service.records(
+                collection,
+                keep=lambda record: keep(record) and (not team or team.visible(record, actor)),
+            )
 
         def private_record(self, record):
             if service.team and not service.team.visible(record, self.actor):
@@ -524,7 +611,27 @@ def make_studio_handler(
                     },
                 )
 
+        def do_HEAD(self):
+            route = urlparse(self.path).path
+            if route == "/healthz":
+                return self.send_health()
+            if not self.trusted_host():
+                return self.send_payload(403, {"error": "Unrecognized local host"})
+            if route in _ASSETS:
+                return self.send_asset(route)
+            return self.send_payload(
+                405, {"error": "Use GET for this resource"}, headers={"Allow": _ALLOWED_METHODS}
+            )
+
+        def do_OPTIONS(self):
+            # No CORS headers: other origins stay blocked by the browser.
+            if not self.trusted_host():
+                return self.send_payload(403, {"error": "Unrecognized local host"})
+            return self.send_bytes(204, b"", "text/plain", headers={"Allow": _ALLOWED_METHODS})
+
         def do_GET(self):
+            if urlparse(self.path).path == "/healthz":
+                return self.send_health()  # A local probe does not know the public host name.
             if not self.trusted_host():
                 return self.send_payload(403, {"error": "Unrecognized local host"})
             route = urlparse(self.path).path
@@ -609,10 +716,7 @@ def make_studio_handler(
                         ),
                     )
                 if route in _ASSETS:
-                    name, mime = _ASSETS[route]
-                    return self.send_bytes(
-                        200, (Path(__file__).parent / "studio_static" / name).read_bytes(), mime
-                    )
+                    return self.send_asset(route)
                 if route == "/api/bootstrap":
                     return self.send_payload(
                         200,
@@ -731,17 +835,15 @@ def make_studio_handler(
                             record["data"]["filename"],
                             service.artifacts.get(record),
                         )
-                        self.send_response(200)
-                        self.send_header("Content-Type", "application/octet-stream")
-                        self.send_header("Content-Length", str(len(content)))
-                        self.send_header(
-                            "Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename)
+                        return self.send_bytes(
+                            200,
+                            content,
+                            "application/octet-stream",
+                            headers={
+                                "Content-Disposition": "attachment; filename*=UTF-8''"
+                                + quote(filename)
+                            },
                         )
-                        self.send_header("X-Content-Type-Options", "nosniff")
-                        self.send_header("Cache-Control", "no-store")
-                        self.end_headers()
-                        self.wfile.write(content)
-                        return
                 if route in {"/api/agents", "/api/workflows"}:
                     kind = route.rsplit("/", 1)[1]
                     body = {"items": service.definitions(kind)}
@@ -765,15 +867,11 @@ def make_studio_handler(
                     return self.send_payload(
                         200,
                         {
-                            "items": self.visible_items(
-                                [
-                                    record
-                                    for record in service.records(
-                                        route.rsplit("/", 1)[1], limit=None if service.team else 100
-                                    )
-                                    if route != "/api/sessions" or not record.get("archived")
-                                ]
-                            )[:100]
+                            "items": self.visible_records(
+                                parts[1],
+                                lambda record: route != "/api/sessions"
+                                or not record.get("archived"),
+                            )
                         },
                     )
                 if route.startswith("/api/builds/"):
@@ -794,9 +892,7 @@ def make_studio_handler(
                     return self.send_payload(
                         200,
                         {
-                            "items": self.visible_items(
-                                service.records(parts[1], limit=None if service.team else 100)
-                            )[:100]
+                            "items": self.visible_records(parts[1])
                             if parts[1] == "evaluation-reports"
                             else service.records(parts[1])
                         },
@@ -814,17 +910,14 @@ def make_studio_handler(
                     body = json.dumps(
                         service.export_definitions(), ensure_ascii=False, indent=2
                     ).encode()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header(
-                        "Content-Disposition", 'attachment; filename="nexus-workspace.json"'
+                    return self.send_bytes(
+                        200,
+                        body,
+                        "application/octet-stream",
+                        headers={
+                            "Content-Disposition": 'attachment; filename="nexus-workspace.json"'
+                        },
                     )
-                    self.send_header("Content-Length", str(len(body)))
-                    self.send_header("Cache-Control", "no-store")
-                    self.send_header("X-Content-Type-Options", "nosniff")
-                    self.end_headers()
-                    self.wfile.write(body)
-                    return
                 if route == "/api/tools":
                     from nexus.tools import tool_registry
 
@@ -919,6 +1012,19 @@ def make_studio_handler(
                     self.headers.get("Authorization", "").removeprefix("Bearer ").strip(),
                     actor=self.actor,
                 )
+                if (
+                    service.team
+                    and self.command != "GET"
+                    and not auth["operator_token"]
+                    and not self.bearer_request()
+                    and not secrets.compare_digest(
+                        self.headers.get("X-Nexus-Studio-Token", ""),
+                        service.team.csrf(token, self.actor),
+                    )
+                ):
+                    return self.send_payload(
+                        403, {"error": "Refresh the local workspace before continuing"}
+                    )
                 if self.command == "DELETE":
                     session_id = str(self.headers.get("Mcp-Session-Id") or "").strip()
                     if not session_id:
@@ -956,13 +1062,14 @@ def make_studio_handler(
                         self.wfile.flush()
                         if self.headers.get("X-MCP-SSE-Once") == "1":
                             return
-                        while not service.closing and not (close_evt and close_evt.is_set()):
-                            if close_evt is not None:
-                                close_evt.wait(0.1)
-                            else:
-                                import time
-
-                                time.sleep(0.1)
+                        close_evt = close_evt or threading.Event()
+                        beat = time.monotonic()
+                        while not service.closing and not close_evt.wait(0.5):
+                            if time.monotonic() - beat >= _SSE_HEARTBEAT:
+                                # Writing is the only way to notice a client that left.
+                                beat = time.monotonic()
+                                self.wfile.write(b": keep-alive\n\n")
+                                self.wfile.flush()
                     except OSError:
                         pass
                     return
@@ -988,7 +1095,11 @@ def make_studio_handler(
                 elif incoming_session and not service.mcp_server.has_session(incoming_session):
                     return self.send_payload(404, {"error": "MCP session not found"})
                 header_principal = str(self.headers.get("X-Principal-Id") or "").strip()
-                principal_id = header_principal or auth["principal_id"]
+                # Only the shared operator token may name who it acts for. A
+                # signed-in member is always themselves.
+                principal_id = auth["principal_id"]
+                if header_principal and auth["operator_token"] and not auth["actor"]:
+                    principal_id = header_principal
                 with trace_span(traceparent=self.headers.get("traceparent")):
                     result = service.mcp_server.dispatch_unified(
                         request,
@@ -1432,7 +1543,14 @@ def make_studio_handler(
                 )
             except FileNotFoundError as exc:
                 self.send_payload(404, {"error": str(exc)})
-            except (ValueError, TypeError, OSError, sqlite3.Error) as exc:
+            except TimeoutError:
+                self.close_connection = True  # The body never arrived.
+                self.send_payload(408, {"error": "The request took too long to arrive"})
+            except TypeError:
+                # Python's own wording names internals, not the field to correct.
+                logger.warning("Rejected a request to %s", route, exc_info=True)
+                self.send_payload(400, {"error": "A field in this request has the wrong type"})
+            except (ValueError, OSError, sqlite3.Error) as exc:
                 self.send_payload(400, {"error": str(exc)})
 
     return StudioHandler

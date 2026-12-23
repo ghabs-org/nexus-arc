@@ -1,13 +1,16 @@
+from __future__ import annotations
+
 import json
 import logging
 import os
 import uuid
 from datetime import datetime
-from typing import Any
-
-import redis
+from typing import TYPE_CHECKING, Any
 
 from nexus.core.prompt_budget import apply_prompt_budget
+
+if TYPE_CHECKING:
+    import redis
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +293,10 @@ _ephemeral_chat_history: dict[str, list[dict[str, str]]] = {}
 def get_redis() -> redis.Redis:
     global _redis_client
     if _redis_client is None:
+        try:
+            import redis
+        except ImportError as exc:
+            raise RuntimeError("Install nexus-arc[redis] to keep chat metadata in Redis") from exc
         try:
             _redis_client = redis.from_url(_redis_url(), decode_responses=True)
             _redis_client.ping()

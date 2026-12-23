@@ -2030,7 +2030,11 @@ class TestOpenCodeProvider:
         assert result.success is False
         assert "auth required" in (result.error or "")
 
-    def test_check_availability_false_without_binary(self):
+    def test_check_availability_false_without_binary(self, monkeypatch):
+        # Otherwise an installation in one of the usual places on this host is found.
+        monkeypatch.setattr(
+            "nexus.adapters.ai.opencode_provider.resolve_opencode_cli", lambda *args: None
+        )
         provider = self._make_provider(cli_path="opencode-definitely-missing-xyz")
         assert asyncio.run(provider.check_availability()) is False
 

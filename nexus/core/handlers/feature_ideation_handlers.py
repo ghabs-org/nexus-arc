@@ -13,17 +13,17 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from nexus.core.interactive.context import InteractiveContext
 from nexus.adapters.notifications.base import Button
+from nexus.core.chat_agents_schema import (
+    get_default_project_chat_agent_type,
+    get_project_chat_agent_config,
+)
+from nexus.core.config.env import get_int_env
 from nexus.core.feature_ideation_callback_service import (
     handle_feature_ideation_callback as _service_handle_feature_ideation_callback,
 )
 from nexus.core.feature_ideation_generation_service import (
     build_feature_suggestions as _service_build_feature_suggestions,
 )
-from nexus.core.chat_agents_schema import (
-    get_default_project_chat_agent_type,
-    get_project_chat_agent_config,
-)
-
 from nexus.core.handlers.agent_context_utils import (
     collect_context_candidate_files,
     extract_agent_prompt_metadata_from_yaml,
@@ -36,7 +36,6 @@ from nexus.core.handlers.agent_context_utils import (
 )
 from nexus.core.handlers.common_routing import extract_json_dict
 from nexus.core.utils.log_utils import log_unauthorized_callback_access
-from nexus.core.config.env import get_int_env
 
 FEATURE_STATE_KEY = "feature_suggestions"
 FEATURE_MIN_COUNT = 1
@@ -127,7 +126,7 @@ def _coerce_legacy_ctx(update: Any, context: Any, *, source_text: str | None = N
                 )
                 return
 
-            await getattr(context, "bot").edit_message_text(
+            await context.bot.edit_message_text(
                 chat_id=getattr(getattr(update, "effective_chat", None), "id", None),
                 message_id=target_message_id,
                 text=text,

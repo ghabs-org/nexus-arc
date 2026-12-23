@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import UTC, datetime
 
 from nexus.adapters.storage.file import FileStorage
 from nexus.core.models import ApprovalGateType, StepStatus, WorkflowState
@@ -144,6 +145,8 @@ class StudioLegacyWorkflows:
                 output=self.output(workflow),
                 output_steps=self.output_steps(workflow),
             )
+            if step.retry_at:
+                await asyncio.sleep((step.retry_at - datetime.now(UTC)).total_seconds())
             try:
                 await self.run_parallel(engine, workflow, state, step, payload, run_id)
                 cached = state.get("parallel_outputs", {}).get(self.gate(step))
@@ -264,7 +267,10 @@ class StudioLegacyWorkflows:
             raise ValueError(
                 "Create the saved agent required by this YAML step: " + step.agent.name
             )
-        prior = [item for item in workflow.steps if item.status == StepStatus.COMPLETED]
+        prior = sorted(
+            (item for item in workflow.steps if item.status == StepStatus.COMPLETED),
+            key=lambda item: item.completed_at.timestamp() if item.completed_at else 0.0,
+        )
         task = engine.render_prompt(
             step.prompt_template or "{task}",
             {

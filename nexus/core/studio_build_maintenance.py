@@ -291,19 +291,12 @@ class StudioBuildMaintenance:
         """Delete the build record only; its resources stay as ordinary workspace items."""
         with self.studio.lock:
             build = self._editable(identity, payload, actor)
-            managed = [
-                r
-                for r in self.studio.records("resource-lifecycle", limit=None)
-                if r.get("build_id") == identity
-            ]
+            managed = self.studio.records("resource-lifecycle", limit=None, build_id=identity)
             if managed or build.get("release_id"):
                 # Saved resources leave review-gated management, which is an owner decision.
                 self.studio.configuration.authorize(actor)
-            if any(
-                run.get("kind") == "build"
-                and run.get("build_id") == identity
-                and run["status"] in {"queued", "running"}
-                for run in self.studio.records("runs", limit=None)
+            if self.studio.records(
+                "runs", limit=1, kind="build", build_id=identity, status=("queued", "running")
             ):
                 raise ValueError("Wait for this build to finish generating")
             for marker in managed:

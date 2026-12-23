@@ -353,14 +353,16 @@ async def fetch_workflow_state_snapshot(
 
         find_task_file = find_task_file_by_issue
     else:
-        find_task_file = lambda _issue_num: None
+        def find_task_file(_issue_num):
+            return None
 
     if caps.local_completions:
         read_local_completion = read_latest_local_completion
         completion_source = "filesystem"
     else:
         db_completion = await _resolve_maybe_await(_latest_completion_from_storage(issue_num))
-        read_local_completion = lambda _issue_num: db_completion
+        def read_local_completion(_issue_num):
+            return db_completion
         completion_source = "postgres"
 
     snapshot = build_workflow_snapshot(

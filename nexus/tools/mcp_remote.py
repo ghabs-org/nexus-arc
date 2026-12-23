@@ -8,9 +8,8 @@ from urllib.parse import urlparse
 async def remote_mcp(url, transport="streamable-http", headers=None, tool=None, arguments=None):
     try:
         from mcp import ClientSession
+        from mcp.client import sse, streamable_http
         from mcp.client.sse import sse_client
-        from mcp.client import sse
-        from mcp.client import streamable_http
     except ImportError as exc:
         raise ValueError("Install nexus-arc[mcp] for remote MCP") from exc
 

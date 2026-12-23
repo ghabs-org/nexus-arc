@@ -16,8 +16,8 @@ from nexus.adapters.social.base import (
     SocialPlatformAdapter,
     SocialPost,
     SocialPublishError,
+    derive_idempotency_key,
 )
-from nexus.adapters.social.base import derive_idempotency_key
 from nexus.connectors.linkedin import LINKEDIN_UGC_POSTS_URL, LinkedInClient
 
 logger = logging.getLogger(__name__)

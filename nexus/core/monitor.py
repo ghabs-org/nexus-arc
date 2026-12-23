@@ -61,7 +61,7 @@ class MonitorEngine:
         if not step or step.status != StepStatus.RUNNING or not step.started_at:
             return False
 
-        from datetime import datetime, UTC
+        from datetime import UTC, datetime
 
         elapsed = (datetime.now(UTC) - step.started_at).total_seconds()
 

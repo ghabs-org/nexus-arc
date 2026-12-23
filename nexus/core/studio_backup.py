@@ -16,6 +16,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -83,8 +84,8 @@ def _copy_file(source, target, *, sqlite_snapshot=False):
     if sqlite and sqlite_snapshot:
         # The backup API includes committed WAL pages; copying only the main
         # SQLite file would lose them even with a stopped Studio process.
-        with sqlite3.connect(source.as_uri() + "?mode=ro", uri=True) as src:
-            with sqlite3.connect(target) as dst:
+        with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src:
+            with closing(sqlite3.connect(target)) as dst:
                 src.backup(dst)
                 if dst.execute("PRAGMA quick_check").fetchone() != ("ok",):
                     raise ValueError("SQLite snapshot failed its integrity check")

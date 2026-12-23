@@ -1,5 +1,6 @@
 import subprocess
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from nexus.plugins.builtin.ai_runtime.provider_invokers.agent_invokers import (
     prepare_provider_cli_env,

@@ -137,6 +137,7 @@ class WorkflowStep:
     completed_at: datetime | None = None
     error: str | None = None
     retry_count: int = 0  # Number of retries attempted so far
+    retry_at: datetime | None = None  # Earliest time for the pending retry (backoff)
     require_human_approval: bool = False  # If this inline step specifically needs approval
     approval_gates: list[ApprovalGate] = field(default_factory=list)  # Approval gates for this step
     routes: list[dict[str, Any]] = field(
@@ -144,7 +145,7 @@ class WorkflowStep:
     )  # Router branch definitions (router steps only)
     on_success: str | None = None  # Named step (id) to activate after success
     final_step: bool = False  # Mark step as terminal for workflow completion
-    iteration: int = 0  # Times this step has been re-activated via a workflow goto
+    iteration: int = 0  # Times a loop has re-activated this step
     parallel_with: list[str] = field(default_factory=list)  # Step ids that run alongside this step
 
     def __str__(self) -> str:
@@ -189,6 +190,8 @@ class Workflow:
     metadata: dict[str, Any] = field(default_factory=dict)
     require_human_merge_approval: bool = True  # Workflow-level PR merge approval policy
     require_approval_for: list[str] = field(default_factory=list)  # Step IDs requiring human approval
+    # Why the engine ignored the last completion it was given. Never persisted.
+    completion_ignored: str | None = field(default=None, compare=False, repr=False)
 
     def get_step(self, step_num: int) -> WorkflowStep | None:
         """Get step by number."""
@@ -228,7 +231,7 @@ class Workflow:
         workflow-level policies are applied to individual steps.
         """
         import os
-        
+
         strict_approvals = str(os.getenv("NEXUS_STRICT_APPROVALS", "false")).lower() == "true"
 
         if self.require_human_merge_approval:
@@ -249,8 +252,8 @@ class Workflow:
 
         for step in self.steps:
             needs_approval = (
-                strict_approvals 
-                or step.name in self.require_approval_for 
+                strict_approvals
+                or step.name in self.require_approval_for
                 or f"step_{step.step_num}" in self.require_approval_for
                 or getattr(step, "id", None) in self.require_approval_for
                 or step.require_human_approval

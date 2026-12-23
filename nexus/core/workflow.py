@@ -11,15 +11,16 @@ from typing import Any
 import yaml
 
 from nexus.adapters.storage.base import StorageBackend
+from nexus.adapters.storage.locking import ExclusiveLock, process_lock
 from nexus.core.events import (
     EventBus,
+    NexusEvent,
     StepStarted,
     WorkflowCancelled,
     WorkflowCompleted,
     WorkflowFailed,
     WorkflowPaused,
     WorkflowStarted,
-    NexusEvent,
 )
 from nexus.core.models import (
     AuditEvent,
@@ -36,20 +37,24 @@ from nexus.core.workflow_engine.audit_event_service import (
 )
 from nexus.core.workflow_engine.completion_service import apply_step_completion_result
 from nexus.core.workflow_engine.condition_eval import evaluate_condition
-from nexus.core.workflow_engine.transition_service import advance_after_success
 from nexus.core.workflow_engine.transition_service import (
-    reset_step_for_goto as reset_step_for_goto_impl,
+    FINISHED_STEP_STATUSES,
+    advance_after_success,
+    in_parallel_group,
     resolve_route_target,
 )
+from nexus.core.workflow_engine.transition_service import (
+    reset_step_for_goto as reset_step_for_goto_impl,
+)
 from nexus.core.workflow_engine.workflow_definition_loader import (
-    canonicalize_next_agent_from_steps,
     build_dry_run_report_fields,
     build_prompt_context_text,
     build_workflow_steps,
-    parse_require_human_merge_approval,
+    canonicalize_next_agent_from_steps,
     parse_require_approval_for,
-    resolve_workflow_steps_list,
+    parse_require_human_merge_approval,
     resolve_next_agent_types_from_steps,
+    resolve_workflow_steps_list,
 )
 
 logger = logging.getLogger(__name__)
@@ -62,6 +67,8 @@ _MAX_LOOP_ITERATIONS = max(
     1, int(os.getenv("NEXUS_MAX_LOOP_ITERATIONS", "20"))
 )  # Maximum times a step can be re-activated by a goto before aborting
 _DEFAULT_BACKOFF_BASE = 1.0  # Default base delay (seconds) used when step.initial_delay is unset
+_PAUSED_COMPLETION = "paused_completion_step"  # Metadata key: finished while paused, not advanced
+_PLACEHOLDER = re.compile(r"(?<!\{)\{([^\W\d]\w*)\}(?!\})")
 
 
 def safe_format(template: str, values: Any) -> str:
@@ -71,9 +78,19 @@ def safe_format(template: str, values: Any) -> str:
     many characters), a conversion or attribute/index access (``{x.__class__}``)
     is never evaluated: the field is kept as written. Output size is the template
     plus the substituted values.
+
+    A template with an unbalanced brace, such as a prompt quoting a line of code,
+    is not a format string. Its known ``{name}`` fields are still filled in and
+    every other brace is kept as written.
     """
+    try:
+        fields = list(string.Formatter().parse(template))
+    except ValueError:
+        return _PLACEHOLDER.sub(
+            lambda match: str(values[match[1]]) if match[1] in values else match[0], template
+        )
     parts = []
-    for literal, field, spec, conversion in string.Formatter().parse(template):
+    for literal, field, spec, conversion in fields:
         parts.append(literal)
         if field is None:
             continue
@@ -115,6 +132,12 @@ class WorkflowEngine:
         self._on_step_transition = on_step_transition
         self._on_workflow_complete = on_workflow_complete
         self._event_bus = event_bus
+
+    def _exclusive(self, workflow_id: str) -> ExclusiveLock:
+        """Hold a workflow for one load, change and save cycle."""
+        if isinstance(self.storage, StorageBackend):
+            return self.storage.workflow_lock(workflow_id)
+        return process_lock(str(workflow_id))
 
     def _ensure_workflow_trace(self, workflow: Workflow) -> str:
         """Ensure ``workflow.metadata`` carries a valid W3C ``traceparent`` and ``trace_id``."""
@@ -158,6 +181,10 @@ class WorkflowEngine:
 
     async def start_workflow(self, workflow_id: str) -> Workflow:
         """Start workflow execution."""
+        async with self._exclusive(workflow_id):
+            return await self._start_workflow(workflow_id)
+
+    async def _start_workflow(self, workflow_id: str) -> Workflow:
         workflow = await self.storage.load_workflow(workflow_id)
         if not workflow:
             raise ValueError(f"Workflow {workflow_id} not found")
@@ -194,6 +221,10 @@ class WorkflowEngine:
 
     async def pause_workflow(self, workflow_id: str) -> Workflow:
         """Pause workflow execution."""
+        async with self._exclusive(workflow_id):
+            return await self._pause_workflow(workflow_id)
+
+    async def _pause_workflow(self, workflow_id: str) -> Workflow:
         workflow = await self.storage.load_workflow(workflow_id)
         if not workflow:
             raise ValueError(f"Workflow {workflow_id} not found")
@@ -212,25 +243,41 @@ class WorkflowEngine:
         return workflow
 
     async def resume_workflow(self, workflow_id: str) -> Workflow:
-        """Resume paused workflow."""
-        workflow = await self.storage.load_workflow(workflow_id)
-        if not workflow:
-            raise ValueError(f"Workflow {workflow_id} not found")
+        """Resume paused workflow.
 
-        if workflow.state != WorkflowState.PAUSED:
-            raise ValueError(f"Cannot resume workflow in state {workflow.state.value}")
+        A step that finished during the pause is advanced now.
+        """
+        callbacks: list[Callable[[], Awaitable[None]]] = []
+        async with self._exclusive(workflow_id):
+            workflow = await self.storage.load_workflow(workflow_id)
+            if not workflow:
+                raise ValueError(f"Workflow {workflow_id} not found")
 
-        workflow.state = WorkflowState.RUNNING
-        workflow.updated_at = datetime.now(UTC)
+            if workflow.state != WorkflowState.PAUSED:
+                raise ValueError(f"Cannot resume workflow in state {workflow.state.value}")
 
-        await self.storage.save_workflow(workflow)
-        await self._audit(workflow_id, "WORKFLOW_RESUMED", {})
+            workflow.state = WorkflowState.RUNNING
+            workflow.updated_at = datetime.now(UTC)
+            finished = workflow.get_step(workflow.metadata.pop(_PAUSED_COMPLETION, 0))
+
+            await self.storage.save_workflow(workflow)
+            await self._audit(workflow_id, "WORKFLOW_RESUMED", {})
+            if finished:
+                with trace_span(traceparent=self._ensure_workflow_trace(workflow)):
+                    await self._advance(workflow, finished, callbacks)
+                    workflow.updated_at = datetime.now(UTC)
+                    await self.storage.save_workflow(workflow)
 
         logger.info(f"Resumed workflow {workflow_id}")
+        await self._run_callbacks(workflow, callbacks)
         return workflow
 
     async def cancel_workflow(self, workflow_id: str) -> Workflow:
         """Cancel workflow execution."""
+        async with self._exclusive(workflow_id):
+            return await self._cancel_workflow(workflow_id)
+
+    async def _cancel_workflow(self, workflow_id: str) -> Workflow:
         workflow = await self.storage.load_workflow(workflow_id)
         if not workflow:
             raise ValueError(f"Workflow {workflow_id} not found")
@@ -252,117 +299,235 @@ class WorkflowEngine:
     async def complete_step(
         self, workflow_id: str, step_num: int, outputs: dict, error: str | None = None
     ) -> Workflow:
-        """Mark a step as completed and advance workflow."""
-        workflow = await self.storage.load_workflow(workflow_id)
-        if not workflow:
-            raise ValueError(f"Workflow {workflow_id} not found")
+        """Record the result of a step and advance the workflow.
 
-        step = workflow.get_step(step_num)
-        if not step:
-            raise ValueError(f"Step {step_num} not found in workflow")
-        tp = self._ensure_workflow_trace(workflow)
-        with trace_span(traceparent=tp):
-            completion_result = await apply_step_completion_result(
+        Safe to call twice for one result: a completion for a step that already
+        finished, or for a workflow that already ended, changes nothing. The
+        returned workflow then explains why in ``completion_ignored``.
+
+        While a workflow is paused the result is recorded, and the next step
+        starts when the workflow resumes.
+
+        Raises:
+            ValueError: The workflow or step does not exist or has not started.
+        """
+        callbacks: list[Callable[[], Awaitable[None]]] = []
+        async with self._exclusive(workflow_id):
+            workflow = await self.storage.load_workflow(workflow_id)
+            if not workflow:
+                raise ValueError(f"Workflow {workflow_id} not found")
+
+            step = workflow.get_step(step_num)
+            if not step:
+                raise ValueError(f"Step {step_num} not found in workflow")
+
+            workflow.completion_ignored = self._ignored_completion(workflow, step)
+            if workflow.completion_ignored:
+                logger.warning(
+                    "Ignored completion of step %s in workflow %s: %s",
+                    step_num,
+                    workflow_id,
+                    workflow.completion_ignored,
+                )
+                await self._audit(
+                    workflow_id,
+                    "STEP_COMPLETION_IGNORED",
+                    {
+                        "step_num": step_num,
+                        "step_name": step.name,
+                        "reason": workflow.completion_ignored,
+                    },
+                )
+                return workflow
+
+            with trace_span(traceparent=self._ensure_workflow_trace(workflow)):
+                await self._complete_step(workflow, step, outputs, error, callbacks)
+        await self._run_callbacks(workflow, callbacks)
+        return workflow
+
+    @staticmethod
+    def _ignored_completion(workflow: Workflow, step: WorkflowStep) -> str | None:
+        """Why a completion must change nothing, or None when it applies."""
+        if workflow.is_complete():
+            return f"the workflow is already {workflow.state.value}"
+        if step.status in FINISHED_STEP_STATUSES:
+            return f"the step is already {step.status.value}"
+        if workflow.state == WorkflowState.PENDING:
+            raise ValueError(f"Workflow {workflow.id} has not been started")
+        if step.status == StepStatus.PENDING and step.step_num != workflow.current_step:
+            # Callers run retries and parallel siblings without marking them RUNNING.
+            current = workflow.get_step(workflow.current_step)
+            if not step.retry_count and not (current and in_parallel_group(current, step)):
+                raise ValueError(f"Step {step.step_num} has not been started")
+        return None
+
+    async def _complete_step(
+        self,
+        workflow: Workflow,
+        step: WorkflowStep,
+        outputs: dict,
+        error: str | None,
+        callbacks: list[Callable[[], Awaitable[None]]],
+    ) -> None:
+        workflow_id = workflow.id
+        completion_result = await apply_step_completion_result(
+            workflow=workflow,
+            workflow_id=workflow_id,
+            step=step,
+            step_num=step.step_num,
+            outputs=outputs,
+            error=error,
+            default_backoff_base=_DEFAULT_BACKOFF_BASE,
+            save_workflow=self.storage.save_workflow,
+            audit=self._audit,
+            emit=self._emit,
+        )
+        if completion_result.retry_handled:
+            return
+
+        if completion_result.has_error:
+            workflow.state = WorkflowState.FAILED
+            workflow.completed_at = datetime.now(UTC)
+            await self._emit(
+                WorkflowFailed(
+                    workflow_id=workflow_id,
+                    error=error or "Unknown error",
+                )
+            )
+        elif step.final_step:
+            await finalize_terminal_success(
                 workflow=workflow,
                 workflow_id=workflow_id,
-                step=step,
-                step_num=step_num,
+                step_num=step.step_num,
+                step_name=step.name,
                 outputs=outputs,
-                error=error,
-                default_backoff_base=_DEFAULT_BACKOFF_BASE,
                 save_workflow=self.storage.save_workflow,
                 audit=self._audit,
                 emit=self._emit,
+                on_workflow_complete=self._deferred_complete(callbacks),
             )
-            if completion_result.retry_handled:
-                return workflow
+            return
+        elif workflow.state == WorkflowState.PAUSED:
+            if step.step_num == workflow.current_step:
+                workflow.metadata[_PAUSED_COMPLETION] = step.step_num
+        elif self._leads(workflow, step):
+            if not await self._advance(workflow, step, callbacks):
+                await self.storage.save_workflow(workflow)
+                return
 
-            activated_step: WorkflowStep | None = None
+        await finalize_step_completion_tail(
+            workflow=workflow,
+            workflow_id=workflow_id,
+            step_num=step.step_num,
+            step_name=step.name,
+            outputs=outputs,
+            error=error,
+            activated_step=None,
+            save_workflow=self.storage.save_workflow,
+            audit=self._audit,
+            on_step_transition=None,
+            on_workflow_complete=None,
+        )
 
-            if not completion_result.has_error:
-                if step.final_step:
-                    return await finalize_terminal_success(
-                        workflow=workflow,
-                        workflow_id=workflow_id,
-                        step_num=step_num,
-                        step_name=step.name,
-                        outputs=outputs,
-                        save_workflow=self.storage.save_workflow,
-                        audit=self._audit,
-                        emit=self._emit,
-                        on_workflow_complete=self._on_workflow_complete,
-                    )
+    @staticmethod
+    def _leads(workflow: Workflow, step: WorkflowStep) -> bool:
+        """Whether finishing *step* moves the workflow on.
 
-                if step.on_success and self._find_step_by_name(workflow, step.on_success) is None:
-                    logger.warning(
-                        "Step %s in workflow %s has unresolved on_success target '%s'; "
-                        "falling back to sequential progression",
-                        step.name,
-                        workflow_id,
-                        step.on_success,
-                    )
+        A parallel sibling that finishes before the current step only records its
+        result; the current step advances past it.
+        """
+        current = workflow.get_step(workflow.current_step)
+        return (
+            current is None
+            or current is step
+            or current.status in FINISHED_STEP_STATUSES
+            or not in_parallel_group(current, step)
+        )
 
-                transition_outcome = await advance_after_success(
-                    workflow=workflow,
+    async def _advance(
+        self,
+        workflow: Workflow,
+        step: WorkflowStep,
+        callbacks: list[Callable[[], Awaitable[None]]],
+    ) -> bool:
+        """Activate what follows a successful *step*. False when a loop hit its limit."""
+        workflow_id, outputs = workflow.id, step.outputs
+        if step.on_success and self._find_step_by_name(workflow, step.on_success) is None:
+            logger.warning(
+                "Step %s in workflow %s has unresolved on_success target '%s'; "
+                "falling back to sequential progression",
+                step.name,
+                workflow_id,
+                step.on_success,
+            )
+
+        outcome = await advance_after_success(
+            workflow=workflow,
+            workflow_id=workflow_id,
+            completed_step=step,
+            build_step_context=self._build_step_context,
+            find_step_by_name=self._find_step_by_name,
+            reset_step_for_goto=self._reset_step_for_goto,
+            resolve_route=self._resolve_route,
+            evaluate_condition=self._evaluate_condition,
+            emit=self._emit,
+            audit=self._audit,
+        )
+        if outcome.goto_reset_error:
+            logger.error(outcome.goto_reset_error)
+            workflow.state = WorkflowState.FAILED
+            workflow.completed_at = datetime.now(UTC)
+            return False
+
+        activated = outcome.activated_step
+        if activated:
+            transition = self._on_step_transition
+            if transition:
+                callbacks.append(lambda: transition(workflow, activated, outputs))
+        elif workflow.state == WorkflowState.COMPLETED:
+            statuses = [item.status for item in workflow.steps]
+            await self._emit(
+                WorkflowCompleted(
                     workflow_id=workflow_id,
-                    completed_step=step,
-                    build_step_context=self._build_step_context,
-                    find_step_by_name=self._find_step_by_name,
-                    reset_step_for_goto=self._reset_step_for_goto,
-                    resolve_route=self._resolve_route,
-                    evaluate_condition=self._evaluate_condition,
-                    emit=self._emit,
-                    audit=self._audit,
+                    total_steps=len(statuses),
+                    completed_steps=statuses.count(StepStatus.COMPLETED),
+                    failed_steps=statuses.count(StepStatus.FAILED),
+                    skipped_steps=statuses.count(StepStatus.SKIPPED),
                 )
-                activated_step = transition_outcome.activated_step
-
-                if transition_outcome.goto_reset_error:
-                    logger.error(transition_outcome.goto_reset_error)
-                    workflow.state = WorkflowState.FAILED
-                    workflow.completed_at = datetime.now(UTC)
-                    await self.storage.save_workflow(workflow)
-                    return workflow
-
-                if workflow.state == WorkflowState.COMPLETED and activated_step is None:
-                    _total = len(workflow.steps)
-                    _completed = sum(1 for s in workflow.steps if s.status == StepStatus.COMPLETED)
-                    _failed = sum(1 for s in workflow.steps if s.status == StepStatus.FAILED)
-                    _skipped = sum(1 for s in workflow.steps if s.status == StepStatus.SKIPPED)
-                    await self._emit(
-                        WorkflowCompleted(
-                            workflow_id=workflow_id,
-                            total_steps=_total,
-                            completed_steps=_completed,
-                            failed_steps=_failed,
-                            skipped_steps=_skipped,
-                        )
-                    )
-            else:
-                # Workflow failed
-                workflow.state = WorkflowState.FAILED
-                workflow.completed_at = datetime.now(UTC)
-                await self._emit(
-                    WorkflowFailed(
-                        workflow_id=workflow_id,
-                        error=error or "Unknown error",
-                    )
-                )
-
-            await finalize_step_completion_tail(
-                workflow=workflow,
-                workflow_id=workflow_id,
-                step_num=step_num,
-                step_name=step.name,
-                outputs=outputs,
-                error=error,
-                activated_step=activated_step,
-                save_workflow=self.storage.save_workflow,
-                audit=self._audit,
-                on_step_transition=self._on_step_transition,
-                on_workflow_complete=self._on_workflow_complete,
             )
+            complete = self._deferred_complete(callbacks)
+            if complete:
+                await complete(workflow, outputs)
+        return True
 
-        return workflow
+    def _deferred_complete(
+        self, callbacks: list[Callable[[], Awaitable[None]]]
+    ) -> OnWorkflowComplete | None:
+        """Queue the completion callback instead of running it under the lock."""
+        complete = self._on_workflow_complete
+        if complete is None:
+            return None
+
+        async def queue(workflow: Workflow, outputs: dict) -> None:
+            callbacks.append(lambda: complete(workflow, outputs))
+
+        return queue
+
+    async def _run_callbacks(
+        self, workflow: Workflow, callbacks: list[Callable[[], Awaitable[None]]]
+    ) -> None:
+        """Run transition callbacks after the lock is released.
+
+        They may launch agents and complete further steps of the same workflow.
+        """
+        if not callbacks:
+            return
+        with trace_span(traceparent=workflow.metadata.get("traceparent")):
+            for callback in callbacks:
+                try:
+                    await callback()
+                except Exception as exc:
+                    logger.error("Callback failed for workflow %s: %s", workflow.id, exc)
 
     @staticmethod
     def render_prompt(template: str, context: dict[str, Any]) -> str:
@@ -421,12 +586,18 @@ class WorkflowEngine:
         The context contains:
         - ``<step_id>``: the outputs dict for that step (keyed by step id)
         - ``result``: alias for the most-recently-completed step's outputs
-        - top-level keys from the most-recently-completed step's outputs,
+        - top-level keys from completed steps' outputs, the most recent winning,
           so simple YAML conditions like ``approval_status == 'approved'``
           work without needing to qualify the key with the step id.
+
+        "Most recent" follows completion time. In a loop, a later step still holds
+        the outputs of the previous pass, which must not hide newer ones.
         """
         context: dict[str, Any] = {}
-        for step in workflow.steps:
+        for step in sorted(
+            workflow.steps,
+            key=lambda item: item.completed_at.timestamp() if item.completed_at else 0.0,
+        ):
             if step.status in (StepStatus.COMPLETED, StepStatus.SKIPPED):
                 context[step.name] = step.outputs
                 # Expose the most-recently-completed step as `result`
@@ -442,17 +613,18 @@ class WorkflowEngine:
         self,
         condition: str | None,
         context: dict[str, Any],
-        default_on_error: bool = True,
+        default_on_error: bool = False,
     ) -> bool:
         """
-        Evaluate a Python expression against the step context.
+        Evaluate a condition expression against the step context.
 
         Returns True when:
         - condition is None or empty (no condition → always run)
         - the expression evaluates to a truthy value
 
         Returns False when the expression evaluates to a falsy value.
-        Logs a warning and returns *default_on_error* if the expression raises.
+        Logs a warning and returns *default_on_error* when it cannot be evaluated,
+        for example because it names an output that no step produced.
         """
         return evaluate_condition(condition, context, default_on_error=default_on_error)
 
@@ -466,7 +638,8 @@ class WorkflowEngine:
         A step is *runnable* when it is in ``PENDING`` state and its step number
         equals ``workflow.current_step`` **or** its ``parallel_with`` list contains
         the name of the step at position ``workflow.current_step`` (indicating it
-        is part of a parallel group).
+        is part of a parallel group).  A step waiting out its retry backoff is not
+        runnable until ``retry_at``.
 
         This method does not mutate workflow state; callers must explicitly start
         each step via the normal engine flow.
@@ -489,8 +662,13 @@ class WorkflowEngine:
 
         runnable: list[WorkflowStep] = []
 
+        now = datetime.now(UTC)
+
+        def ready(step: WorkflowStep) -> bool:
+            return step.status == StepStatus.PENDING and not (step.retry_at and step.retry_at > now)
+
         # Include the current step if it is still pending (not yet started)
-        if current.status == StepStatus.PENDING:
+        if ready(current):
             runnable.append(current)
 
         # Include any pending steps that declare themselves parallel to the current step
@@ -498,7 +676,7 @@ class WorkflowEngine:
         for step in workflow.steps:
             if step.step_num == workflow.current_step:
                 continue  # Already handled above
-            if step.status == StepStatus.PENDING and current_name in step.parallel_with:
+            if ready(step) and current_name in step.parallel_with:
                 runnable.append(step)
 
         return runnable
@@ -850,13 +1028,13 @@ class WorkflowDefinition:
         - The resolved steps list is non-empty.
         - Each step has a non-empty ``agent_type``.
         - ``on_success`` references point to steps that exist in the definition.
-        - ``condition`` expressions are syntactically valid Python.
+        - ``condition`` and route ``when`` expressions use the supported syntax.
 
         Simulation:
         - Walks the steps in declaration order (skipping ``router`` steps).
         - Evaluates each condition with an empty context; a condition that
-          raises a :class:`NameError` (because referenced outputs don't exist
-          yet) is treated as **RUN** (unknown → conservative).
+          refers to outputs (which don't exist yet) is reported as **RUN**
+          (unknown → conservative).
         - Any other evaluation error marks the step as SKIP.
 
         Args:

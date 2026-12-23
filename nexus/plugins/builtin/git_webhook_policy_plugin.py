@@ -22,7 +22,7 @@ class GitWebhookPolicyPlugin:
             issue = payload.get("object_attributes", {})
             project = payload.get("project", {})
             labels = payload.get("labels", [])
-            label_names = [l.get("title") for l in labels if isinstance(l, dict)]
+            label_names = [label.get("title") for label in labels if isinstance(label, dict)]
             return {
                 "action": issue.get("action"),
                 "number": str(issue.get("iid", "")),

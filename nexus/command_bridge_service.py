@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+
 def run_command_bridge(
     *,
     host: str | None = None,

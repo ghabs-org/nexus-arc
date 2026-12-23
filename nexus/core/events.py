@@ -321,7 +321,7 @@ class EventBus:
             return_exceptions=True,
         )
 
-        for i, result in enumerate(results):
+        for _i, result in enumerate(results):
             if isinstance(result, Exception):
                 logger.error(
                     "Event handler error for %s: %s",

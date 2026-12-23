@@ -3,45 +3,27 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import random
 from typing import TYPE_CHECKING, Any
 
-from nexus.adapters.social.base import PublishResult, SocialPost, SocialPublishError, derive_idempotency_key as derive_idempotency_key  # re-export
+from nexus.adapters.social.base import (
+    _IDEMPOTENCY_HASH_LENGTH as _IDEMPOTENCY_HASH_LENGTH,  # re-export
+)
+from nexus.adapters.social.base import (
+    PublishResult,
+    SocialPost,
+    SocialPublishError,
+)
+from nexus.adapters.social.base import (
+    derive_idempotency_key as derive_idempotency_key,  # re-export
+)
 from nexus.core.campaign import CampaignState, PublishRecord
 
 if TYPE_CHECKING:
     from nexus.adapters.social.base import SocialPlatformAdapter
 
 logger = logging.getLogger(__name__)
-
-# ---------------------------------------------------------------------------
-# Idempotency
-# ---------------------------------------------------------------------------
-
-_IDEMPOTENCY_HASH_LENGTH = 16  # First N hex chars of SHA-256
-
-
-def derive_idempotency_key(campaign_id: str, platform: str, scheduled_time_utc: str) -> str:
-    """Derive a stable idempotency key from the tuple (campaign_id, platform, scheduled_time_utc).
-
-    The key is a short hex digest safe to embed in external API calls.  Two
-    calls with the same three inputs always produce the same key, ensuring
-    publish operations are idempotent across retries and workflow restarts.
-
-    Args:
-        campaign_id: Unique campaign identifier.
-        platform: Target platform (e.g. "x", "linkedin").
-        scheduled_time_utc: ISO-8601 UTC timestamp for the post; use "" for
-            immediate publishing.
-
-    Returns:
-        Hex string of length :data:`_IDEMPOTENCY_HASH_LENGTH` × 2.
-    """
-    raw = f"{campaign_id}:{platform}:{scheduled_time_utc}".encode("utf-8")
-    return hashlib.sha256(raw).hexdigest()[: _IDEMPOTENCY_HASH_LENGTH * 2]
-
 
 # ---------------------------------------------------------------------------
 # Retry with exponential back-off
@@ -61,7 +43,7 @@ def _backoff_delay(attempt: int, base: float, maximum: float, jitter: float) -> 
 
 
 async def publish_with_retry(
-    adapter: "SocialPlatformAdapter",
+    adapter: SocialPlatformAdapter,
     post: SocialPost,
     *,
     max_retries: int = _DEFAULT_MAX_RETRIES,
@@ -124,7 +106,7 @@ async def publish_with_retry(
                 last_error,
             )
             await asyncio.sleep(delay)
-        except (OSError, asyncio.TimeoutError) as exc:
+        except (TimeoutError, OSError) as exc:
             last_error = str(exc)
             if attempt >= max_retries - 1:
                 break
@@ -169,9 +151,9 @@ class SocialPublishExecutor:
     """
 
     def __init__(self) -> None:
-        self._adapters: dict[str, "SocialPlatformAdapter"] = {}
+        self._adapters: dict[str, SocialPlatformAdapter] = {}
 
-    def register_adapter(self, adapter: "SocialPlatformAdapter") -> None:
+    def register_adapter(self, adapter: SocialPlatformAdapter) -> None:
         """Register *adapter* under its :attr:`~SocialPlatformAdapter.platform` key."""
         self._adapters[adapter.platform] = adapter
         logger.debug("SocialPublishExecutor: registered adapter for %r", adapter.platform)

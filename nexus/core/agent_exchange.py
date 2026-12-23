@@ -15,9 +15,10 @@ import random
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 from nexus.agents.peer_registry import PeerCard, PeerRegistry
 from nexus.core.events import EventBus
@@ -47,7 +48,7 @@ class ExchangeTimeoutError(AgentExchangeError, TimeoutError):
 # ---------------------------------------------------------------------------
 
 
-class RoutingStrategy(str, Enum):
+class RoutingStrategy(str, Enum):  # noqa: UP042
     """Load-balancing and dispatch strategies for capability-based routing."""
 
     ROUND_ROBIN = "round_robin"
@@ -170,7 +171,7 @@ class AgentExchangeTopic:
             prefix = pattern_parts[:-1]
             if len(topic_parts) < len(prefix):
                 return False
-            for p_seg, t_seg in zip(prefix, topic_parts[: len(prefix)]):
+            for p_seg, t_seg in zip(prefix, topic_parts[: len(prefix)], strict=False):
                 if p_seg != "*" and p_seg != t_seg and not fnmatch.fnmatchcase(t_seg, p_seg):
                     return False
             return True
@@ -178,7 +179,7 @@ class AgentExchangeTopic:
         if len(pattern_parts) != len(topic_parts):
             return False
 
-        for p_seg, t_seg in zip(pattern_parts, topic_parts):
+        for p_seg, t_seg in zip(pattern_parts, topic_parts, strict=False):
             if p_seg == "*":
                 continue
             if p_seg != t_seg and not fnmatch.fnmatchcase(t_seg, p_seg):
@@ -536,7 +537,7 @@ class AgentExchange:
             await self.publish(request_env)
             reply_env = await asyncio.wait_for(future, timeout=effective_timeout)
             return reply_env
-        except (asyncio.TimeoutError, TimeoutError) as exc:
+        except TimeoutError as exc:
             raise ExchangeTimeoutError(
                 f"Request to '{target_topic}' timed out after {effective_timeout}s "
                 f"(correlation_id={correlation_id})"

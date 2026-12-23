@@ -401,11 +401,12 @@ class NexusAgentRuntime(AgentRuntime):
                             NEXUS_STORAGE_DSN,
                             NEXUS_WORKFLOW_BACKEND,
                         )
+                        from nexus.core.integrations.workflow_state_factory import (
+                            get_workflow_state,
+                        )
                         from nexus.core.orchestration.plugin_runtime import (
                             get_workflow_state_plugin,
                         )
-
-                        from nexus.core.integrations.workflow_state_factory import get_workflow_state
 
                         workflow_plugin = get_workflow_state_plugin(
                             storage_dir=NEXUS_CORE_STORAGE_DIR,
@@ -843,9 +844,13 @@ class NexusAgentRuntime(AgentRuntime):
 
     def get_workflow_state(self, issue_number: str) -> str | None:
         """Read workflow state from workflow backend via workflow plugin."""
-        from nexus.core.config import NEXUS_CORE_STORAGE_DIR, NEXUS_STORAGE_DSN, NEXUS_WORKFLOW_BACKEND
-        from nexus.core.orchestration.plugin_runtime import get_workflow_state_plugin
+        from nexus.core.config import (
+            NEXUS_CORE_STORAGE_DIR,
+            NEXUS_STORAGE_DSN,
+            NEXUS_WORKFLOW_BACKEND,
+        )
         from nexus.core.integrations.workflow_state_factory import get_workflow_state
+        from nexus.core.orchestration.plugin_runtime import get_workflow_state_plugin
 
         workflow_id = get_workflow_state().get_workflow_id(str(issue_number))
         normalized = ""
@@ -951,9 +956,13 @@ class NexusAgentRuntime(AgentRuntime):
 
     def get_expected_running_agent(self, issue_number: str) -> str | None:
         """Return the current RUNNING step agent type from workflow storage."""
-        from nexus.core.config import NEXUS_CORE_STORAGE_DIR, NEXUS_STORAGE_DSN, NEXUS_WORKFLOW_BACKEND
-        from nexus.core.orchestration.plugin_runtime import get_workflow_state_plugin
+        from nexus.core.config import (
+            NEXUS_CORE_STORAGE_DIR,
+            NEXUS_STORAGE_DSN,
+            NEXUS_WORKFLOW_BACKEND,
+        )
         from nexus.core.integrations.workflow_state_factory import get_workflow_state
+        from nexus.core.orchestration.plugin_runtime import get_workflow_state_plugin
 
         workflow_id = get_workflow_state().get_workflow_id(str(issue_number))
         if workflow_id:

@@ -11,10 +11,10 @@ import datetime
 import hashlib
 import json
 import math
-from pathlib import Path
 import re
-from typing import Any, Dict, List, Optional, Set, Union
 import zipfile
+from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -46,7 +46,7 @@ def _is_typed(value: Any, param_type: str) -> bool:
     return False
 
 
-def read_report_template(source: Union[str, Path, dict[str, Any]]) -> dict[str, Any]:
+def read_report_template(source: str | Path | dict[str, Any]) -> dict[str, Any]:
     """Read and validate structural schema of a report template from path, string, or dict."""
     if isinstance(source, (str, Path)):
         src_path = Path(source)
@@ -95,7 +95,7 @@ def read_report_template(source: Union[str, Path, dict[str, Any]]) -> dict[str, 
     if not isinstance(parameters, list) or len(parameters) > MAX_PARAMETERS:
         raise ValueError(f"Parameters must be a list of at most {MAX_PARAMETERS} definitions")
 
-    seen_params: Set[str] = set()
+    seen_params: set[str] = set()
     norm_params = []
     for idx, p in enumerate(parameters):
         if not isinstance(p, dict):
@@ -130,7 +130,7 @@ def read_report_template(source: Union[str, Path, dict[str, Any]]) -> dict[str, 
     if not isinstance(sections, list) or not sections or len(sections) > MAX_SECTIONS:
         raise ValueError(f"Template requires 1 to {MAX_SECTIONS} sections")
 
-    seen_sections: Set[str] = set()
+    seen_sections: set[str] = set()
     norm_sections = []
     for idx, s in enumerate(sections):
         if not isinstance(s, dict):
@@ -169,7 +169,7 @@ def read_report_template(source: Union[str, Path, dict[str, Any]]) -> dict[str, 
     }
 
 
-def verify_report_template(template_source: Union[str, Path, dict[str, Any]]) -> dict[str, Any]:
+def verify_report_template(template_source: str | Path | dict[str, Any]) -> dict[str, Any]:
     """Perform static verification of report template variables, references, and types."""
     errors: list[str] = []
     warnings: list[str] = []
@@ -223,8 +223,8 @@ def _render_value(val: Any) -> str:
 
 
 def instantiate_report_template(
-    template_source: Union[str, Path, dict[str, Any]],
-    inputs: Optional[dict[str, Any]] = None,
+    template_source: str | Path | dict[str, Any],
+    inputs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Validate inputs, resolve defaults, and render template sections safely."""
     verification = verify_report_template(template_source)
@@ -277,7 +277,7 @@ def instantiate_report_template(
         "id": template["id"],
         "name": template["name"],
         "version": template["version"],
-        "generated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "generated_at": datetime.datetime.now(datetime.UTC).isoformat(),
         "parameters": resolved_params,
         "sections": rendered_sections,
         "rendered_document": "\n".join(doc_parts).strip(),
@@ -286,8 +286,8 @@ def instantiate_report_template(
 
 
 def package_report_template(
-    template_source: Union[str, Path, dict[str, Any]],
-    output_path: Union[str, Path],
+    template_source: str | Path | dict[str, Any],
+    output_path: str | Path,
 ) -> Path:
     """Package a verified report template into a distributable zip archive with digest manifest."""
     verification = verify_report_template(template_source)
@@ -310,7 +310,7 @@ def package_report_template(
         "version": template["version"],
         "name": template["name"],
         "checksum_sha256": checksum,
-        "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "created_at": datetime.datetime.now(datetime.UTC).isoformat(),
     }
     manifest_bytes = json.dumps(manifest, indent=2).encode("utf-8")
 
@@ -321,7 +321,7 @@ def package_report_template(
     return out
 
 
-def unpack_report_template(package_path: Union[str, Path], verify_checksum: bool = True) -> dict[str, Any]:
+def unpack_report_template(package_path: str | Path, verify_checksum: bool = True) -> dict[str, Any]:
     """Unpack, verify checksum, and read report template from package archive."""
     pkg = Path(package_path).resolve()
     if not pkg.is_file():

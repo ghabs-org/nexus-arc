@@ -25,8 +25,8 @@ from typing import Any
 
 from nexus.adapters.notifications.base import Button, Message
 from nexus.core.events import (
-    AlertAction,
     AgentTimeout,
+    AlertAction,
     EventBus,
     NexusEvent,
     StepCompleted,

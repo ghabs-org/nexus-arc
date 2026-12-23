@@ -6,10 +6,9 @@ from typing import Any
 from nexus.adapters.git.utils import build_issue_url, resolve_repo
 from nexus.core.analytics.reporting import get_stats_report
 from nexus.core.audit_store import AuditStore
+from nexus.core.command_bridge.operator import BridgeOperatorService
 from nexus.core.completion import scan_for_completions
-from nexus.core.execution_mode import PLANNING_EXECUTION_MODE
 from nexus.core.config import (
-
     AI_PERSONA,
     BASE_DIR,
     LOGS_DIR,
@@ -23,12 +22,12 @@ from nexus.core.config import (
     NEXUS_WORKFLOW_BACKEND,
     PROJECT_CONFIG,
     TELEGRAM_BOT_LOG_FILE,
-    get_default_repo,
     get_default_project,
+    get_default_repo,
     get_inbox_dir,
-    get_project_display_names,
     get_inbox_storage_backend,
     get_nexus_dir_name,
+    get_project_display_names,
     get_repo,
     get_repos,
     get_tasks_active_dir,
@@ -37,13 +36,13 @@ from nexus.core.config import (
     get_track_short_projects,
 )
 from nexus.core.error_handling import format_error_for_user
+from nexus.core.execution_mode import PLANNING_EXECUTION_MODE
 from nexus.core.feature_registry_service import FeatureRegistryService
 from nexus.core.git.direct_issue_plugin_service import (
     get_direct_issue_plugin as _svc_get_direct_issue_plugin,
 )
-from nexus.core.handlers.feature_registry_command_handlers import FeatureRegistryCommandDeps
-from nexus.core.command_bridge.operator import BridgeOperatorService
 from nexus.core.handlers.common_routing import extract_json_dict
+from nexus.core.handlers.feature_registry_command_handlers import FeatureRegistryCommandDeps
 from nexus.core.handlers.inbox_routing_handler import (
     TYPES,
     process_inbox_task,
@@ -77,14 +76,24 @@ from nexus.core.project.issue_command_deps import (
     project_repo as _svc_project_repo,
 )
 from nexus.core.project.key_utils import normalize_project_key_optional as _normalize_project_key
-from nexus.core.runtime.bridge import find_task_file_by_issue
-from nexus.core.runtime.bridge import get_retry_fuse_status
-from nexus.core.runtime.bridge import get_sop_tier_from_issue, invoke_ai_agent
-from nexus.core.runtime.bridge import workflow_pause_handler
-from nexus.core.runtime.bridge import workflow_resume_handler
-from nexus.core.runtime.bridge import workflow_stop_handler
+from nexus.core.runtime.bridge import (
+    find_task_file_by_issue,
+    get_retry_fuse_status,
+    get_sop_tier_from_issue,
+    invoke_ai_agent,
+    workflow_pause_handler,
+    workflow_resume_handler,
+    workflow_stop_handler,
+)
 from nexus.core.state_manager import HostStateManager
-from nexus.core.task_flow.helpers import normalize_agent_reference as _normalize_agent_reference, get_sop_tier
+from nexus.core.task_flow.helpers import get_sop_tier
+from nexus.core.task_flow.helpers import normalize_agent_reference as _normalize_agent_reference
+from nexus.core.telegram.telegram_handler_deps_service import (
+    build_feature_ideation_handler_deps as _svc_build_feature_ideation_handler_deps,
+)
+from nexus.core.telegram.telegram_handler_deps_service import (
+    build_hands_free_routing_handler_deps as _svc_build_hands_free_routing_handler_deps,
+)
 from nexus.core.telegram.telegram_handler_deps_service import (
     build_issue_handler_deps as _svc_build_issue_handler_deps,
 )
@@ -102,12 +111,6 @@ from nexus.core.telegram.telegram_handler_deps_service import (
 )
 from nexus.core.telegram.telegram_handler_deps_service import (
     build_workflow_handler_deps as _svc_build_workflow_handler_deps,
-)
-from nexus.core.telegram.telegram_handler_deps_service import (
-    build_feature_ideation_handler_deps as _svc_build_feature_ideation_handler_deps,
-)
-from nexus.core.telegram.telegram_handler_deps_service import (
-    build_hands_free_routing_handler_deps as _svc_build_hands_free_routing_handler_deps,
 )
 from nexus.core.telegram.telegram_issue_selection_service import (
     list_project_issues as _svc_list_project_issues,
@@ -152,7 +155,10 @@ from nexus.core.telegram.telegram_workflow_probe_service import (
     get_expected_running_agent_from_workflow as _svc_get_expected_running_agent_from_workflow,
 )
 from nexus.core.user_manager import get_user_manager
-from nexus.core.workflow_runtime.workflow_control_service import kill_issue_agent, prepare_continue_context
+from nexus.core.workflow_runtime.workflow_control_service import (
+    kill_issue_agent,
+    prepare_continue_context,
+)
 from nexus.core.workflow_runtime.workflow_ops_service import (
     build_workflow_snapshot,
     fetch_workflow_state_snapshot,

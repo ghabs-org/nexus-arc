@@ -43,7 +43,7 @@ def save(provider, client_id, secret):
     if managed(provider) or not all(v and len(v) <= 4096 and v.isprintable() for v in (client_id, secret)):
         raise ValueError("Invalid or deployment-managed registration")
     path = _path(provider)
-    payload = encrypt_secret(json.dumps(dict(provider=provider, id=client_id, secret=secret)))
+    payload = encrypt_secret(json.dumps({"provider": provider, "id": client_id, "secret": secret}))
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as stream:
         try:

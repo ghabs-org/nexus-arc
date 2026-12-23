@@ -24,18 +24,6 @@ from nexus.plugins.builtin.discord_event_handler_plugin import (
 from nexus.plugins.builtin.discord_event_handler_plugin import (
     register_plugins as register_discord_event_handler_plugins,
 )
-from nexus.plugins.builtin.openclaw_event_handler_plugin import (
-    OpenClawEventHandler,
-)
-from nexus.plugins.builtin.openclaw_event_handler_plugin import (
-    register_plugins as register_openclaw_event_handler_plugins,
-)
-from nexus.plugins.builtin.social_publisher_plugin import (
-    SocialPublisherPlugin,
-)
-from nexus.plugins.builtin.social_publisher_plugin import (
-    register_plugins as register_social_publisher_plugins,
-)
 from nexus.plugins.builtin.discord_interactive_plugin import (
     DiscordInteractivePlugin,
 )
@@ -78,11 +66,23 @@ from nexus.plugins.builtin.json_state_plugin import (
 from nexus.plugins.builtin.json_state_plugin import (
     register_plugins as register_json_state_plugins,
 )
+from nexus.plugins.builtin.openclaw_event_handler_plugin import (
+    OpenClawEventHandler,
+)
+from nexus.plugins.builtin.openclaw_event_handler_plugin import (
+    register_plugins as register_openclaw_event_handler_plugins,
+)
 from nexus.plugins.builtin.runtime_ops_plugin import (
     RuntimeOpsPlugin,
 )
 from nexus.plugins.builtin.runtime_ops_plugin import (
     register_plugins as register_runtime_ops_plugins,
+)
+from nexus.plugins.builtin.social_publisher_plugin import (
+    SocialPublisherPlugin,
+)
+from nexus.plugins.builtin.social_publisher_plugin import (
+    register_plugins as register_social_publisher_plugins,
 )
 from nexus.plugins.builtin.telegram_event_handler_plugin import (
     TelegramEventHandler,

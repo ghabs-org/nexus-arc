@@ -1,6 +1,7 @@
 import logging
 import os
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 AuthorizeProjectFn = (
     Callable[[str, dict[str, Any] | None], tuple[bool, str]]

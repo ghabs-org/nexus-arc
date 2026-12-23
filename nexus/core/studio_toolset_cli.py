@@ -12,11 +12,11 @@ import hashlib
 import importlib
 import importlib.util
 import json
-from pathlib import Path
 import re
 import sys
-from typing import Any, Dict, List, Optional, Sequence, Union
 import zipfile
+from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -31,7 +31,7 @@ def _normalize_version(version: str) -> str:
     return re.sub(r"[^\w\d.]+", "_", version).strip("_")
 
 
-def _find_toolset_files(target_path: Path) -> tuple[Path, Path, Optional[Path]]:
+def _find_toolset_files(target_path: Path) -> tuple[Path, Path, Path | None]:
     """Locate root directory, manifest file, and optional pyproject.toml."""
     if target_path.is_file():
         root_dir = target_path.parent
@@ -96,7 +96,7 @@ def _inspect_entrypoint_schema(root_dir: Path, entrypoint: str) -> tuple[list[di
                         schema_fields.append(f)
                     elif hasattr(f, "key"):
                         schema_fields.append({
-                            "key": getattr(f, "key"),
+                            "key": f.key,
                             "description": getattr(f, "description", ""),
                             "default": getattr(f, "default", ""),
                             "type": getattr(f, "type", "string"),
@@ -127,7 +127,7 @@ def _inspect_entrypoint_schema(root_dir: Path, entrypoint: str) -> tuple[list[di
     return schema_fields, errors
 
 
-def validate_toolset(path: Union[str, Path]) -> dict[str, Any]:
+def validate_toolset(path: str | Path) -> dict[str, Any]:
     """Validate a toolset package or manifest against schema and entrypoint contracts."""
     target_path = Path(path).resolve()
     errors: list[str] = []
@@ -217,7 +217,7 @@ def validate_toolset(path: Union[str, Path]) -> dict[str, Any]:
     }
 
 
-def build_toolset(path: Union[str, Path], output_dir: Optional[Union[str, Path]] = None) -> Path:
+def build_toolset(path: str | Path, output_dir: str | Path | None = None) -> Path:
     """Build a PEP 427 wheel package (.whl) for a validated toolset."""
     summary = validate_toolset(path)
     if not summary["valid"]:

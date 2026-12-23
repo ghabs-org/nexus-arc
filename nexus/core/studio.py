@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import difflib
 import hashlib
-import inspect
 import json
 import os
 import re
@@ -29,6 +28,7 @@ from nexus.adapters.ai.base import EFFORT_LEVELS, ExecutionContext
 from nexus.adapters.registry import AdapterRegistry
 from nexus.core.studio_graph import StudioGraph, StudioPausedError
 from nexus.core.studio_models import default_models
+from nexus.core.studio_state import matches
 from nexus.core.workflow import WorkflowDefinition
 from nexus.core.yaml_loader import YamlWorkflowLoader
 
@@ -149,6 +149,7 @@ class StudioService:
 
         self.model_discovery = ModelDiscovery(self)
         self.closing = False
+        self._updated: dict[Path, dict] = {}  # when each record file was updated, by directory
         self.sql_state = None
         state_options = state_options or {}
         if state_options:
@@ -268,9 +269,8 @@ class StudioService:
 
         self.messaging = StudioMessaging(self)
         from nexus.core.studio_notifications import StudioNotifications
-        from nexus.core.studio_run_limits import limits
-
         from nexus.core.studio_readiness_tuning import ReadinessTuning
+        from nexus.core.studio_run_limits import limits
 
         self.readiness_tuning = ReadinessTuning()
         self.run_limits = limits()
@@ -550,6 +550,9 @@ class StudioService:
         raise FileNotFoundError(f"{kind.rstrip('s').title()} not found: {identity}")
 
     def _definition_document(self, kind: str, payload: dict) -> tuple[str, dict]:
+        for field in ("name", "id", "description", "provider", "model", "instructions", "agent_type"):
+            if payload.get(field) is not None and not isinstance(payload[field], str):
+                raise ValueError(f"{field.replace('_', ' ').capitalize()} must be text")
         name = str(payload.get("name") or "").strip()
         identity = str(payload.get("id") or re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-"))
         _identity(identity)
@@ -759,23 +762,62 @@ class StudioService:
         self.workspace_git.commit([path], f"Delete {kind[:-1]} {identity}")
         return {"id": identity, "deleted": True}
 
-    def records(self, collection: str, limit: int | None = 100) -> list[dict]:
+    def records(
+        self,
+        collection: str,
+        limit: int | None = 100,
+        *,
+        keep: Callable[[dict], bool] | None = None,
+        without: dict | None = None,
+        **where,
+    ) -> list[dict]:
+        """Records of a collection, most recently updated first.
+
+        ``where`` keeps records whose field equals a value, or one of a tuple of
+        values; ``without`` drops them. Both compare text fields. ``keep`` is a
+        check on the whole record, such as who may see it. The limit counts only
+        records that passed. SQL state filters in the database, so prefer these
+        over loading a collection and filtering it afterwards.
+        """
         if self.sql_state:
-            values = self.sql_state.records(collection)
+            values = self.sql_state.records(
+                collection, limit, keep=keep, without=without, **where
+            )
             if collection == "sessions":
                 values = [_session_summary(item) for item in values]
             return sorted(values, key=lambda item: item.get("updated_at", ""), reverse=True)[:limit]
         records = []
         directory = self._path(collection, "index").parent
-        for path in directory.glob("*.json"):
+        paths = directory.glob("*.json") if limit is None else self._recent_files(directory)
+        for path in paths:
+            if limit is not None and len(records) >= limit:
+                break
             try:
                 value = self._read(path)
+                if not matches(value, where, without) or keep and not keep(value):
+                    continue
                 if collection == "sessions":
                     value = _session_summary(value)
                 records.append(value)
             except (ValueError, OSError):
                 continue
         return sorted(records, key=lambda item: item.get("updated_at", ""), reverse=True)[:limit]
+
+    def _recent_files(self, directory: Path) -> list[Path]:
+        """Record files, most recently updated first. Reads only files changed since last time."""
+        known, current = self._updated.get(directory, {}), {}
+        for path in directory.glob("*.json"):
+            try:
+                stat = path.stat()
+                version = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+                entry = known.get(path)
+                if not entry or entry[0] != version:
+                    entry = (version, self._read(path).get("updated_at", ""))
+                current[path] = entry
+            except (ValueError, OSError):
+                continue
+        self._updated[directory] = current
+        return sorted(current, key=lambda path: current[path][1], reverse=True)
 
     def _new_session(self, session_id: str, payload: dict) -> dict:
         return {
@@ -978,6 +1020,8 @@ class StudioService:
     def start_run(self, payload: dict, *, callback_origin=None, step_rerun=None) -> dict:
         """Queue an explicitly selected agent/chat/workflow/tool; no implicit provider fallback."""
         payload = dict(payload)
+        if not isinstance(payload.get("kind", "chat"), str):
+            raise ValueError("Unknown run kind")
         # Bind retryable submissions to the authenticated actor, token and exact request.
         submission = payload.pop("idempotency_key", None)
         receipt_path = None
@@ -1232,15 +1276,12 @@ class StudioService:
                 if self.resource_lifecycle.assert_launch(launch_key) != launch_revision:
                     raise ValueError("Resource changed while queuing; review its current revision")
             if self.sql_state:
-                if kind == "chat" and any(
-                    item.get("session_id") == session_id and item["status"] in {"queued", "running"}
-                    for item in self.records("runs", limit=None)
+                if kind == "chat" and self.records(
+                    "runs", limit=1, session_id=session_id, status=("queued", "running")
                 ):
                     raise ValueError("This conversation already has a running task")
-                if kind == "build" and any(
-                    item.get("build_id") == payload["build_id"]
-                    and item["status"] in {"queued", "running"}
-                    for item in self.records("runs", limit=None)
+                if kind == "build" and self.records(
+                    "runs", limit=1, build_id=payload["build_id"], status=("queued", "running")
                 ):
                     raise ValueError("This build is already generating a proposal")
             if kind == "build":
@@ -1449,7 +1490,6 @@ class StudioService:
             raise ValueError(f"Effort must be one of {', '.join(EFFORT_LEVELS)}")
         from nexus.core.provider_dispatch import dispatch_with_fallback
         from nexus.core.studio_routing import AUTO
-        from nexus.core.studio_workflow_retry import ProviderLimitError
 
         decision, plan = None, [(requested, model)]
         if requested == AUTO:

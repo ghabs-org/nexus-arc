@@ -5,13 +5,13 @@ invocation. It supports dry-run mode, idempotency, and records publish events.
 """
 from __future__ import annotations
 
-from datetime import datetime
 import logging
+from datetime import datetime
 from typing import Any
 
-from nexus.connectors.linkedin import linkedin_connector_service, LinkedInConnectorError
-from nexus.connectors.run_as import RunAsContext, RunAsDenied
 from nexus.adapters.social.linkedin_publisher import LinkedInSocialAdapter
+from nexus.connectors.linkedin import LinkedInConnectorError, linkedin_connector_service
+from nexus.connectors.run_as import RunAsContext, RunAsDenied
 from nexus.core.social_publish import derive_idempotency_key
 
 logger = logging.getLogger(__name__)

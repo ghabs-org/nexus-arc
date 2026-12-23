@@ -32,11 +32,11 @@ class WorkflowRouter:
                 return "fast-track"
 
         # Content-based auto-detection
-        labels_lower = [l.lower() for l in labels]
+        labels_lower = [label.lower() for label in labels]
 
-        if any(w in l for l in labels_lower for w in ("critical", "hotfix", "urgent")):
+        if any(w in label for label in labels_lower for w in ("critical", "hotfix", "urgent")):
             return "fast-track"
-        elif any(w in l for l in labels_lower for w in ("bug", "fix")):
+        elif any(w in label for label in labels_lower for w in ("bug", "fix")):
             return "shortened"
 
         # Default for everything else

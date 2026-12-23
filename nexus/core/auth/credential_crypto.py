@@ -49,7 +49,7 @@ def _master_key() -> bytes:
 
 def encrypt_secret(plaintext: str, *, key_version: int | None = None) -> str:
     """Encrypt plaintext into a compact JSON envelope."""
-    AESGCM = _load_aesgcm()
+    AESGCM = _load_aesgcm()  # noqa: N806
     key = _master_key()
     nonce = os.urandom(12)
     aesgcm = AESGCM(key)
@@ -64,7 +64,7 @@ def encrypt_secret(plaintext: str, *, key_version: int | None = None) -> str:
 
 def decrypt_secret(envelope: str) -> str:
     """Decrypt a credential envelope created by :func:`encrypt_secret`."""
-    AESGCM = _load_aesgcm()
+    AESGCM = _load_aesgcm()  # noqa: N806
     payload: dict[str, Any] = json.loads(str(envelope or "{}"))
     nonce = base64.b64decode(str(payload.get("n", "")).encode("ascii"))
     ciphertext = base64.b64decode(str(payload.get("c", "")).encode("ascii"))

@@ -1,6 +1,7 @@
 import json
 import re
-from typing import Any, Callable, Mapping
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from nexus.core.prompt_budget import apply_prompt_budget
 

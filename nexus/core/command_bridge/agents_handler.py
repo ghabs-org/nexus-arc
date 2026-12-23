@@ -208,59 +208,23 @@ async def _get_ai_provider(config: dict | None) -> Any:
 
 def _make_stop_condition(expr: str):
     """
-    Build a stop_condition callable from a small safe expression language.
+    Build a stop_condition callable from a workflow condition expression.
 
-    Allowed: comparisons, boolean/unary operators, literals, and the names
-    ``output`` (AgentOutput) and ``content`` (output.content string).
-    Anything else — calls, imports, attribute chains — is rejected and the
-    condition falls back to never-stop. Raw ``eval`` on bridge input would
-    be remote code execution, so the AST is allowlisted instead.
+    The names ``output`` (AgentOutput) and ``content`` (its text) are available.
+    An expression that is unsupported or cannot be evaluated never stops the loop.
     """
-    import ast as _ast
+    from nexus.core.workflow_engine.condition_eval import (
+        ConditionError,
+        evaluate_condition,
+        validate_condition,
+    )
 
     if not expr:
         return lambda output: False
-
     try:
-        tree = _ast.parse(str(expr), mode="eval")
-    except SyntaxError:
+        validate_condition(expr)
+    except ConditionError:
         return lambda output: False
-
-    _ALLOWED = (
-        _ast.Expression,
-        _ast.BoolOp,
-        _ast.UnaryOp,
-        _ast.Compare,
-        _ast.Name,
-        _ast.Load,
-        _ast.Constant,
-        _ast.And,
-        _ast.Or,
-        _ast.Not,
-        _ast.Eq,
-        _ast.NotEq,
-        _ast.Lt,
-        _ast.LtE,
-        _ast.Gt,
-        _ast.GtE,
-        _ast.In,
-        _ast.NotIn,
-        _ast.Is,
-        _ast.IsNot,
+    return lambda output: evaluate_condition(
+        expr, {"output": output, "content": output.content}, default_on_error=False
     )
-    allowed_names = {"output", "content", "True", "False", "None"}
-    for node in _ast.walk(tree):
-        if not isinstance(node, _ALLOWED):
-            return lambda output: False
-        if isinstance(node, _ast.Name) and node.id not in allowed_names:
-            return lambda output: False
-
-    code = compile(tree, "<stop_condition>", "eval")
-
-    def _stop(output):
-        try:
-            return bool(eval(code, {"__builtins__": {}}, {"output": output, "content": output.content}))  # noqa: S307
-        except Exception:
-            return False
-
-    return _stop

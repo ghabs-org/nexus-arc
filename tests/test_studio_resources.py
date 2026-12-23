@@ -360,7 +360,7 @@ def test_graph_approval_persists_and_resume_does_not_repeat_completed_nodes(app)
     assert resumed["status"] == "completed", resumed
     assert len(calls) == 2
     assert "Evidence checked" in calls[-1].prompt
-    with pytest.raises(ValueError, match="not awaiting"):
+    with pytest.raises(ValueError, match="not waiting for approval"):
         service.graph.resume(run["id"], "approve")
 
 

@@ -78,12 +78,10 @@ def resolve_project_name_for_repo(
         or get_project_repos is None
     ):
         try:
-            from nexus.core.config import (
-                _get_project_config,
-                get_default_project as _get_default_project,
-                get_repo as _get_repo,
-                get_repos as _get_repos,
-            )
+            from nexus.core.config import _get_project_config
+            from nexus.core.config import get_default_project as _get_default_project
+            from nexus.core.config import get_repo as _get_repo
+            from nexus.core.config import get_repos as _get_repos
         except Exception:
             return None
 

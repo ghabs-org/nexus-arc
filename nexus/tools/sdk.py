@@ -7,11 +7,11 @@ ToolResult, and standard tool_cli entrypoint for packaging and validating tools.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
 import json
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-import sys
-from typing import Any, Callable, Dict, List, Optional, Sequence, Union
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -38,7 +38,7 @@ def with_config_schema(fields: Sequence[ConfigSchemaField]) -> Callable[[Any], A
     """Decorator attaching configuration schema metadata to a tool callable or class."""
 
     def decorator(target: Any) -> Any:
-        setattr(target, "__config_schema__", list(fields))
+        target.__config_schema__ = list(fields)
         return target
 
     return decorator
@@ -50,8 +50,8 @@ class ToolResult:
 
     output: Any
     success: bool = True
-    metadata: Optional[dict[str, Any]] = field(default_factory=dict)
-    error: Optional[str] = None
+    metadata: dict[str, Any] | None = field(default_factory=dict)
+    error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -67,8 +67,8 @@ class SandboxToolContextFacade:
 
     def __init__(
         self,
-        workspace_root: Optional[Union[str, Path]] = None,
-        config: Optional[dict[str, Any]] = None,
+        workspace_root: str | Path | None = None,
+        config: dict[str, Any] | None = None,
     ):
         self.workspace_root = Path(workspace_root).resolve() if workspace_root else Path.cwd()
         self.config = config or {}
@@ -78,8 +78,8 @@ class SandboxToolContextFacade:
 
 
 def tool_cli(
-    handler: Callable[[Any, Any], Union[ToolResult, Any]],
-    args: Optional[Sequence[str]] = None,
+    handler: Callable[[Any, Any], ToolResult | Any],
+    args: Sequence[str] | None = None,
 ) -> int:
     """CLI driver executing a tool function from arguments or standard input."""
     parser = argparse.ArgumentParser(description="Tool SDK CLI invocation")

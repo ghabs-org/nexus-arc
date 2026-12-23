@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import yaml
 
@@ -48,10 +49,14 @@ def load_and_validate_project_config(
 
     try:
         loaded = load_project_config_yaml(resolved_config_path)
-    except FileNotFoundError:
-        raise FileNotFoundError(f"PROJECT_CONFIG file not found: {resolved_config_path}")
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(
+            f"PROJECT_CONFIG file not found: {resolved_config_path}"
+        ) from exc
     except Exception as exc:
-        raise ValueError(f"Failed to load PROJECT_CONFIG from {resolved_config_path}: {exc}")
+        raise ValueError(
+            f"Failed to load PROJECT_CONFIG from {resolved_config_path}: {exc}"
+        ) from exc
 
     validator(loaded)
     cache["value"] = loaded

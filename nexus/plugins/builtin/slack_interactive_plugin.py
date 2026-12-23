@@ -23,8 +23,8 @@ from nexus.plugins.registry import PluginRegistry
 logger = logging.getLogger(__name__)
 
 try:
-    from slack_bolt.async_app import AsyncApp
     from slack_bolt.adapter.socket_mode.async_handler import AsyncSocketModeHandler
+    from slack_bolt.async_app import AsyncApp
 
     HAS_SLACK_BOLT = True
 except ImportError:

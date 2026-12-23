@@ -1128,10 +1128,10 @@ def test_agy_signed_in_asks_the_cli_with_the_user_home(monkeypatch, tmp_path):
 
     seen: list[dict[str, object]] = []
 
-    def _run(cmd, env, cwd, stdin, capture_output, text, timeout):
-        seen.append({"cmd": cmd, "home": env["HOME"]})
+    def _run(cmd, env, **options):
+        seen.append({"cmd": list(cmd), "home": env["HOME"]})
         out = "Fetching available models...\n" + (
-            "claude-3-pro\n" if len(seen) == 1 else "Error: Please sign in to view available models."
+            "claude-3-pro\tClaude 3 Pro\n" if len(seen) == 1 else "Error: Please sign in to view available models."
         )
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 

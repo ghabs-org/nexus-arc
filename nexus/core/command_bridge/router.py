@@ -40,10 +40,6 @@ from nexus.core.discord.discord_bridge_deps_service import (
     workflow_bridge_deps,
 )
 from nexus.core.handlers.chat_command_handlers import chat_agents_handler, chat_menu_handler
-from nexus.core.telegram.telegram_router_feedback_service import (
-    maybe_send_feedback_prompt,
-    maybe_send_feedback_prompt_external,
-)
 from nexus.core.handlers.hands_free_routing_handler import route_hands_free_text
 from nexus.core.handlers.issue_command_handlers import (
     assign_handler,
@@ -69,8 +65,8 @@ from nexus.core.handlers.monitoring_command_handlers import (
 from nexus.core.handlers.ops_command_handlers import (
     agents_handler,
     audit_handler,
-    doctor_handler,
     direct_handler,
+    doctor_handler,
     stats_handler,
 )
 from nexus.core.handlers.workflow_command_handlers import (
@@ -87,6 +83,10 @@ from nexus.core.handlers.workflow_command_handlers import (
 from nexus.core.integrations.workflow_state_factory import get_workflow_state
 from nexus.core.project.catalog import get_project_label, iter_project_keys, single_key
 from nexus.core.telegram.telegram_issue_selection_service import parse_project_issue_args
+from nexus.core.telegram.telegram_router_feedback_service import (
+    maybe_send_feedback_prompt,
+    maybe_send_feedback_prompt_external,
+)
 from nexus.core.user_manager import get_user_manager
 
 logger = logging.getLogger(__name__)

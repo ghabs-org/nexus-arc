@@ -17,6 +17,8 @@ import time
 from urllib.parse import parse_qs
 
 CHANNELS = {"telegram", "slack", "discord", "whatsapp", "openclaw", "teams"}
+# Nothing more happens to these events without a new action by someone.
+SETTLED_EVENTS = ("completed", "failed", "ignored", "uncertain")
 
 
 def validate_channel(data):
@@ -420,7 +422,9 @@ class StudioMessaging:
             self.studio.graph.resume(action["run_id"], action["decision"])
 
     def tick(self):
-        for event in self.studio.records("channel-events", limit=None):
+        for event in self.studio.records(
+            "channel-events", limit=None, without={"status": SETTLED_EVENTS}
+        ):
             if event["status"] == "slack_files_pending":
                 self.slack_files.prepare(event["id"])
                 continue
@@ -483,12 +487,12 @@ class StudioMessaging:
                                 if context is None:
                                     continue
                                 if task_text.lower() in {"cancel", "/cancel"} and context.get("session_id"):
-                                    session_runs = [
-                                        r
-                                        for r in self.studio.records("runs", limit=None)
-                                        if r.get("session_id") == context["session_id"]
-                                        and r["status"] in {"queued", "running", "waiting"}
-                                    ]
+                                    session_runs = self.studio.records(
+                                        "runs",
+                                        limit=None,
+                                        session_id=context["session_id"],
+                                        status=("queued", "running", "waiting"),
+                                    )
                                     for r in session_runs:
                                         self.studio.cancel_run(
                                             r["id"], actor=event["requester_nexus_id"]
@@ -501,10 +505,13 @@ class StudioMessaging:
                                 if data.get("target_kind") == "workflow" and context.get("session_id"):
                                     waiting_input = [
                                         r
-                                        for r in self.studio.records("runs", limit=None)
-                                        if r.get("session_id") == context["session_id"]
-                                        and r["status"] == "waiting"
-                                        and r.get("awaiting_input")
+                                        for r in self.studio.records(
+                                            "runs",
+                                            limit=None,
+                                            session_id=context["session_id"],
+                                            status="waiting",
+                                        )
+                                        if r.get("awaiting_input")
                                     ]
                                     if waiting_input:
                                         r = waiting_input[0]

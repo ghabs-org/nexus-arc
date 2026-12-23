@@ -39,7 +39,7 @@ class RequesterContext:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any] | None) -> "RequesterContext":
+    def from_dict(cls, payload: dict[str, Any] | None) -> RequesterContext:
         data = payload if isinstance(payload, dict) else {}
         return cls(
             source_platform=str(data.get("source_platform", "openclaw") or "openclaw"),
@@ -128,7 +128,7 @@ class SessionContext:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any] | None) -> "SessionContext":
+    def from_dict(cls, payload: dict[str, Any] | None) -> SessionContext:
         data = payload if isinstance(payload, dict) else {}
         metadata = dict(data.get("metadata", {}) or {})
         return cls(
@@ -156,7 +156,7 @@ class ClientContext:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any] | None) -> "ClientContext":
+    def from_dict(cls, payload: dict[str, Any] | None) -> ClientContext:
         data = payload if isinstance(payload, dict) else {}
         return cls(
             plugin_version=str(data.get("plugin_version", "") or ""),
@@ -186,7 +186,7 @@ class CommandRequest:
     correlation_id: str = ""
 
     @classmethod
-    def from_dict(cls, payload: BridgeExecuteRequestPayload | dict[str, Any] | None) -> "CommandRequest":
+    def from_dict(cls, payload: BridgeExecuteRequestPayload | dict[str, Any] | None) -> CommandRequest:
         data = payload if isinstance(payload, dict) else {}
         args = data.get("args", [])
         attachments = data.get("attachments", [])
@@ -361,7 +361,7 @@ class ReplyRequest:
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
-    def from_dict(cls, payload: BridgeReplyRequestPayload | dict[str, Any] | None) -> "ReplyRequest":
+    def from_dict(cls, payload: BridgeReplyRequestPayload | dict[str, Any] | None) -> ReplyRequest:
         data = payload if isinstance(payload, dict) else {}
         return cls(
             correlation_id=str(data.get("correlation_id", "") or ""),

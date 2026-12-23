@@ -83,7 +83,9 @@ def context(studio, event, record):
     history storage, permissions, active-session guards and jobs stay native.
     """
     binding = assert_current(studio, event, record)
-    for other in studio.records("channel-events", limit=None):
+    for other in studio.records(
+        "channel-events", limit=None, without={"status": ("completed", "failed", "ignored")}
+    ):
         if other["id"] == event["id"] or other.get("slack_thread") != binding:
             continue
         if other["status"] in {"slack_launching", "slack_files_launching", "uncertain"}:
@@ -103,9 +105,7 @@ def context(studio, event, record):
         json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
     session_id = "slack-" + key
-    runs = [
-        run for run in studio.records("runs", limit=None) if run.get("session_id") == session_id
-    ]
+    runs = studio.records("runs", limit=None, session_id=session_id)
     if session_id in studio.active_sessions or any(
         run["status"] in {"queued", "running", "waiting"} for run in runs
     ):

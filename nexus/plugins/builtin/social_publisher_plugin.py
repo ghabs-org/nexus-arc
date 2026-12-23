@@ -37,7 +37,6 @@ from typing import Any
 
 from nexus.adapters.social.base import SocialPost
 from nexus.core.auth.credential_store import record_social_publish_event
-from nexus.core.campaign import CampaignContext
 from nexus.plugins.base import PluginHealthStatus
 
 logger = logging.getLogger(__name__)

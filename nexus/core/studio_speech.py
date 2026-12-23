@@ -315,8 +315,7 @@ class StudioSpeech:
         with self.studio.lock:
             live = {
                 run["id"]
-                for run in self.studio.records("runs", limit=None)
-                if run["status"] in {"queued", "running"}
+                for run in self.studio.records("runs", limit=None, status=("queued", "running"))
             } | set(self.studio.active_tasks)
             protected = set()
             store = self.studio.sql_state

@@ -195,7 +195,7 @@ class AgentRuntime(ABC):
         """Return timeout configured by workflow/agent definition when available."""
         return None
 
-    def notify_timeout(self, issue_number: str, agent_type: str, will_retry: bool) -> None:
+    def notify_timeout(self, issue_number: str, agent_type: str, will_retry: bool) -> None:  # noqa: B027
         """Send a timeout notification.  No-op by default; override to use host
         notification system (e.g. ``notify_agent_timeout``)."""
 
@@ -449,6 +449,7 @@ class ProcessOrchestrator:
                             continue
 
                     next_agent: str | None = None
+                    paused = False
 
                     if engine_workflow is not None:
                         from nexus.core.models import WorkflowState
@@ -468,7 +469,10 @@ class ProcessOrchestrator:
                             continue
 
                         next_agent = engine_workflow.active_agent_type
-                        if not next_agent:
+                        # A paused workflow records the result; its next agent
+                        # starts after /resume. The result is still published.
+                        paused = engine_workflow.state == WorkflowState.PAUSED
+                        if not next_agent and not paused:
                             logger.warning(
                                 f"Engine returned no active agent for issue #{issue_num}; "
                                 "skipping auto-chain"
@@ -564,6 +568,13 @@ class ProcessOrchestrator:
                         continue
 
                     dedup_seen.add(comment_key)
+
+                    if paused:
+                        logger.info(
+                            "Workflow for issue #%s is paused; not launching the next agent",
+                            issue_num,
+                        )
+                        continue
 
                     # Send transition alert.
                     if build_transition_message:

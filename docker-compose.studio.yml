@@ -51,4 +51,17 @@ services:
       - ${NEXUS_STUDIO_CONFIG_DIR:-/etc/nexus}/studio-team.json:/etc/nexus-studio/studio-team.json:ro
       - ${NEXUS_STUDIO_CONFIG_DIR:-/etc/nexus}/studio-runtime.json:/etc/nexus-studio/studio-runtime.json:ro
       - ${NEXUS_PROJECT_CONFIG_DIR:?set NEXUS_PROJECT_CONFIG_DIR}:${NEXUS_PROJECT_CONFIG_DIR}:ro
+    healthcheck:
+      # Answers only while the server accepts requests and its database responds.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${NEXUS_STUDIO_PORT:-5003}/healthz', timeout=4)"
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    # Keeps a runaway document or speech job from exhausting the host.
+    mem_limit: "${NEXUS_STUDIO_MEMORY_LIMIT:-2g}"
     restart: unless-stopped

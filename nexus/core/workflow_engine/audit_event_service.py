@@ -1,6 +1,6 @@
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Awaitable, Callable
 
 from nexus.core.events import NexusEvent, WorkflowCompleted
 from nexus.core.models import StepStatus, Workflow, WorkflowState, WorkflowStep

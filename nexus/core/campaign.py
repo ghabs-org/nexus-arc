@@ -8,7 +8,7 @@ from enum import Enum
 from typing import Any
 
 
-class CampaignStatus(str, Enum):
+class CampaignStatus(str, Enum):  # noqa: UP042
     """Lifecycle status of a campaign."""
 
     DRAFT = "draft"

@@ -161,7 +161,7 @@ async def handle_logsfull(ctx: Any, deps: Any) -> None:
         timeline += f"- State: {details.get('state', 'open')}\n"
         timeline += f"- Last Updated: {details.get('updatedAt', 'N/A')}\n"
         if details.get("labels"):
-            timeline += f"- Labels: {', '.join([l['name'] for l in details.get('labels', [])])}\n"
+            timeline += f"- Labels: {', '.join([label['name'] for label in details.get('labels', [])])}\n"
     else:
         timeline += "- Could not fetch issue details\n"
 

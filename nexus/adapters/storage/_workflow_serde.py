@@ -57,6 +57,7 @@ def step_to_dict(step: WorkflowStep) -> dict[str, Any]:
         "timeout": step.timeout,
         "retry": step.retry,
         "retry_count": step.retry_count,
+        "retry_at": step.retry_at.isoformat() if step.retry_at else None,
         "backoff_strategy": step.backoff_strategy,
         "initial_delay": step.initial_delay,
         "parallel_with": step.parallel_with,
@@ -102,6 +103,11 @@ def dict_to_workflow(data: dict[str, Any]) -> Workflow:
             timeout=step_data.get("timeout"),
             retry=step_data.get("retry"),
             retry_count=step_data.get("retry_count", 0),
+            retry_at=(
+                datetime.fromisoformat(step_data["retry_at"])
+                if step_data.get("retry_at")
+                else None
+            ),
             backoff_strategy=step_data.get("backoff_strategy"),
             initial_delay=step_data.get("initial_delay", 0.0),
             parallel_with=step_data.get("parallel_with", []),

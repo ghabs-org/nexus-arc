@@ -48,7 +48,7 @@ def _run_sync(awaitable_factory):
     # A 28-second inner timeout leaves headroom before the 30-second join
     # deadline, and ensures the coroutine is actually cancelled rather than
     # abandoned in a detached daemon thread.
-    _INNER_TIMEOUT = 28
+    _INNER_TIMEOUT = 28  # noqa: N806
 
     holder: dict[str, object | BaseException | None] = {"value": None, "error": None}
 
@@ -92,7 +92,9 @@ def get_git_platform(
 ):
     """Resolve provider adapter from host orchestration helper."""
     try:
-        from nexus.core.orchestration.nexus_core_helpers import get_git_platform as _host_get_git_platform
+        from nexus.core.orchestration.nexus_core_helpers import (
+            get_git_platform as _host_get_git_platform,
+        )
     except Exception as exc:
         raise RuntimeError("Host get_git_platform is not available") from exc
     return _host_get_git_platform(
@@ -156,7 +158,7 @@ def _resolve_issue_worktree_dir(
     if not _is_git_repo(str(repo_dir)):
         return str(repo_dir)
 
-    from nexus.core.workspace import WorktreeProvisionError, WorkspaceManager
+    from nexus.core.workspace import WorkspaceManager, WorktreeProvisionError
 
     branch_name = f"nexus/issue-{str(issue_number).strip()}"
     normalized_base = str(base_branch or "").strip()

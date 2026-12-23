@@ -368,10 +368,8 @@ class StudioJobs:
             return {"api_key": key, "model": model or NATIVE_MODEL, "endpoint": NATIVE_URL}
 
         if backend == "typesafe":
-            from nexus.adapters.decisions.typesafe import (
-                DEFAULT_MODEL as TYPESAFE_MODEL,
-                SYSTEMONE_URL as TYPESAFE_URL,
-            )
+            from nexus.adapters.decisions.typesafe import DEFAULT_MODEL as TYPESAFE_MODEL
+            from nexus.adapters.decisions.typesafe import SYSTEMONE_URL as TYPESAFE_URL
 
             return {"api_key": key, "model": model or TYPESAFE_MODEL, "endpoint": TYPESAFE_URL}
 

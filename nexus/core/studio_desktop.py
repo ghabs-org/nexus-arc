@@ -10,10 +10,8 @@ from __future__ import annotations
 import datetime
 import hashlib
 import hmac
-from http.cookies import CookieError, SimpleCookie
 import json
 import os
-from pathlib import Path
 import platform
 import re
 import secrets
@@ -23,8 +21,11 @@ import socket
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from http.cookies import CookieError, SimpleCookie
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
+
 
 # Platform directories
 def get_desktop_platform() -> str:
@@ -107,8 +108,8 @@ def is_process_alive(pid: int) -> bool:
         try:
             import ctypes
             kernel32 = ctypes.windll.kernel32
-            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            SYNCHRONIZE = 0x00100000
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000  # noqa: N806
+            SYNCHRONIZE = 0x00100000  # noqa: N806
             handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
             if not handle:
                 return False
@@ -198,7 +199,7 @@ class WorkspaceLock:
     informational metadata for status displays; trust it only while locked.
     """
 
-    def __init__(self, workspace_path: Union[str, Path], lock_name: str = ".nexus-workspace.lock"):
+    def __init__(self, workspace_path: str | Path, lock_name: str = ".nexus-workspace.lock"):
         self.workspace = Path(workspace_path).resolve()
         self.lock_file = self.workspace / lock_name
         self._fd: int | None = None
@@ -225,7 +226,7 @@ class WorkspaceLock:
             "pid": os.getpid(),
             "port": port,
             "token_hash": hashlib.sha256(token.encode("utf-8")).hexdigest() if token else None,
-            "acquired_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "acquired_at": datetime.datetime.now(datetime.UTC).isoformat(),
             "platform": get_desktop_platform(),
             "metadata": metadata or {},
         }
@@ -257,7 +258,7 @@ class WorkspaceLock:
         os.close(fd)
         return True
 
-    def read(self) -> Optional[dict[str, Any]]:
+    def read(self) -> dict[str, Any] | None:
         """Read current lock metadata if valid."""
         if not self.lock_file.is_file():
             return None
@@ -291,7 +292,7 @@ class DesktopSecurityPolicy:
     ALLOWED_EXTERNAL_SCHEMES = {"http", "https", "mailto"}
 
     @classmethod
-    def validate_host_header(cls, host_header: str, expected_port: Optional[int] = None) -> bool:
+    def validate_host_header(cls, host_header: str, expected_port: int | None = None) -> bool:
         """Verify Host header points to 127.0.0.1 or localhost."""
         if not host_header:
             return False
@@ -387,8 +388,8 @@ class DesktopLaunchCredential:
 
 
 def import_workspace(
-    source_dir: Union[str, Path],
-    target_dir: Union[str, Path],
+    source_dir: str | Path,
+    target_dir: str | Path,
     backup_first: bool = True,
 ) -> dict[str, Any]:
     """Import an existing Studio workspace with backup and exclusive-writer check."""
@@ -410,7 +411,7 @@ def import_workspace(
     backup_path = None
     if backup_first and dst.is_dir() and any(dst.iterdir()):
         dirs = ensure_desktop_dirs()
-        ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+        ts = datetime.datetime.now(datetime.UTC).strftime("%Y%m%d_%H%M%S")
         backup_name = f"backup_{dst.name}_{ts}"
         backup_file = dirs["backups"] / f"{backup_name}.zip"
         shutil.make_archive(str(dirs["backups"] / backup_name), "zip", dst)
@@ -522,7 +523,7 @@ class DesktopBackendRunner:
 
     def __init__(
         self,
-        workspace_dir: Union[str, Path],
+        workspace_dir: str | Path,
         port: int = 0,
         host: str = "127.0.0.1",
     ):
@@ -531,7 +532,7 @@ class DesktopBackendRunner:
         self.port = port or find_available_loopback_port(5003)
         self.token = secrets.token_urlsafe(32)
         self.lock = WorkspaceLock(self.workspace)
-        self.process: Optional[subprocess.Popen] = None
+        self.process: subprocess.Popen | None = None
 
     def start(self, timeout_seconds: float = 15.0) -> dict[str, Any]:
         """Spawn the backend child, which owns the workspace lock, and poll readiness."""

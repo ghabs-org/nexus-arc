@@ -352,12 +352,19 @@ Studio exposes a unified Streamable HTTP MCP server at `POST /api/mcp`
 (tailnet URL: `https://arc.ghabs.me/api/mcp`) alongside the per-entrypoint
 endpoints at `POST /api/mcp/<entrypoint_id>`.
 
-- Auth: set `NEXUS_STUDIO_MCP_TOKEN` and send `Authorization: Bearer <token>`
-  (or use an authenticated Studio team session cookie).
+- Auth: set `NEXUS_STUDIO_MCP_TOKEN` and send `Authorization: Bearer <token>`,
+  or send a personal `nxs_` API token, or use a signed-in Studio session. A
+  browser session must also send its `X-Nexus-Studio-Token` header.
+- Permissions: in team mode a member has the same role and privacy limits here
+  as in Studio. Each tool has a minimum role (`UNIFIED_TOOL_ROLES` in
+  `nexus/core/studio_mcp_server.py`; a tool without one is refused), and
+  members see only their own records unless they are owners. A member can grant
+  or revoke run-as access only for their own account.
 - Optional headers:
   - `traceparent`: W3C trace context continued across tool calls and recorded
     on Studio runs and run-as audit records.
-  - `X-Principal-Id`: caller principal passed to run-as checks.
+  - `X-Principal-Id`: the principal used for run-as checks. Only a caller with
+    `NEXUS_STUDIO_MCP_TOKEN` can set it; for members it is their own account.
 - Protocol: Streamable HTTP with `POST /api/mcp` (`initialize`, `ping`,
   `notifications/*`, `tools/*`, `resources/*`, `prompts/*`), `GET /api/mcp`
   (SSE with `Accept: text/event-stream`), and `DELETE /api/mcp` (session close

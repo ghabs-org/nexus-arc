@@ -15,22 +15,36 @@ from nexus.plugins.builtin.ai_runtime.agent_invoke_service import (
 )
 from nexus.plugins.builtin.ai_runtime.analysis_service import (
     build_analysis_prompt as build_analysis_prompt_impl,
+)
+from nexus.plugins.builtin.ai_runtime.analysis_service import (
     parse_analysis_result as parse_analysis_result_impl,
+)
+from nexus.plugins.builtin.ai_runtime.analysis_service import (
     run_analysis_attempts as run_analysis_attempts_impl,
+)
+from nexus.plugins.builtin.ai_runtime.analysis_service import (
     run_analysis_with_provider as run_analysis_with_provider_impl,
+)
+from nexus.plugins.builtin.ai_runtime.analysis_service import (
     strip_cli_tool_output as strip_cli_tool_output_impl,
 )
 from nexus.plugins.builtin.ai_runtime.fallback_policy import (
     fallback_order_from_preferences as fallback_order_from_preferences_impl,
+)
+from nexus.plugins.builtin.ai_runtime.fallback_policy import (
     resolve_analysis_tool_order as resolve_analysis_tool_order_impl,
 )
 from nexus.plugins.builtin.ai_runtime.provider_invokers.agent_invokers import (
     invoke_copilot_agent_cli as invoke_copilot_agent_cli_impl,
 )
 from nexus.plugins.builtin.ai_runtime.provider_invokers.analysis_invokers import (
-    run_copilot_analysis_cli as run_copilot_analysis_cli_impl,
-    run_codex_analysis_cli as run_codex_analysis_cli_impl,
     run_claude_analysis_cli as run_claude_analysis_cli_impl,
+)
+from nexus.plugins.builtin.ai_runtime.provider_invokers.analysis_invokers import (
+    run_codex_analysis_cli as run_codex_analysis_cli_impl,
+)
+from nexus.plugins.builtin.ai_runtime.provider_invokers.analysis_invokers import (
+    run_copilot_analysis_cli as run_copilot_analysis_cli_impl,
 )
 from nexus.plugins.builtin.ai_runtime.provider_invokers.claude_invoker import (
     invoke_claude_cli as invoke_claude_cli_impl,
@@ -40,11 +54,17 @@ from nexus.plugins.builtin.ai_runtime.provider_invokers.codex_invoker import (
 )
 from nexus.plugins.builtin.ai_runtime.provider_invokers.ollama_invoker import (
     invoke_ollama_agent_cli as invoke_ollama_agent_cli_impl,
+)
+from nexus.plugins.builtin.ai_runtime.provider_invokers.ollama_invoker import (
     run_ollama_analysis_cli as run_ollama_analysis_cli_impl,
+)
+from nexus.plugins.builtin.ai_runtime.provider_invokers.ollama_invoker import (
     run_ollama_transcription_cli as run_ollama_transcription_cli_impl,
 )
 from nexus.plugins.builtin.ai_runtime.provider_invokers.opencode_invoker import (
     invoke_opencode_agent_cli as invoke_opencode_agent_cli_impl,
+)
+from nexus.plugins.builtin.ai_runtime.provider_invokers.opencode_invoker import (
     run_opencode_analysis_cli as run_opencode_analysis_cli_impl,
 )
 from nexus.plugins.builtin.ai_runtime.provider_invokers.transcription_invokers import (
@@ -53,21 +73,31 @@ from nexus.plugins.builtin.ai_runtime.provider_invokers.transcription_invokers i
 from nexus.plugins.builtin.ai_runtime.provider_invokers.whisper_invoker import (
     transcribe_with_local_whisper as transcribe_with_local_whisper_impl,
 )
+from nexus.plugins.builtin.ai_runtime.provider_registry import parse_provider as parse_provider_impl
 from nexus.plugins.builtin.ai_runtime.provider_registry import (
     parse_tool_preference as parse_tool_preference_impl,
-    parse_provider as parse_provider_impl,
-    supports_analysis as supports_analysis_impl,
-    unique_tools as unique_tools_impl,
 )
+from nexus.plugins.builtin.ai_runtime.provider_registry import (
+    supports_analysis as supports_analysis_impl,
+)
+from nexus.plugins.builtin.ai_runtime.provider_registry import unique_tools as unique_tools_impl
 from nexus.plugins.builtin.ai_runtime.system_operation_policy import (
     resolve_issue_override_agent as resolve_issue_override_agent_impl,
 )
 from nexus.plugins.builtin.ai_runtime.transcription_service import (
     is_non_transcription_artifact as is_non_transcription_artifact_impl,
+)
+from nexus.plugins.builtin.ai_runtime.transcription_service import (
     is_transcription_refusal as is_transcription_refusal_impl,
+)
+from nexus.plugins.builtin.ai_runtime.transcription_service import (
     normalize_local_whisper_model_name as normalize_local_whisper_model_name_impl,
-    run_transcription_attempts as run_transcription_attempts_impl,
+)
+from nexus.plugins.builtin.ai_runtime.transcription_service import (
     resolve_transcription_attempts as resolve_transcription_attempts_impl,
+)
+from nexus.plugins.builtin.ai_runtime.transcription_service import (
+    run_transcription_attempts as run_transcription_attempts_impl,
 )
 
 logger = logging.getLogger(__name__)

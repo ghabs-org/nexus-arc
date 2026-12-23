@@ -21,8 +21,8 @@ from nexus.core.config import (
     LAUNCHED_AGENTS_FILE,
     NEXUS_STATE_DIR,
     TRACKED_ISSUES_FILE,
-    ensure_state_dir,
     ensure_logs_dir,
+    ensure_state_dir,
 )
 from nexus.core.orchestration.plugin_runtime import get_profiled_plugin
 

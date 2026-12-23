@@ -1,7 +1,8 @@
 import os
 import subprocess
 import urllib.parse
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 
 def repo_slug_from_remote_url(remote_url: str) -> str:

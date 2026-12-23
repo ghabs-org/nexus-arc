@@ -17,15 +17,17 @@ from nexus.core.config import (
     NEXUS_CORE_STORAGE_DIR,
     _get_project_config,
     get_default_project,
-    get_repo,
-    get_repos,
     get_gitlab_base_url,
     get_project_platform,
+    get_repo,
+    get_repos,
 )
 from nexus.core.events import EventBus, NexusEvent
 from nexus.core.mermaid_render_service import build_mermaid_diagram
 from nexus.core.orchestration.plugin_runtime import get_workflow_state_plugin
-from nexus.core.project.repo_utils import resolve_project_name_for_repo as _resolve_project_name_for_repo
+from nexus.core.project.repo_utils import (
+    resolve_project_name_for_repo as _resolve_project_name_for_repo,
+)
 from nexus.core.workflow import WorkflowEngine
 
 logger = logging.getLogger(__name__)
@@ -111,8 +113,8 @@ def get_workflow_engine() -> WorkflowEngine:
 
 async def _setup_socketio_event_bridge(bus: EventBus) -> None:
     """Subscribe to workflow events and bridge them to SocketIO broadcasts."""
-    from nexus.core.state_manager import HostStateManager
     from nexus.core.integrations.workflow_state_factory import get_workflow_state
+    from nexus.core.state_manager import HostStateManager
 
     async def handle_event(event: NexusEvent) -> None:
         workflow_id = event.workflow_id
@@ -478,7 +480,7 @@ def get_workflow_definition_path(project_name: str) -> str | None:
     return None
 
 
-from nexus.core.integrations.workflow_state_factory import get_workflow_state as _get_wf_state
+from nexus.core.integrations.workflow_state_factory import get_workflow_state as _get_wf_state  # noqa: E402
 
 _WORKFLOW_STATE_PLUGIN_BASE_KWARGS = {
     "storage_dir": NEXUS_CORE_STORAGE_DIR,

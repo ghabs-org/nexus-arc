@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from nexus.core.config import NEXUS_STORAGE_BACKEND
 from nexus.core.runtime_mode import is_postgres_backend

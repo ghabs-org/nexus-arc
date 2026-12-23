@@ -13,8 +13,8 @@ if TYPE_CHECKING:
     from nexus.core.interactive.context import InteractiveContext
 
 from nexus.core.config import NEXUS_CORE_STORAGE_DIR
-from nexus.core.mermaid_render_service import build_mermaid_diagram
 from nexus.core.integrations.workflow_state_factory import get_workflow_state
+from nexus.core.mermaid_render_service import build_mermaid_diagram
 from nexus.core.state_manager import HostStateManager
 from nexus.core.utils.log_utils import log_unauthorized_access
 

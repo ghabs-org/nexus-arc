@@ -9,10 +9,11 @@ import os
 import re
 import threading
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from nexus.adapters.git.utils import build_issue_url
-from nexus.core.config import TELEGRAM_CHAT_ID, TELEGRAM_TOKEN, get_repo, PROJECT_CONFIG
+from nexus.core.config import PROJECT_CONFIG, TELEGRAM_CHAT_ID, TELEGRAM_TOKEN, get_repo
 from nexus.core.orchestration.plugin_runtime import get_profiled_plugin
 
 logger = logging.getLogger(__name__)

@@ -1,6 +1,7 @@
 import contextlib
 import logging
-from typing import Any, Awaitable, Callable
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from nexus.core.handlers.image_download_handler import ImageDownloadDeps, collect_telegram_photos
 from nexus.core.telegram.telegram_router_feedback_service import (

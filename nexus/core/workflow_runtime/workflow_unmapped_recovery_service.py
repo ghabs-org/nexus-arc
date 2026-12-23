@@ -3,7 +3,8 @@ from __future__ import annotations
 import os
 import re
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 
 def recover_unmapped_issues_from_completions(
@@ -122,7 +123,6 @@ def recover_unmapped_issues_from_completions(
         task_file = find_task_file_for_issue(issue_num)
         project_name = None
         task_content = ""
-        task_type = "feature"
 
         if task_file and os.path.exists(task_file):
             project_name = resolve_project_from_task_file(task_file)
@@ -133,7 +133,7 @@ def recover_unmapped_issues_from_completions(
                 task_content = ""
             type_match = re.search(r"\*\*Type:\*\*\s*(.+)", task_content)
             if type_match:
-                task_type = type_match.group(1).strip().lower()
+                type_match.group(1).strip().lower()
         else:
             raw_payload = getattr(summary, "raw", {})
             if isinstance(raw_payload, dict):

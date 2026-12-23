@@ -27,7 +27,7 @@ async function renderSocialApp(provider){
     dialog.className='social-settings';
     dialog.setAttribute('aria-labelledby','social-title');
     dialog.innerHTML=`
-      <div class="social-head"><h2 id="social-title">${name} OAuth app</h2><button type="button" class="secondary" aria-label="Close settings">Close</button></div>
+      <div class="social-head"><h2 id="social-title">${escapeHtml(name)} OAuth app</h2><button type="button" class="secondary" aria-label="Close settings">Close</button></div>
       <p role="status">Loading app settings…</p>`;
     document.body.append(dialog);
     dialog.onclose=()=>{dialog.remove();if(trigger.isConnected)trigger.focus();};
@@ -51,7 +51,7 @@ async function renderSocialApp(provider){
         <p>${provider==='linkedin'?'In the <a href="https://www.linkedin.com/developers/apps" target="_blank" rel="noopener noreferrer">LinkedIn developer portal</a>, open your app’s Auth tab. Add this exact URL under Authorized redirect URLs and save.':'Add this exact URL to the redirect list in your app’s developer console.'}</p>
         <div class="social-url"><code></code><button type="button" class="secondary">Copy URL</button></div>
         <details><summary>Check a registered URL</summary>
-          <label>URL from ${name}<input type="text" autocomplete="off" spellcheck="false" placeholder="Paste the registered URL"></label>
+          <label>URL from ${escapeHtml(name)}<input type="text" autocomplete="off" spellcheck="false" placeholder="Paste the registered URL"></label>
           <output aria-live="polite"></output>
         </details>`;
       dialog.append(section);
@@ -78,7 +78,7 @@ async function renderSocialApp(provider){
       form.method='post';form.action=endpoint;
       form.innerHTML=`
         <h3>App credentials</h3>
-        <p>Changes apply to everyone. You can update redirect URLs at ${name} without changing these credentials.</p>
+        <p>Changes apply to everyone. You can update redirect URLs at ${escapeHtml(name)} without changing these credentials.</p>
         <label>${provider==='meta'?'App':'Client'} ID<input name="client_id" required maxlength="4096" autocomplete="off" spellcheck="false"></label>
         <label>${provider==='meta'?'App':'Client'} secret<input name="secret" type="password" required maxlength="4096" autocomplete="new-password"></label>
         <span role="alert"></span>
@@ -185,9 +185,12 @@ function renderIntegrationCatalog(){
   const query=$("integration-search").value.trim().toLocaleLowerCase(),category=$("integration-category").value;
   const items=integrations.items.filter(item=>(!category||item.category===category)&&[item.name,item.summary,...item.capabilities].join(" ").toLocaleLowerCase().includes(query));
   $("integration-count").textContent=`${items.length} of ${integrations.items.length} integrations`;
-  $("integration-list").innerHTML=items.length?items.map(item=>`<article class="integration-row"><div class="integration-copy"><h3>${escapeHtml(item.name)}<span>${escapeHtml(item.category)}</span></h3><p>${escapeHtml(item.summary)}</p></div><div class="integration-actions">${badge(item.status,item.studio_support==="studio"||item.active_transport?"ready":"")}${item.connection_count?`<small>${item.connection_count} saved · ${item.enabled_count} enabled</small>`:""}<button class="secondary" data-integration-details="${escapeHtml(item.id)}">View capabilities</button>${item.studio_area?`<button class="secondary" data-wb-area="${escapeHtml(item.studio_area)}">${item.studio_area==="storage"?"Open file storage":"Open campaigns"}</button>`:""}${item.studio_support==="studio"?`<button class="secondary" ${item.id==="teams"?"data-integration-create":"data-guide-create"}="${escapeHtml(item.id)}">Set up connection</button>`:""}</div></article>`).join(""):'<p class="integration-empty">No matching integrations. Try another name or category.</p>';
-  for(const provider of ["linkedin","x","meta"])void renderSocialApp(provider);
-  void renderLinkedInConnection();
+  $("integration-list").innerHTML=items.length?items.map(item=>`<article class="integration-row"><div class="integration-copy"><h3>${escapeHtml(item.name)}<span>${escapeHtml(item.category)}</span></h3><p>${escapeHtml(item.summary)}</p></div><div class="integration-actions">${badge(item.status,item.studio_support==="studio"||item.active_transport?"ready":"")}${item.connection_count?`<small>${escapeHtml(item.connection_count)} saved · ${escapeHtml(item.enabled_count)} enabled</small>`:""}<button class="secondary" data-integration-details="${escapeHtml(item.id)}">View capabilities</button>${item.studio_area?`<button class="secondary" data-wb-area="${escapeHtml(item.studio_area)}">${item.studio_area==="storage"?"Open file storage":"Open campaigns"}</button>`:""}${item.studio_support==="studio"?`<button class="secondary" ${item.id==="teams"?"data-integration-create":"data-guide-create"}="${escapeHtml(item.id)}">Set up connection</button>`:""}</div></article>`).join(""):'<p class="integration-empty">No matching integrations. Try another name or category.</p>';
+  // These settings belong to the Nexus sign-in service, which only a shared workspace has.
+  if(state.mode==="team"){
+    for(const provider of ["linkedin","x","meta"])void renderSocialApp(provider);
+    void renderLinkedInConnection();
+  }
 }
 async function refreshIntegrationCatalog(){
   updateIntegrationVisibility();
@@ -217,7 +220,7 @@ document.addEventListener("click",async event=>{
     if(!identity)return;
     const item=integrations.items.find(item=>item.id===identity);if(!item)return;
     if(button.dataset.integrationCreate){await openLibraryEditor(undefined,item);return;}
-    showDetail(item.name,`<p>${escapeHtml(item.summary)}</p>${badge(item.status)}<h3>Existing capabilities</h3><ul>${item.capabilities.map(value=>`<li>${escapeHtml(value)}</li>`).join("")}</ul><h3>Studio setup</h3><p>${escapeHtml(item.setup)}</p>${item.studio_support==="studio"?`<p>${item.connection_count} saved connections · ${item.enabled_count} enabled. Account or endpoint access is checked only when you run a connection test.</p>`:'<p class="callout">This entry describes a built-in runtime integration. Browsing it does not connect an account or enable actions.</p>'}`);
+    showDetail(item.name,`<p>${escapeHtml(item.summary)}</p>${badge(item.status)}<h3>Existing capabilities</h3><ul>${item.capabilities.map(value=>`<li>${escapeHtml(value)}</li>`).join("")}</ul><h3>Studio setup</h3><p>${escapeHtml(item.setup)}</p>${item.studio_support==="studio"?`<p>${escapeHtml(item.connection_count)} saved connections · ${escapeHtml(item.enabled_count)} enabled. Account or endpoint access is checked only when you run a connection test.</p>`:'<p class="callout">This entry describes a built-in runtime integration. Browsing it does not connect an account or enable actions.</p>'}`);
   }catch(error){$("integration-error").textContent=error.message;}
 });
 window.addEventListener("studio-resource-saved",event=>{if(event.detail.kind==="connectors"){integrations.pane="saved";updateIntegrationVisibility();}});

@@ -147,14 +147,17 @@ all = [
     "nexus-arc[telegram,slack,discord,postgres,redis,openai,anthropic,hotreload,nexus-bot,s3,mcp,mqtt,kafka,gcs,azure]",
 ]
 dev = [
-    "aiohttp>=3.9",
+    # Everything the tests import, so none are skipped or fail for a missing package.
+    "nexus-arc[telegram,discord,slack,postgres,redis,openai,anthropic,hotreload,documents,gcp-observability,studio-connectors,studio-enterprise,studio-images,studio-oauth,studio-terminal]",
+    "flask>=3.1",
+    "flask-socketio>=5.3",
+    "websocket-client>=1.8",
+    "apscheduler>=3.11",
     "pytest>=7.0",
     "pytest-asyncio>=0.21",
     "pytest-cov>=4.0",
-    "slack-sdk>=3.0",
-    "slack-bolt>=1.18",
-    "sqlalchemy>=2.0",
-    "psycopg2-binary>=2.9",
+    "pytest-timeout>=2.2",
+    "pytest-xdist>=3.5",
     "black>=23.0",
     "ruff>=0.1",
     "mypy>=1.0",

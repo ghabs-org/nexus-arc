@@ -7,8 +7,8 @@ including free tiers — with no API key configuration.
 
 import subprocess
 import time
-from collections.abc import Mapping
-from typing import Any, Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
 from nexus.adapters.ai.opencode_provider import DEFAULT_MODEL, extract_run_text
 from nexus.plugins.builtin.ai_runtime.provider_invokers.agent_invokers import (

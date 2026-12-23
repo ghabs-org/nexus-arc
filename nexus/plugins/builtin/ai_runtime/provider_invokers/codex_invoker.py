@@ -1,14 +1,15 @@
 import os
 import subprocess
 import time
-from collections.abc import Mapping
-from typing import Any, Callable
+from collections.abc import Callable, Mapping
+from typing import Any
 
-from .agent_invokers import _monitor_process_lifecycle, _redact_command_for_logs
 from .agent_invokers import (
-    merge_execution_mode_env,
+    _monitor_process_lifecycle,
+    _redact_command_for_logs,
     _start_output_tee,
     apply_git_transport_env_policy,
+    merge_execution_mode_env,
     prepare_provider_cli_env,
     resolve_execution_mode_cli_args,
 )

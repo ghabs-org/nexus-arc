@@ -1,6 +1,5 @@
 import os
-from typing import Callable
-
+from collections.abc import Callable
 
 VALID_RUNTIME_MODES = {"standalone", "openclaw", "advanced"}
 VALID_TRANSCRIPT_OWNERS = {"nexus", "openclaw", "split"}

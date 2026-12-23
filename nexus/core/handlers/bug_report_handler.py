@@ -56,7 +56,7 @@ async def handle_report_bug(
         )
 
         if not bug_issue_num:
-            await ctx.edit_message_text(f"❌ Failed to create bug report on the issue tracker.")
+            await ctx.edit_message_text("❌ Failed to create bug report on the issue tracker.")
             return
 
         # 4. Comment on the original issue

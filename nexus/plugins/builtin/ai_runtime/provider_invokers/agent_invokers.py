@@ -4,8 +4,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
-from typing import Any, Callable, TextIO
+from collections.abc import Callable, Mapping
+from typing import Any, TextIO
 
 _BLOCKED_GIT_CLI_BIN_DIR: str | None = None
 _CLI_AUTH_MODES = {"account"}

@@ -16,7 +16,8 @@ import time
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
-from nexus.core.auth import oauth_onboarding_domain as onboarding, social_apps
+from nexus.core.auth import oauth_onboarding_domain as onboarding
+from nexus.core.auth import social_apps
 from nexus.core.auth.credential_crypto import decrypt_secret, encrypt_secret
 
 COOKIE_NAME = "nexus_browser_login"

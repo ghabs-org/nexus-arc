@@ -78,11 +78,7 @@ class StudioStepRerun:
                         for edge in state["graph"].get("edges", [])
                         if edge["target"] == step["id"]
                     ]
-            effects = [
-                row
-                for row in studio.records("integration-effects", limit=None)
-                if row.get("run_id") == run_id
-            ]
+            effects = studio.records("integration-effects", limit=None, run_id=run_id)
             if any(row.get("status") not in {"completed", "reviewed-retry"} for row in effects):
                 blocked = (
                     "Review the uncertain external action under Workspace tools before re-running."

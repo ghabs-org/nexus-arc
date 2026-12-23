@@ -1,18 +1,27 @@
 """File-based storage backend (JSON files)."""
 
+import hashlib
 import json
 import logging
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from nexus.adapters.storage._workflow_serde import dict_to_workflow, workflow_to_dict
 from nexus.adapters.storage.base import StorageBackend
+from nexus.adapters.storage.locking import ExclusiveLock, file_lock
 from nexus.core.completion import build_completion_step_dedup_key
 from nexus.core.models import AuditEvent, Workflow, WorkflowState
 
 logger = logging.getLogger(__name__)
+
+_LOCK_FILES = 64
+
+
+class CorruptWorkflowError(ValueError):
+    """The saved workflow exists but cannot be read back."""
 
 
 class FileStorage(StorageBackend):
@@ -31,6 +40,7 @@ class FileStorage(StorageBackend):
         self.agent_dir = self.base_path / "agents"
         self.completions_dir = self.base_path / "completions"
         self.host_state_dir = self.base_path / "host_state"
+        self.locks_dir = self.base_path / "locks"
         self.workflow_mapping_file = self.base_path / "workflow_mapping.json"
         self.approval_state_file = self.base_path / "approval_state.json"
 
@@ -53,6 +63,13 @@ class FileStorage(StorageBackend):
             raise ValueError(f"Security: path traversal detected for filename {filename!r}")
         return resolved
 
+    def workflow_lock(self, workflow_id: str) -> ExclusiveLock:
+        """Exclusive access across every process using this directory."""
+        # A fixed set of files keeps finished workflows from leaving lock files
+        # behind. Two workflows on one file only wait for each other briefly.
+        slot = int(hashlib.sha256(str(workflow_id).encode()).hexdigest(), 16) % _LOCK_FILES
+        return file_lock(self.locks_dir / f"{slot:02d}.lock")
+
     async def save_workflow(self, workflow: Workflow) -> None:
         """Save workflow to JSON file."""
         workflow_file = self._safe_path(self.workflows_dir, f"{workflow.id}.json")
@@ -61,15 +78,18 @@ class FileStorage(StorageBackend):
         data = self._workflow_to_dict(workflow)
 
         try:
-            with open(workflow_file, "w") as f:
-                json.dump(data, f, indent=2, default=str)
+            self._write_json(workflow_file, data)
             logger.debug(f"Saved workflow {workflow.id} to {workflow_file}")
         except Exception as e:
             logger.error(f"Failed to save workflow {workflow.id}: {e}")
             raise
 
     async def load_workflow(self, workflow_id: str) -> Workflow | None:
-        """Load workflow from JSON file."""
+        """Load workflow from JSON file.
+
+        Returns None only when no workflow was saved. An unreadable file raises
+        :class:`CorruptWorkflowError`, so nobody recreates over it.
+        """
         try:
             workflow_file = self._safe_path(self.workflows_dir, f"{workflow_id}.json")
         except ValueError:
@@ -86,7 +106,9 @@ class FileStorage(StorageBackend):
             return workflow
         except Exception as e:
             logger.error(f"Failed to load workflow {workflow_id}: {e}")
-            return None
+            raise CorruptWorkflowError(
+                f"Workflow {workflow_id} is saved in {workflow_file} but cannot be read: {e}"
+            ) from e
 
     async def list_workflows(
         self, state: WorkflowState | None = None, limit: int = 100
@@ -192,8 +214,7 @@ class FileStorage(StorageBackend):
         agent_file = self._safe_path(self.agent_dir, f"{workflow_id}_{agent_name}.json")
 
         try:
-            with open(agent_file, "w") as f:
-                json.dump(metadata, f, indent=2, default=str)
+            self._write_json(agent_file, metadata)
             logger.debug(f"Saved agent metadata for {agent_name} in workflow {workflow_id}")
         except Exception as e:
             logger.error(f"Failed to save agent metadata: {e}")
@@ -223,7 +244,7 @@ class FileStorage(StorageBackend):
 
         for workflow_file in self.workflows_dir.glob("*.json"):
             try:
-                mtime = datetime.fromtimestamp(workflow_file.stat().st_mtime)
+                mtime = datetime.fromtimestamp(workflow_file.stat().st_mtime, UTC)
                 if mtime < cutoff:
                     workflow_file.unlink()
                     deleted += 1
@@ -253,8 +274,7 @@ class FileStorage(StorageBackend):
             "_updated_at": datetime.now(UTC).isoformat(),
         }
 
-        with open(completion_file, "w") as f:
-            json.dump(payload, f, indent=2, default=str)
+        self._write_json(completion_file, payload)
 
         return dedup_key
 
@@ -288,8 +308,7 @@ class FileStorage(StorageBackend):
     async def save_host_state(self, key: str, data: dict[str, Any]) -> None:
         """Persist host state blob by key."""
         host_state_file = self._safe_path(self.host_state_dir, f"{key}.json")
-        with open(host_state_file, "w") as f:
-            json.dump(data, f, indent=2, default=str)
+        self._write_json(host_state_file, data)
 
     async def load_host_state(self, key: str) -> dict[str, Any] | None:
         """Load host state blob by key."""
@@ -391,7 +410,16 @@ class FileStorage(StorageBackend):
     @staticmethod
     def _write_json_dict(path: Path, payload: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = path.with_suffix(".tmp")
-        with open(tmp_path, "w") as f:
-            json.dump(payload, f, indent=2, default=str)
-        tmp_path.replace(path)
+        FileStorage._write_json(path, payload)
+
+    @staticmethod
+    def _write_json(path: Path, payload: Any) -> None:
+        """Replace *path* in one step, so a crash never leaves half a document."""
+        # Unique per write: two writers must not share a temporary file.
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            with open(temporary, "w") as f:
+                json.dump(payload, f, indent=2, default=str)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)

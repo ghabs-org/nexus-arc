@@ -88,9 +88,8 @@ class StudioTelemetry:
         expected_owner = run.get("requester_nexus_id") or run.get("owner_id") or "desktop"
         invocations = [
             row
-            for row in self.studio.records("invocation-traces", limit=None)
-            if row.get("run_id") == run_id
-            and (not self.studio.team or self.studio.team.visible(row, actor))
+            for row in self.studio.records("invocation-traces", limit=None, run_id=run_id)
+            if not self.studio.team or self.studio.team.visible(row, actor)
         ]
 
         total_prompt = 0
@@ -253,9 +252,8 @@ class StudioTelemetry:
         def rows(collection):
             return [
                 row
-                for row in self.studio.records(collection, limit=None)
-                if row.get("run_id") == run_id
-                and (not self.studio.team or self.studio.team.visible(row, actor))
+                for row in self.studio.records(collection, limit=None, run_id=run_id)
+                if not self.studio.team or self.studio.team.visible(row, actor)
             ]
 
         invocations = rows("invocation-traces")

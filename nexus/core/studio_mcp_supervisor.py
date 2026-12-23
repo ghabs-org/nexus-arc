@@ -46,8 +46,8 @@ def _configure():
             buf = (ctypes.c_int * 1)()
             fn(os.getpid(), buf, ctypes.sizeof(buf))
             return fn
-        except Exception:
-            raise OSError("Darwin supervision unavailable")
+        except Exception as exc:
+            raise OSError("Darwin supervision unavailable") from exc
     raise OSError("Supervision unavailable on this platform")
 
 
@@ -317,7 +317,7 @@ def supervise_speech(command):
         start_new_session=True if os.name == "posix" else False,
     )
     proc_fn = context if not isinstance(context, Path) else None
-    known_descendants = set([process.pid])
+    known_descendants = {process.pid}
     result = 0
     try:
         poller = select.poll()

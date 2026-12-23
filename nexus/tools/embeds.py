@@ -9,7 +9,7 @@ failing callables are left intact, never raised.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 _EMBED_RE = re.compile(r"«([^»<>]+)»")
@@ -18,7 +18,7 @@ _EMBED_RE = re.compile(r"«([^»<>]+)»")
 def resolve_embeds(text: str, values: Mapping[str, Any]) -> str:
     """Replace ``«name»`` with ``values[name]`` (calling it when callable)."""
 
-    def _replace(match: "re.Match[str]") -> str:
+    def _replace(match: re.Match[str]) -> str:
         name = match.group(1).strip()
         if name not in values:
             return match.group(0)

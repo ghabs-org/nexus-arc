@@ -32,9 +32,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from nexus.core.command_bridge.reply_security import issue_reply_token
-
 from nexus.adapters.notifications.base import Message, NotificationChannel
+from nexus.core.command_bridge.reply_security import issue_reply_token
 from nexus.core.models import Severity
 from nexus.core.openclaw_affinity_state import (
     OpenClawAffinityRecord,
@@ -480,7 +479,7 @@ class OpenClawNotificationChannel(NotificationChannel):
             headers["Authorization"] = f"Bearer {self._auth_token}"
         return headers
 
-    def _get_session(self) -> "aiohttp.ClientSession":
+    def _get_session(self) -> aiohttp.ClientSession:
         import asyncio
 
         current_loop = asyncio.get_running_loop()

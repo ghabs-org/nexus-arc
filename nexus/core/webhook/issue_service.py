@@ -91,7 +91,7 @@ def handle_issue_opened_event(
     if action == "labeled" and not plan_requested:
         return {"status": "ignored", "reason": "labeled action without agent:plan-requested"}
 
-    workflow_labels = [l for l in issue_labels if str(l).startswith("workflow:")]
+    workflow_labels = [label for label in issue_labels if str(label).startswith("workflow:")]
     if action == "opened" and workflow_labels:
         message = policy.build_issue_created_message(event, "workflow")
         _notify_lifecycle_dedup(
@@ -107,9 +107,11 @@ def handle_issue_opened_event(
         return {"status": "notified_only", "reason": "self-created issue (has workflow label)"}
 
     if get_inbox_storage_backend is None:
-        get_inbox_storage_backend = lambda: "filesystem"
+        def get_inbox_storage_backend():
+            return "filesystem"
     if enqueue_task is None:
-        enqueue_task = lambda **_kwargs: None
+        def enqueue_task(**_kwargs):
+            return None
 
     inbox_backend = str(get_inbox_storage_backend() or "").strip().lower()
     if inbox_backend != "postgres":
@@ -133,7 +135,7 @@ def handle_issue_opened_event(
     try:
         system_ops = project_config.get("system_operations", {})
         default_agent = str(system_ops.get("default") or "").strip()
-        
+
         # Route to the planning agent when explicitly requested.
         if plan_requested:
             agent_type = str(system_ops.get("plan") or default_agent).strip()
@@ -256,13 +258,13 @@ def handle_issue_opened_event(
 
 ## Labels
 
-{', '.join([f"`{l}`" for l in issue_labels]) if issue_labels else "_None_"}
+{', '.join([f"`{label}`" for label in issue_labels]) if issue_labels else "_None_"}
 
 ## Status: Ready for {agent_type} agent
 
 This issue will be routed to the {agent_type} agent as defined in the workflow.
 The actual agent assignment depends on the current project's workflow configuration.
-"""
+"""  # noqa: W291
 
         queue_id = None
         if inbox_backend == "postgres":

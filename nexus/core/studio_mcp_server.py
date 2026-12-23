@@ -28,6 +28,69 @@ from nexus.core.trace_context import current_trace_id
 UNIFIED_MCP_TOKEN_ENV = "NEXUS_STUDIO_MCP_TOKEN"
 _ALL_LIST_KINDS = ("agents", "workflows", *CATALOG_KINDS)
 
+# Least Studio team role for every unified tool. A tool missing from this map is
+# refused, so adding one forces an explicit decision. Record ownership is checked
+# separately in `_call_unified_tool`.
+UNIFIED_TOOL_ROLES = {
+    **dict.fromkeys(
+        (
+            "studio_status",
+            "list_catalog",
+            "get_catalog_item",
+            "list_runs",
+            "get_run",
+            "a2a_list_targets",
+            "a2a_get_task",
+            "list_evaluation_reports",
+            "get_evaluation_report",
+            "list_linked_agents",
+            "list_run_as_grants",
+            "linkedin_auth_status",
+            "get_cancel_status",
+            "guardrails_status",
+        ),
+        "viewer",
+    ),
+    **dict.fromkeys(
+        (
+            "start_run",
+            "cancel_run",
+            "a2a_send_message",
+            "entrypoint_submit_task",
+            "entrypoint_get_task",
+            "entrypoint_cancel_task",
+            "entrypoint_provide_input",
+            "create_run_as_grant",
+            "revoke_run_as_grant",
+            "linkedin_publish",
+            "agent_memory_get",
+            "agent_memory_list",
+            "agent_memory_usage",
+            "agent_memory_audit",
+            "list_volumes",
+            "volume_list_files",
+            "volume_read_file",
+        ),
+        "operator",
+    ),
+    **dict.fromkeys(
+        (
+            "agent_memory_put",
+            "agent_memory_delete",
+            "create_volume",
+            "delete_volume",
+            "volume_write_file",
+            "volume_delete_file",
+            "volume_copy_file",
+            "save_agent",
+            "save_workflow",
+            "save_catalog_item",
+            "archive_catalog_item",
+        ),
+        "builder",
+    ),
+}
+
 
 class StudioMCPServer:
     def __init__(self, studio):
@@ -84,11 +147,80 @@ class StudioMCPServer:
             principal = (
                 actor.get("nexus_id") if isinstance(actor, dict) and actor.get("nexus_id") else None
             )
-            return {"principal_id": principal or "mcp-operator", "actor": actor}
+            return {
+                "principal_id": principal or "mcp-operator",
+                "actor": actor,
+                "operator_token": True,
+            }
         if actor:
             principal = actor.get("nexus_id") if isinstance(actor, dict) else None
-            return {"principal_id": principal or "mcp-operator", "actor": actor}
+            return {
+                "principal_id": principal or "mcp-operator",
+                "actor": actor,
+                "operator_token": False,
+            }
         raise PermissionError("Unified MCP authorization required")
+
+    def _member(self, actor):
+        """The signed-in team member to authorize, or None for the operator token.
+
+        A member's own role applies even when the operator token is also sent.
+        """
+        return actor if self.studio.team and actor else None
+
+    def _require_role(self, actor, role, action="This action"):
+        from nexus.core.studio_team import ROLES, TeamAccessError
+
+        member = self._member(actor)
+        if member and ROLES[member["role"]] < ROLES[role]:
+            raise TeamAccessError(f"{action} requires the {role} role")
+
+    def _authorize_tool(self, name, arguments, actor):
+        role = UNIFIED_TOOL_ROLES.get(name)
+        if role is None:
+            raise PermissionError("Tool has no access policy")
+        self._require_role(actor, role, f"Tool {name}")
+        member = self._member(actor)
+        if member and name in {"save_catalog_item", "archive_catalog_item"}:
+            # Connectors, entrypoints and external agents need the owner role.
+            self.studio.team.authorize(member, f"/api/catalog/{arguments['kind']}")
+
+    def _private(self, record, actor):
+        member = self._member(actor)
+        if member and not self.studio.team.visible(record, member):
+            raise PermissionError("Resource is private to another user")
+        return record
+
+    def _visible(self, records, actor):
+        member = self._member(actor)
+        if not member:
+            return records
+        return [item for item in records if self.studio.team.visible(item, member)]
+
+    def _visible_records(self, collection, limit, actor):
+        member = self._member(actor)
+        if not member:
+            return self.studio.records(collection, limit=limit)
+        return self.studio.records(
+            collection, limit=limit, keep=lambda item: self.studio.team.visible(item, member)
+        )
+
+    def _assert_grant_party(self, actor, *identities):
+        """Members manage grants on their own account; owners manage the workspace's."""
+        member = self._member(actor)
+        if member and member["role"] != "owner" and member["nexus_id"] not in identities:
+            raise PermissionError("This run-as grant belongs to another account")
+
+    def _assert_connector_account(self, context, connector, action, actor):
+        """Members never reach another account's connector without a grant.
+
+        Deployment-wide run-as mode may only audit denials; that rollout setting
+        does not extend to signed-in members choosing the account themselves.
+        """
+        if self._member(actor):
+            decision = run_as_authority.decide(context, connector=connector, action=action)
+            if not decision.allowed:
+                raise PermissionError(decision.reason)
 
     @staticmethod
     def tools(record):
@@ -859,6 +991,7 @@ class StudioMCPServer:
         }
 
     def _call_unified_tool(self, name, arguments, *, principal_id, actor, origin=None):
+        self._authorize_tool(name, arguments, actor)
         if name == "studio_status":
             linked = self._linked_agents_snapshot()
             return {
@@ -878,19 +1011,21 @@ class StudioMCPServer:
             kind = arguments["kind"]
             if kind in {"agents", "workflows"}:
                 return {"items": self.studio.definitions(kind)}
-            return {
-                "items": self.studio.catalog.list(kind, archived=bool(arguments.get("archived")))
-            }
+            items = self.studio.catalog.list(kind, archived=bool(arguments.get("archived")))
+            return {"items": self._visible(items, actor) if kind == "artifacts" else items}
         if name == "get_catalog_item":
             kind, item_id = arguments["kind"], arguments["id"]
             if kind in {"agents", "workflows"}:
                 return {"id": item_id, "document": self.studio.definition(kind, item_id)}
-            return self.studio.catalog.get(kind, item_id, archived=bool(arguments.get("archived")))
+            record = self.studio.catalog.get(
+                kind, item_id, archived=bool(arguments.get("archived"))
+            )
+            return self._private(record, actor) if kind == "artifacts" else record
         if name == "list_runs":
             limit = int(arguments.get("limit", 25))
-            return {"items": self.studio.records("runs", limit=limit)}
+            return {"items": self._visible_records("runs", limit, actor)}
         if name == "get_run":
-            return self.studio.run(arguments["run_id"])
+            return self._private(self.studio.run(arguments["run_id"]), actor)
         if name == "start_run":
             target_kind = arguments["target_kind"]
             payload = {"task": arguments["task"]}
@@ -998,7 +1133,8 @@ class StudioMCPServer:
             "entrypoint_provide_input",
         }:
             entrypoint_id = arguments["entrypoint_id"]
-            record = self.studio.catalog.get("entrypoints", entrypoint_id)
+            # The task runs with the entrypoint owner's identity and credentials.
+            record = self._private(self.studio.catalog.get("entrypoints", entrypoint_id), actor)
             inner_name = name.removeprefix("entrypoint_")
             inner_args = {k: v for k, v in arguments.items() if k != "entrypoint_id"}
             inner = self.dispatch(
@@ -1015,10 +1151,11 @@ class StudioMCPServer:
             return inner["structuredContent"]
         if name == "list_evaluation_reports":
             limit = int(arguments.get("limit", 25))
-            return {"items": self.studio.records("evaluation-reports", limit=limit)}
+            return {"items": self._visible_records("evaluation-reports", limit, actor)}
         if name == "get_evaluation_report":
-            return self.studio._read(
-                self.studio._path("evaluation-reports", arguments["report_id"])
+            return self._private(
+                self.studio._read(self.studio._path("evaluation-reports", arguments["report_id"])),
+                actor,
             )
         if name == "list_linked_agents":
             return {"items": self._linked_agents_snapshot()}
@@ -1027,6 +1164,9 @@ class StudioMCPServer:
                 grantor=arguments.get("grantor"),
                 grantee=arguments.get("grantee"),
             )
+            member = self._member(actor)
+            if member and member["role"] != "owner":
+                grants = [g for g in grants if member["nexus_id"] in {g.grantor, g.grantee}]
             if not arguments.get("include_expired"):
                 now = datetime.now(tz=UTC)
                 grants = [g for g in grants if g.is_active(now)]
@@ -1037,6 +1177,8 @@ class StudioMCPServer:
             scopes = [str(s).strip() for s in arguments["scopes"] if isinstance(s, str) and s.strip()]
             if not grantor or not grantee or not scopes or len(scopes) != len(arguments["scopes"]):
                 raise ValueError("grantor, grantee, and non-empty scopes are required")
+            # Only the account that owns the credentials can lend them out.
+            self._assert_grant_party(actor, grantor)
             has_exp = arguments.get("expires_at") is not None
             has_ttl = arguments.get("ttl_seconds") is not None
             if has_exp and has_ttl:
@@ -1058,11 +1200,17 @@ class StudioMCPServer:
             }
             if arguments.get("grant_id"):
                 kwargs["grant_id"] = str(arguments["grant_id"]).strip()
+                existing = run_as_authority.grants.get(kwargs["grant_id"])
+                if existing:
+                    self._assert_grant_party(actor, existing.grantor)
             grant = DelegationGrant(**kwargs)
             run_as_authority.grants.add(grant)
             return {"grant": self._serialize_grant(grant)}
         if name == "revoke_run_as_grant":
             grant_id = str(arguments["grant_id"]).strip()
+            existing = run_as_authority.grants.get(grant_id)
+            if existing:
+                self._assert_grant_party(actor, existing.grantor, existing.grantee)
             return {"grant_id": grant_id, "revoked": run_as_authority.grants.revoke(grant_id)}
         if name == "linkedin_auth_status":
             from nexus.connectors.linkedin import linkedin_connector_service
@@ -1074,6 +1222,7 @@ class StudioMCPServer:
                 actor_kind="agent",
                 scopes=frozenset({"linkedin.auth_status.read"}),
             )
+            self._assert_connector_account(ctx, "linkedin", "auth_status.read", actor)
             status = linkedin_connector_service.get_auth_status(nexus_id=nexus_id, run_as=ctx)
             return {
                 "nexus_id": status.nexus_id,
@@ -1087,10 +1236,24 @@ class StudioMCPServer:
         if name == "linkedin_publish":
             from nexus.core.social_publish_linkedin import publish_linkedin_text
 
+            nexus_id = arguments.get("nexus_id")
+            if self._member(actor):
+                nexus_id = str(nexus_id or principal_id)
+                self._assert_connector_account(
+                    RunAsContext(
+                        principal_id=str(principal_id),
+                        acting_for=nexus_id,
+                        actor_kind="agent",
+                        scopes=frozenset({"linkedin.connection.use"}),
+                    ),
+                    "linkedin",
+                    "connection.use",
+                    actor,
+                )
             return publish_linkedin_text(
                 content=arguments["content"],
                 campaign_id=arguments["campaign_id"],
-                nexus_id=arguments.get("nexus_id"),
+                nexus_id=nexus_id,
                 dry_run=bool(arguments.get("dry_run", True)),
                 idempotency_key=arguments.get("idempotency_key"),
                 principal_id=principal_id,
@@ -1185,6 +1348,8 @@ class StudioMCPServer:
                 ),
             )
         if name == "get_cancel_status":
+            if self._member(actor):
+                self._private(self.studio.run(arguments["run_id"]), actor)
             return {"cancellation": self.studio.cancel_registry.get(arguments["run_id"])}
         if name == "guardrails_status":
             return self.studio.guardrails.status()
@@ -1208,8 +1373,21 @@ class StudioMCPServer:
                 for k in ("id", "name", "description", "data")
                 if k in arguments
             }
-            return self.studio.catalog.save(arguments["kind"], payload)
+            kind, member = arguments["kind"], self._member(actor)
+            if member:
+                payload["requester_nexus_id"] = member["nexus_id"]
+                if (
+                    kind == "artifacts"
+                    and payload.get("id")
+                    and self.studio.catalog._path(kind, payload["id"]).exists()
+                ):
+                    self._private(self.studio.catalog.get(kind, payload["id"], archived=True), actor)
+            return self.studio.catalog.save(kind, payload)
         if name == "archive_catalog_item":
+            if arguments["kind"] == "artifacts":
+                self._private(
+                    self.studio.catalog.get("artifacts", arguments["id"], archived=True), actor
+                )
             revision = arguments.get("revision")
             if revision is None:
                 revision = self.studio.catalog.get(
@@ -1220,9 +1398,12 @@ class StudioMCPServer:
             )
         raise A2AError(-32602, "Tool not found")
 
-    def _list_resources(self):
+    def _list_resources(self, actor=None):
+        from nexus.core.studio_team import ROLES
+
+        member = self._member(actor)
         resources = []
-        for art in self.studio.catalog.list("artifacts"):
+        for art in self._visible(self.studio.catalog.list("artifacts"), actor):
             resources.append(
                 {
                     "uri": f"studio://artifacts/{art['id']}",
@@ -1231,7 +1412,9 @@ class StudioMCPServer:
                     "mimeType": "text/plain",
                 }
             )
-        for vol in self.studio.volumes.list_volumes():
+        volume_role = UNIFIED_TOOL_ROLES["volume_list_files"]
+        may_read_volumes = not member or ROLES[member["role"]] >= ROLES[volume_role]
+        for vol in self.studio.volumes.list_volumes() if may_read_volumes else ():
             for item in self.studio.volumes.list_files(vol["name"]):
                 resources.append(
                     {
@@ -1242,11 +1425,11 @@ class StudioMCPServer:
                 )
         return {"resources": resources}
 
-    def _read_resource(self, uri, *, principal_id):
+    def _read_resource(self, uri, *, principal_id, actor=None):
         uri = str(uri or "").strip()
         if uri.startswith("studio://artifacts/"):
             artifact_id = uri.removeprefix("studio://artifacts/").strip()
-            art = self.studio.catalog.get("artifacts", artifact_id)
+            art = self._private(self.studio.catalog.get("artifacts", artifact_id), actor)
             data = art.get("data") or {}
             if "content_base64" in data or ("store_id" in data and "blob_key" in data):
                 raw = self.studio.artifacts.get(art)
@@ -1274,6 +1457,7 @@ class StudioMCPServer:
             rest = uri.removeprefix("studio://volumes/")
             if "/" not in rest:
                 raise A2AError(-32602, "Volume resource URI must include volume and path")
+            self._require_role(actor, UNIFIED_TOOL_ROLES["volume_read_file"], "Reading volumes")
             vol_name, rel_path = rest.split("/", 1)
             ctx = RunAsContext.self_service(
                 str(principal_id or "mcp-operator"), ["volume.read"], actor_kind="agent"
@@ -1369,9 +1553,16 @@ class StudioMCPServer:
         if method == "ping":
             return {}
         if method == "resources/list":
-            return self._list_resources()
+            return self._list_resources(actor)
         if method == "resources/read":
-            return self._read_resource(params.get("uri"), principal_id=principal_id)
+            try:
+                return self._read_resource(
+                    params.get("uri"), principal_id=principal_id, actor=actor
+                )
+            except PermissionError as exc:
+                raise A2AError(-32003, str(exc)) from None
+            except FileNotFoundError:
+                raise A2AError(-32002, "Resource not found") from None
         if method == "prompts/list":
             return self._list_prompts()
         if method == "prompts/get":

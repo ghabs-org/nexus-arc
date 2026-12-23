@@ -14,15 +14,15 @@ def clip_message_text(text: str, limit: int, suffix: str = "\n\n[truncated]") ->
         text: The text to potentially truncate.
         limit: The maximum character count allowed.
         suffix: The string to append if truncation occurs.
-    """
+    """  # noqa: W293
     if not text or len(text) <= limit:
         return text
-    
+
     budget = max(0, limit - len(suffix))
     clipped = text[:budget].rstrip()
-    
+
     logger.debug(
-        "Clipped message from %d to %d chars (limit=%d)", 
+        "Clipped message from %d to %d chars (limit=%d)",
         len(text), len(clipped) + len(suffix), limit
     )
     return f"{clipped}{suffix}"
@@ -34,7 +34,7 @@ def flatten_markdown_table(text: str) -> str:
     
     Useful for chat platforms like Telegram or Discord that do not natively 
     render Markdown tables properly.
-    """
+    """  # noqa: W291, W293
     def _is_table_separator(line: str) -> bool:
         parts = [p.strip() for p in line.strip().strip("|").split("|")]
         return bool(parts) and all(p and re.fullmatch(r"[:\- ]+", p) for p in parts)
@@ -49,7 +49,7 @@ def flatten_markdown_table(text: str) -> str:
         rows = [_parse_table_row(row) for row in block[2:]]
         if not headers or not rows:
             return block
-        
+
         converted: list[str] = []
         for row in rows:
             pairs = []
@@ -79,7 +79,7 @@ def flatten_markdown_table(text: str) -> str:
             continue
         out_lines.append(line)
         i += 1
-    
+
     return "\n".join(out_lines)
 
 

@@ -57,7 +57,7 @@ def is_autofix_candidate(
 ) -> bool:
     """Return True when a step likely represents autofix behavior."""
     step = str(step_name or "").strip().lower()
-    agent = str(agent_type or "").strip().lower()
+    str(agent_type or "").strip().lower()
 
     if any(keyword in step for keyword in _AUTOFIX_KEYWORDS):
         return True

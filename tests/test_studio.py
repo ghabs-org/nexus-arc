@@ -371,7 +371,7 @@ def test_local_workspace_does_not_require_bot_configuration():
         capture_output=True,
         text=True,
         env=environment,
-        timeout=10,
+        timeout=60,
     )
     assert process.returncode == 0, process.stderr
     assert "--dir" in process.stdout

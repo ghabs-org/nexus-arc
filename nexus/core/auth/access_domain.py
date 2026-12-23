@@ -6,7 +6,7 @@ import logging
 import os
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Any, Optional, cast
+from typing import Any, cast
 from urllib.parse import quote_plus
 
 import requests
@@ -244,7 +244,7 @@ def _gitlab_base_url() -> str:
     return str(os.getenv("NEXUS_GITLAB_BASE_URL", os.getenv("GITLAB_BASE_URL", "https://gitlab.com"))).strip().rstrip("/")
 
 
-def _auth_key_version(record: Optional[CredentialRecord] = None) -> int:
+def _auth_key_version(record: CredentialRecord | None = None) -> int:
     if record and isinstance(record.key_version, int) and int(record.key_version) > 0:
         return int(record.key_version)
     raw = os.getenv("NEXUS_CREDENTIALS_KEY_VERSION", "1")

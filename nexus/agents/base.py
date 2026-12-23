@@ -90,7 +90,7 @@ async def run_child(
         return await agent.run(context)
     try:
         return await asyncio.wait_for(agent.run(context), timeout=budget)
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.warning("Agent '%s' timed out after %ss", agent.name, budget)
         return AgentOutput(
             content="",

@@ -34,18 +34,18 @@ from nexus.core.auth.execution_env_resolver import (
 )
 from nexus.core.config import (
     BASE_DIR,
+    NEXUS_STORAGE_BACKEND,
     NEXUS_WEBHOOK_INTERNAL_URL,
     ORCHESTRATOR_CONFIG,
-    NEXUS_STORAGE_BACKEND,
     PROJECT_CONFIG,
     WEBHOOK_PORT,
     get_default_project,
-    get_repo_branch,
-    get_system_operations,
-    get_repo,
-    get_repos,
     get_nexus_dir_name,
     get_project_platform,
+    get_repo,
+    get_repo_branch,
+    get_repos,
+    get_system_operations,
     get_tasks_logs_dir,
 )
 from nexus.core.execution_mode import (
@@ -53,6 +53,7 @@ from nexus.core.execution_mode import (
     normalize_execution_mode,
     parse_execution_mode_from_text,
 )
+
 # Nexus Core framework imports
 from nexus.core.guards import LaunchGuard
 from nexus.core.inbox.inbox_repo_path_service import (
@@ -61,7 +62,7 @@ from nexus.core.inbox.inbox_repo_path_service import (
 from nexus.core.inbox.inbox_repo_path_service import (
     resolve_git_dir_for_repo as _resolve_git_dir_for_repo,
 )
-from nexus.core.integrations.notifications import notify_agent_completed, emit_alert
+from nexus.core.integrations.notifications import emit_alert, notify_agent_completed
 from nexus.core.orchestration.ai_orchestrator import get_orchestrator
 from nexus.core.orchestration.plugin_runtime import get_profiled_plugin
 from nexus.core.project.repo_utils import (
@@ -338,7 +339,7 @@ def _load_issue_body_from_project_repo(issue_number: str, preferred_repo: str | 
         if not platform:
             continue
 
-        issue = _run_coro_sync(lambda: platform.get_issue(issue_number))
+        issue = _run_coro_sync(lambda platform=platform: platform.get_issue(issue_number))
         if not issue:
             continue
 
@@ -1039,7 +1040,7 @@ def _start_agent_quota_watchdog(
                             "mode": mode,
                             "tool": new_tool,
                             "agent_type": agent_type,
-                            "execution_mode": resolved_execution_mode,
+                            "execution_mode": execution_mode,
                             "exclude_tools": _merge_excluded_tools(
                                 prev.get("exclude_tools", []), merged_exclusions
                             ),
@@ -1461,7 +1462,9 @@ def _find_workflow_step(
     data["__yaml_path"] = path
 
     try:
-        from nexus.core.workflow_engine.workflow_definition_loader import resolve_workflow_steps_list
+        from nexus.core.workflow_engine.workflow_definition_loader import (
+            resolve_workflow_steps_list,
+        )
     except Exception:
         return None
 
@@ -1571,7 +1574,7 @@ def _resolve_step_context_policy(
         ``include_audit_history`` – ``bool``
         ``audit_limit``           – ``int``
     """
-    _DEFAULTS = {
+    _DEFAULTS = {  # noqa: N806
         "context_policy": "standard",
         "require_api_discovery": True,
         "include_audit_history": True,
@@ -1594,7 +1597,9 @@ def _resolve_step_context_policy(
     data["__yaml_path"] = path
 
     try:
-        from nexus.core.workflow_engine.workflow_definition_loader import resolve_workflow_steps_list
+        from nexus.core.workflow_engine.workflow_definition_loader import (
+            resolve_workflow_steps_list,
+        )
     except Exception:
         return dict(_DEFAULTS)
 
@@ -1768,7 +1773,7 @@ def _build_agent_search_dirs(agents_dir: str) -> list:
     return dirs
 
 
-from nexus.core.execution import ExecutionEngine, find_agent_definition
+from nexus.core.execution import ExecutionEngine, find_agent_definition  # noqa: E402
 
 
 def _resolve_skill_name(agent_type: str) -> str:
@@ -1805,7 +1810,9 @@ def _ensure_agent_definition(
         yaml_path
     ):
         try:
-            from nexus.translators.to_copilot import translate_agent_to_copilot as translate_agent_to_md
+            from nexus.translators.to_copilot import (
+                translate_agent_to_copilot as translate_agent_to_md,
+            )
 
             md_content = translate_agent_to_md(yaml_path)
             if md_content:
@@ -2153,7 +2160,7 @@ def invoke_ai_agent(
         agent_env = {"GITHUB_TOKEN": token, "GITLAB_TOKEN": token}
 
     try:
-        from nexus.core.workspace import WorktreeProvisionError, WorkspaceManager
+        from nexus.core.workspace import WorkspaceManager, WorktreeProvisionError
 
         # Extract issue number for tracking
         issue_match = re.search(r"/issues/(\d+)", issue_url or "")
@@ -2453,7 +2460,7 @@ def invoke_ai_agent(
 
         issue_match = re.search(r"/issues/(\d+)", issue_url or "")
         issue_num = issue_match.group(1) if issue_match else "unknown"
-        message = str(e).lower()
+        str(e).lower()
         rate_limits = getattr(orchestrator, "_rate_limits", {})
         if isinstance(rate_limits, dict):
             for tool, info in rate_limits.items():

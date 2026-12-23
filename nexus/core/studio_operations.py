@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 import urllib.request
+from contextlib import closing
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
@@ -80,8 +81,8 @@ class StudioOperations:
             if isinstance(timeout, str):
                 try:
                     timeout = float(timeout)
-                except (ValueError, TypeError):
-                    raise ValueError("Decision call timeout must be 1–300 seconds")
+                except (ValueError, TypeError) as exc:
+                    raise ValueError("Decision call timeout must be 1–300 seconds") from exc
             if not finite(timeout, 1, 300):
                 raise ValueError("Decision call timeout must be 1–300 seconds")
             return {
@@ -509,7 +510,9 @@ class StudioOperations:
             path = (self.studio.root / data["path"]).resolve()
             if not path.is_relative_to(self.studio.root) or not path.is_file():
                 raise ValueError("Database file must exist inside the workspace")
-            with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3) as connection:
+            with closing(
+                sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=3)
+            ) as connection:
                 allowed = {
                     sqlite3.SQLITE_SELECT,
                     sqlite3.SQLITE_READ,
@@ -581,7 +584,6 @@ class StudioOperations:
         from copy import deepcopy
 
         from nexus.connectors.run_as import RunAsContext, run_as_authority
-        from nexus.core.studio_graph import StudioPausedError
         from nexus.core.trace_context import current_trace_id, trace_span
 
         requester = payload.get("requester_nexus_id")
@@ -635,7 +637,6 @@ class StudioOperations:
         payload = progress["payload"]
         suite = payload["suite_snapshot"]
         target = suite["data"]
-        from nexus.core.studio_experiments import summarize
 
         settings = payload.get(
             "_experiment_settings", {"repeats": 1, "threshold": 1, "enforce": False}

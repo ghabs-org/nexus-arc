@@ -33,8 +33,8 @@ async function api(path, body, method){
 function providerName(id){if(id==="whisper-api")return "Whisper API";if(id==="publishing")return "Publishing adapter";if(id==="agent-delegation")return "Agent delegation";return id==="local-tool"?"Local tool":state.providers.find(p=>p.id===id)?.name || id;}
 function badge(text, kind=""){return `<span class="badge ${escapeHtml(kind)}">${escapeHtml(text)}</span>`;}
 function providerOptions(selected="codex", optional=false, allowAuto=false){return (optional?'<option value="">Use each agent’s provider</option>':"")+(allowAuto&&state.capabilities?.model_router?`<option value="auto" ${selected==="auto"?"selected":""}>Auto (model router)</option>`:"")+state.providers.map(p=>`<option value="${escapeHtml(p.id)}" ${p.id===selected?"selected":""}>${escapeHtml(p.name)}${p.configured?"":" · setup needed"}</option>`).join("");}
-function effortOptions(selected=""){return [["","Default"],["low","Low"],["medium","Medium"],["high","High"],["xhigh","Extra high"],["max","Max"]].map(([val,label])=>`<option value="${val}" ${val===selected?"selected":""}>${label}</option>`).join("");}
-function empty(title,copy,action,label){return `<div class="empty-state"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(copy)}</p>${action?`<button data-action="${action}">${escapeHtml(label)}</button>`:""}</div>`;}
+function effortOptions(selected=""){return [["","Default"],["low","Low"],["medium","Medium"],["high","High"],["xhigh","Extra high"],["max","Max"]].map(([val,label])=>`<option value="${escapeHtml(val)}" ${val===selected?"selected":""}>${escapeHtml(label)}</option>`).join("");}
+function empty(title,copy,action,label){return `<div class="empty-state"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(copy)}</p>${action?`<button data-action="${escapeHtml(action)}">${escapeHtml(label)}</button>`:""}</div>`;}
 function view(){const name=location.hash.slice(1).split("/")[0]||"chat";if(["connectors","entrypoints","schedules","evaluations","datasets","evaluators","experiments","models","externalagents","decisionmodels","skills","artifacts","toolsets","prompts"].includes(name))return "library";return ["chat","agents","workflows","providers","tools","activity","inbox","quick-build","library","workspace","workbench","projects","feedback","sharing","files","assistant"].includes(name)?name:"chat";}
 function showView(){if(!$("team-login").hidden)return;if(typeof syncNotificationOptInUI==="function")syncNotificationOptInUI();const name=view();document.querySelectorAll(".view").forEach(section=>section.hidden=section.id!==`view-${name}`);const hashBase=location.hash.slice(1).split("/")[0];const targetNav=document.querySelector(`nav a[href="#${hashBase}"]`);document.querySelectorAll("nav a").forEach(a=>a.classList.toggle("active",targetNav?a===targetNav:a.getAttribute("href")===`#${name}`));const titles={files:"Workspace files",assistant:"Studio assistant",projects:"Knowledge projects",feedback:"Response feedback",sharing:"Conversation sharing",inbox:"Approval inbox",workbench:"Workspace tools",workspace:"Workspace & runtime",library:"Library","quick-build":"Quick Build",chat:"Conversations",agents:"Agents",workflows:"Workflows",providers:"Providers & models",tools:"Tools",activity:"Activity"};const libraryTitles={experiments:"Experiment Lab",externalagents:"External agents",decisionmodels:"Decision models",evaluations:"Evaluations",datasets:"Datasets",evaluators:"Evaluators",schedules:"Schedules",connectors:"Connectors",entrypoints:"Entrypoints",models:"Models"};$("view-title").textContent=(name==="library"&&libraryTitles[hashBase])||titles[name]||"Conversations";if(name==="tools")api("/api/tools").then(data=>{state.tools=data.items;renderTools();}).catch(error=>notify(error.message));if(name==="agents"||name==="quick-build")loadSkills().catch(()=>{});if(name==="activity")refreshRuns().catch(error=>notify(error.message));if(name==="chat")loadKnowledgeProjects().catch(()=>{});if(name==="chat"&&typeof renderChatArtifacts==="function")renderChatArtifacts();}
 function agentOptions(selected=""){
@@ -320,7 +320,7 @@ function renderGlobalSearchResults(results, query=""){
     if(!items.length)return;
     html+=`<div class="global-search-group-title">${escapeHtml(title)}</div>`;
     items.forEach(item=>{
-      html+=`<button type="button" class="global-search-item" data-search-kind="${kind}" data-search-id="${escapeHtml(item.id)}">${badge(badgeType)}<div class="global-search-item-meta"><span class="global-search-item-name">${escapeHtml(item.name||item.title||item.id)}</span>${item.desc?`<span class="global-search-item-desc">${escapeHtml(item.desc)}</span>`:""}</div></button>`;
+      html+=`<button type="button" class="global-search-item" data-search-kind="${escapeHtml(kind)}" data-search-id="${escapeHtml(item.id)}">${badge(badgeType)}<div class="global-search-item-meta"><span class="global-search-item-name">${escapeHtml(item.name||item.title||item.id)}</span>${item.desc?`<span class="global-search-item-desc">${escapeHtml(item.desc)}</span>`:""}</div></button>`;
     });
   };
   appendSection("Pages", results.pages, "page", "PAGE");
@@ -747,7 +747,7 @@ function desktopProviderSignin(provider){
   const nativeId=({codex:"codex","claude-code":"claude",agy:"agy"})[provider.id];
   if(typeof nativeId!=="string")return "";
   const connected=provider.authentication?.state==="signed-in";
-  return `<a class="button-link provider-signin" href="/__nexus_desktop__/provider-login/${nativeId}" aria-label="${connected?"Reconnect":"Sign in to"} ${escapeHtml(provider.name)} on this Mac">${connected?"Reconnect":"Sign in"}</a>`;
+  return `<a class="button-link provider-signin" href="/__nexus_desktop__/provider-login/${escapeHtml(nativeId)}" aria-label="${connected?"Reconnect":"Sign in to"} ${escapeHtml(provider.name)} on this Mac">${connected?"Reconnect":"Sign in"}</a>`;
 }
 function teamProviderSignin(provider){
   if(state.mode!=="team"||!provider||typeof provider.id!=="string")return "";
@@ -755,17 +755,17 @@ function teamProviderSignin(provider){
   if(typeof subscription==="string"){
     const label=provider.configured?"Reconnect":"Sign in";
     const href=`/auth/subscription?provider=${encodeURIComponent(subscription)}&next=%2F%23providers`;
-    return `<a class="button-link provider-signin" href="${href}" aria-label="${label} ${escapeHtml(provider.name)} on your Nexus account">${label}</a>`;
+    return `<a class="button-link provider-signin" href="${href}" aria-label="${escapeHtml(label)} ${escapeHtml(provider.name)} on your Nexus account">${escapeHtml(label)}</a>`;
   }
   const setupAccount=({copilot:"copilot-h",opencode:"opencode-h"})[provider.id];
   if(typeof setupAccount==="string"){
     const label=provider.id==="opencode"?(provider.configured?"Update key":"Set up key"):(provider.configured?"Reconnect":"Connect");
     const href=`/auth/setup?connection=${encodeURIComponent(provider.id)}&next=%2F%23providers#${setupAccount}`;
-    return `<a class="button-link provider-signin" href="${href}" aria-label="${label} for ${escapeHtml(provider.name)} on your Nexus account">${label}</a>`;
+    return `<a class="button-link provider-signin" href="${href}" aria-label="${escapeHtml(label)} for ${escapeHtml(provider.name)} on your Nexus account">${escapeHtml(label)}</a>`;
   }
   if(provider.kind==="api"&&(provider.id==="openai"||provider.id==="claude")){
     const label=provider.configured?"Update key":"Set up key";
-    return `<a class="button-link provider-signin" href="/auth/setup#keys-h" aria-label="${label} for ${escapeHtml(provider.name)} on your Nexus account">${label}</a>`;
+    return `<a class="button-link provider-signin" href="/auth/setup#keys-h" aria-label="${escapeHtml(label)} for ${escapeHtml(provider.name)} on your Nexus account">${escapeHtml(label)}</a>`;
   }
   return "";
 }
@@ -995,10 +995,12 @@ let recoveryKey="";
 function saveWatchedRuns(){if(!recoveryKey)return;try{sessionStorage.setItem(recoveryKey,JSON.stringify([...watchedRuns.keys()].slice(0,100)));}catch{}}
 function connectionStatus(){const offline=navigator.onLine===false;$("connection-status").hidden=!offline&&(!disconnectedRuns.size||!$("team-login").hidden);$("connection-message").textContent=offline?"You’re offline. Runs may still be working on the server.":disconnectedRuns.has("bootstrap")?"Workspace unavailable. Reconnecting…":"Connection interrupted. Reconnecting to your runs…";}
 function waitForConnection(delay){return new Promise(resolve=>{const timer=setTimeout(done,delay);function done(){clearTimeout(timer);window.removeEventListener("studio-reconnect",done);resolve();}window.addEventListener("studio-reconnect",done,{once:true});});}
+// Follow a changing run closely, and a quiet one at a tenth of the time it has been quiet.
+function runPollDelay(quietFor,hidden){return Math.max(hidden?4000:750,Math.min(5000,quietFor/10));}
 async function pollRun(runId,onUpdate=()=>{}){
   if(watchedRuns.has(runId)){const monitor=watchedRuns.get(runId);monitor.listeners.add(onUpdate);if(monitor.last)onUpdate(monitor.last);return monitor.promise;}
   const monitor={listeners:new Set([onUpdate]),last:null,promise:null};watchedRuns.set(runId,monitor);saveWatchedRuns();
-  monitor.promise=(async()=>{let failures=0;try{while(true){let run;try{run=await api(`/api/runs/${encodeURIComponent(runId)}`);}catch(error){if(!error.retryable)throw error;failures++;disconnectedRuns.add(runId);connectionStatus();await waitForConnection(Math.min(15000,1000*2**Math.min(failures-1,4)));continue;}if(failures)window.dispatchEvent(new Event("studio-connection-restored"));failures=0;disconnectedRuns.delete(runId);connectionStatus();monitor.last=run;for(const listener of monitor.listeners){try{listener(run);}catch(error){console.error("Run display failed",error);}}if(!["running","queued"].includes(run.status)){if(typeof dispatchRunNotification==="function"){if(run.status==="completed")dispatchRunNotification(run,"completed");else if(run.status==="failed"||run.error)dispatchRunNotification(run,"failed");else if(run.status==="waiting"){if(run.awaiting_approval?.length)dispatchRunNotification(run,"awaiting_approval");if(run.awaiting_input?.length)dispatchRunNotification(run,"awaiting_input");}}if(!["completed","waiting","cancelled"].includes(run.status)){const error=new Error(run.error||`Run ${run.status}`);error.run=run;throw error;}return run;}await waitForConnection(document.hidden?4000:750);}}
+  monitor.promise=(async()=>{let failures=0,seen="",changedAt=Date.now();try{while(true){let run;try{run=await api(`/api/runs/${encodeURIComponent(runId)}`);}catch(error){if(!error.retryable)throw error;failures++;disconnectedRuns.add(runId);connectionStatus();await waitForConnection(Math.min(15000,1000*2**Math.min(failures-1,4)));continue;}if(failures)window.dispatchEvent(new Event("studio-connection-restored"));failures=0;disconnectedRuns.delete(runId);connectionStatus();monitor.last=run;for(const listener of monitor.listeners){try{listener(run);}catch(error){console.error("Run display failed",error);}}if(!["running","queued"].includes(run.status)){if(typeof dispatchRunNotification==="function"){if(run.status==="completed")dispatchRunNotification(run,"completed");else if(run.status==="failed"||run.error)dispatchRunNotification(run,"failed");else if(run.status==="waiting"){if(run.awaiting_approval?.length)dispatchRunNotification(run,"awaiting_approval");if(run.awaiting_input?.length)dispatchRunNotification(run,"awaiting_input");}}if(!["completed","waiting","cancelled"].includes(run.status)){const error=new Error(run.error||`Run ${run.status}`);error.run=run;throw error;}return run;}const current=JSON.stringify(run);if(current!==seen){seen=current;changedAt=Date.now();}await waitForConnection(runPollDelay(Date.now()-changedAt,document.hidden));}}
     finally{watchedRuns.delete(runId);disconnectedRuns.delete(runId);saveWatchedRuns();connectionStatus();}})();return monitor.promise;
 }
 const watchRun=pollRun;
@@ -1048,7 +1050,7 @@ async function sendMessage(event){
   }catch(error){if(typeof NexusDrafts!=="undefined")NexusDrafts.failed(draftTicket);reply.classList.add("error");renderRunMessage(reply,{status:"failed",provider:payload.provider,output:body.dataset.renderedText||"",error:error.message});}
   finally{state.busy=false;$("send-message").disabled=false;if(typeof NexusDrafts!=="undefined")NexusDrafts.settled("chat");refreshRuns().catch(()=>{});}
 }
-function inputField(name,label,value="",type="text"){return `<label>${label}<input name="${name}" type="${type}" value="${escapeHtml(value)}" ${["name","task"].includes(name)?"required":""}></label>`;}
+function inputField(name,label,value="",type="text"){return `<label>${escapeHtml(label)}<input name="${escapeHtml(name)}" type="${type}" value="${escapeHtml(value)}" ${["name","task"].includes(name)?"required":""}></label>`;}
 async function openEditor(kind,identity){
   if(kind==="agent"||kind==="agent-edit"){
     await Promise.all([

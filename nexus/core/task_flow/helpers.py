@@ -5,8 +5,14 @@ from __future__ import annotations
 import logging
 
 from nexus.core.auth.execution_env_resolver import resolve_requester_git_token_for_issue
-from nexus.core.config import BASE_DIR, NEXUS_CORE_STORAGE_DIR, PROJECT_CONFIG, get_repo_branch
-from nexus.core.config import get_tasks_active_dir, get_tasks_closed_dir
+from nexus.core.config import (
+    BASE_DIR,
+    NEXUS_CORE_STORAGE_DIR,
+    PROJECT_CONFIG,
+    get_repo_branch,
+    get_tasks_active_dir,
+    get_tasks_closed_dir,
+)
 from nexus.core.inbox.inbox_repo_path_service import (
     resolve_git_dir,
     resolve_git_dir_for_repo,
@@ -15,18 +21,21 @@ from nexus.core.inbox.inbox_repo_path_service import (
 from nexus.core.inbox.inbox_sop_naming_service import get_sop_tier_for_task
 from nexus.core.integrations.notifications import send_notification
 from nexus.core.integrations.workflow_state_factory import get_workflow_state
+from nexus.core.issue_finalize import cleanup_worktree as _cleanup_worktree
+from nexus.core.issue_finalize import close_issue as _close_issue
+from nexus.core.issue_finalize import create_pr_from_changes as _create_pr_from_changes
+from nexus.core.issue_finalize import finalize_workflow as _finalize_workflow_core
+from nexus.core.issue_finalize import find_existing_pr as _find_existing_pr
+from nexus.core.issue_finalize import find_existing_pr_details as _find_existing_pr_details
+from nexus.core.issue_finalize import sync_existing_pr_changes as _sync_existing_pr_changes
 from nexus.core.issue_finalize import (
-    cleanup_worktree as _cleanup_worktree,
-    close_issue as _close_issue,
-    create_pr_from_changes as _create_pr_from_changes,
-    finalize_workflow as _finalize_workflow_core,
-    find_existing_pr as _find_existing_pr,
-    find_existing_pr_details as _find_existing_pr_details,
-    sync_existing_pr_changes as _sync_existing_pr_changes,
     verify_workflow_terminal_before_finalize as _verify_workflow_terminal_before_finalize,
 )
 from nexus.core.merge_queue import enqueue_merge_queue_prs
-from nexus.core.orchestration.plugin_runtime import get_workflow_policy_plugin, get_workflow_state_plugin
+from nexus.core.orchestration.plugin_runtime import (
+    get_workflow_policy_plugin,
+    get_workflow_state_plugin,
+)
 from nexus.core.runtime_mode import is_issue_process_running
 from nexus.core.task_archive import archive_closed_task_files
 from nexus.core.workflow_runtime.workflow_signal_sync import (
@@ -102,7 +111,7 @@ def finalize_workflow(
     def _resolve_git_dirs_for_project(project_name_arg: str) -> dict[str, str]:
         return resolve_git_dirs(
             project_name=str(project_name_arg),
-            get_repos=lambda name: list(((PROJECT_CONFIG.get(str(name), {}) or {}).get("git_repos") or [])),
+            get_repos=lambda name: list((PROJECT_CONFIG.get(str(name), {}) or {}).get("git_repos") or []),
             resolve_git_dir_for_repo=lambda name, repo_name: resolve_git_dir_for_repo(
                 project_name=str(name),
                 repo_name=str(repo_name),
