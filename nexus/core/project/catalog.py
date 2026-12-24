@@ -1,4 +1,4 @@
-from typing import Mapping
+from collections.abc import Mapping
 
 
 def iter_project_keys(*, project_config: dict) -> list[str]:

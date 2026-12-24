@@ -17,7 +17,7 @@ class TelegramNotificationPlugin(NotificationChannel):
 
     def __init__(self, config: dict[str, Any]):
         self.bot_token = config.get("bot_token", "")
-        self.chat_id = str(config.get("chat_id", ""))
+        self.chat_id = str(config.get("chat_id") or "")
         self.parse_mode = config.get("parse_mode", "Markdown")
         self.timeout = int(config.get("timeout", 10))
 

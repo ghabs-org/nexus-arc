@@ -12,6 +12,7 @@ Schema is created automatically on first use (``create_all``).
 """
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -19,6 +20,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from nexus.adapters.storage.base import StorageBackend
+from nexus.adapters.storage.locking import ExclusiveLock
 from nexus.core.completion import budget_completion_payload, build_completion_step_dedup_key
 from nexus.core.models import AuditEvent, Workflow, WorkflowState
 
@@ -195,6 +197,7 @@ class PostgreSQLStorageBackend(StorageBackend):
             engine_kwargs["pool_size"] = pool_size
 
         self._engine = sa.create_engine(dsn, **engine_kwargs)
+        self._lock_engine = sa.create_engine(dsn, poolclass=sa.pool.NullPool)
         self._session_factory: sessionmaker = sessionmaker(
             bind=self._engine, expire_on_commit=False
         )
@@ -210,6 +213,32 @@ class PostgreSQLStorageBackend(StorageBackend):
     # ------------------------------------------------------------------
     # StorageBackend interface
     # ------------------------------------------------------------------
+
+    def workflow_lock(self, workflow_id: str) -> ExclusiveLock:
+        """Exclusive access across every process using this database."""
+        if self._engine.dialect.name != "postgresql":
+            return super().workflow_lock(workflow_id)
+        digest = hashlib.sha256(f"nexus-workflow:{workflow_id}".encode()).digest()
+        number = int.from_bytes(digest[:8], "big", signed=True)
+
+        def acquire():
+            # Outside the pool: a holder still needs pooled connections to load
+            # and save. A transaction-level lock also works behind PgBouncer and
+            # ends with the connection if this process dies.
+            connection = self._lock_engine.connect()
+            try:
+                locked = connection.execute(
+                    sa.text("SELECT pg_try_advisory_xact_lock(:number)"), {"number": number}
+                ).scalar()
+            except BaseException:
+                connection.close()
+                raise
+            if locked:
+                return connection.close
+            connection.close()
+            return None
+
+        return ExclusiveLock(("postgres", id(self._engine), number), acquire, in_thread=True)
 
     async def save_workflow(self, workflow: Workflow) -> None:
         await asyncio.to_thread(self._sync_save_workflow, workflow)

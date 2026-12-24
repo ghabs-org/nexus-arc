@@ -70,6 +70,9 @@ class StructuredLogAuditBackend(StorageBackend):
 
     # --- Delegated Methods ---
 
+    def workflow_lock(self, workflow_id: str):
+        return self._backend.workflow_lock(workflow_id)
+
     async def save_workflow(self, workflow: Workflow) -> None:
         await self._backend.save_workflow(workflow)
 

@@ -1,10 +1,11 @@
 import subprocess
 import time
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from nexus.plugins.builtin.ai_runtime.provider_invokers.agent_invokers import (
-    _prepare_log_path,
     _launch_process_with_log,
+    _prepare_log_path,
 )
 from nexus.plugins.builtin.ai_runtime.provider_invokers.subprocess_utils import (
     run_cli_prompt,

@@ -192,7 +192,7 @@ class MetricsEngine:
     def get_agent_leaderboard(self, top_n: int = 10) -> list[AgentMetrics]:
         """Get top performing agents ranked by activity."""
         agent_list: list[AgentMetrics] = []
-        for agent_name, metrics in self.agent_metrics.items():
+        for _agent_name, metrics in self.agent_metrics.items():
             if metrics.launches > 0:
                 metrics.successes = max(0, metrics.launches - metrics.timeouts - metrics.failures)
                 agent_list.append(metrics)

@@ -6,6 +6,8 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
+PENDING_APPROVAL = "pending_approval"  # Metadata key of Workflow.pending_approval
+
 
 class WorkflowState(Enum):
     """Workflow execution state."""
@@ -43,6 +45,7 @@ class ApprovalGateType(Enum):
     PR_MERGE = "pr_merge"  # Blocks PR merge operations
     DEPLOYMENT = "deployment"  # Blocks deployment operations
     DATA_ACCESS = "data_access"  # Blocks sensitive data access
+    PUBLISH = "publish"  # Blocks social-media publish operations
     CUSTOM = "custom"  # Custom approval gate
 
 
@@ -74,6 +77,28 @@ class ApprovalGate:
             ),
         )
 
+    @staticmethod
+    def publish_gate() -> "ApprovalGate":
+        """Create a social-media publish approval gate.
+
+        Blocks deployer from executing live publish operations until the
+        reviewer and compliance agents have explicitly approved the content.
+        """
+        return ApprovalGate(
+            gate_type=ApprovalGateType.PUBLISH,
+            required=True,
+            tool_restrictions=["social:live_publish", "social:publish"],
+            approval_message=(
+                "🚨 **SOCIAL PUBLISH APPROVAL POLICY:**\n"
+                "❌ DO NOT execute live_publish before reviewer and compliance approval\n"
+                "❌ DO NOT call social:live_publish or social:publish directly\n"
+                "✅ Run dry_run validation first — fix all errors before proceeding\n"
+                "✅ Reviewer and compliance agents MUST approve content\n"
+                "✅ Regulated claims and unsafe prompts block this gate automatically\n"
+                "⚠️  Publishing non-compliant content may violate platform policies"
+            ),
+        )
+
 
 @dataclass
 class Agent:
@@ -82,7 +107,7 @@ class Agent:
     name: str
     display_name: str
     description: str
-    provider_preference: str | None = None  # "openai", "copilot", "gemini", etc.
+    provider_preference: str | None = None  # "openai", "copilot", etc.
     timeout: int = 600  # seconds
     max_retries: int = 3
     allowed_tools: list[str] = field(default_factory=list)  # Restricted sandbox tools, if any
@@ -114,6 +139,7 @@ class WorkflowStep:
     completed_at: datetime | None = None
     error: str | None = None
     retry_count: int = 0  # Number of retries attempted so far
+    retry_at: datetime | None = None  # Earliest time for the pending retry (backoff)
     require_human_approval: bool = False  # If this inline step specifically needs approval
     approval_gates: list[ApprovalGate] = field(default_factory=list)  # Approval gates for this step
     routes: list[dict[str, Any]] = field(
@@ -121,7 +147,7 @@ class WorkflowStep:
     )  # Router branch definitions (router steps only)
     on_success: str | None = None  # Named step (id) to activate after success
     final_step: bool = False  # Mark step as terminal for workflow completion
-    iteration: int = 0  # Times this step has been re-activated via a workflow goto
+    iteration: int = 0  # Times a loop has re-activated this step
     parallel_with: list[str] = field(default_factory=list)  # Step ids that run alongside this step
 
     def __str__(self) -> str:
@@ -130,6 +156,18 @@ class WorkflowStep:
     def has_approval_gate(self, gate_type: ApprovalGateType) -> bool:
         """Check if step has a specific approval gate type."""
         return any(gate.gate_type == gate_type and gate.required for gate in self.approval_gates)
+
+    @property
+    def needs_human_approval(self) -> bool:
+        """Whether a person must approve this step before it runs.
+
+        The pull request merge gate is excluded: it limits what an agent may do
+        during a step and applies to every step by default.
+        """
+        return self.require_human_approval or any(
+            gate.required and gate.gate_type != ApprovalGateType.PR_MERGE
+            for gate in self.approval_gates
+        )
 
     def get_approval_constraints(self) -> str:
         """Get combined approval constraint messages for all gates."""
@@ -166,6 +204,13 @@ class Workflow:
     metadata: dict[str, Any] = field(default_factory=dict)
     require_human_merge_approval: bool = True  # Workflow-level PR merge approval policy
     require_approval_for: list[str] = field(default_factory=list)  # Step IDs requiring human approval
+    # Why the engine ignored the last completion it was given. Never persisted.
+    completion_ignored: str | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def pending_approval(self) -> dict[str, Any] | None:
+        """The step waiting for a person: step_num, step_name, agent and requested_at."""
+        return (self.metadata or {}).get(PENDING_APPROVAL)
 
     def get_step(self, step_num: int) -> WorkflowStep | None:
         """Get step by number."""
@@ -205,7 +250,7 @@ class Workflow:
         workflow-level policies are applied to individual steps.
         """
         import os
-        
+
         strict_approvals = str(os.getenv("NEXUS_STRICT_APPROVALS", "false")).lower() == "true"
 
         if self.require_human_merge_approval:
@@ -226,8 +271,8 @@ class Workflow:
 
         for step in self.steps:
             needs_approval = (
-                strict_approvals 
-                or step.name in self.require_approval_for 
+                strict_approvals
+                or step.name in self.require_approval_for
                 or f"step_{step.step_num}" in self.require_approval_for
                 or getattr(step, "id", None) in self.require_approval_for
                 or step.require_human_approval

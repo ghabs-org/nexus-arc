@@ -1,3 +1,4 @@
+import os
 from typing import Any
 
 from nexus.core.command_visibility import is_command_visible
@@ -50,7 +51,7 @@ def build_help_text() -> str:
         "🤖 **Nexus Commands**\n\n"
         "Use /menu for a categorized, button-driven view.\n\n"
         "🔐 **Onboarding:**\n"
-        "/login [github|gitlab|codex|gemini|claude|copilot] - Link Git provider and configure AI credentials (Codex/Gemini/Claude/Copilot)\n"
+        "/login [github|gitlab|codex|claude|copilot] - Link Git provider and configure AI credentials (Codex/Claude/Copilot)\n"
         "/setup_status - Show onboarding and project-access readiness\n"
         "/whoami - Show your Telegram/Nexus identity mapping\n\n"
         "🗣️ **Chat & Strategy:**\n"
@@ -98,7 +99,7 @@ def build_help_text() -> str:
         "• /assign <project> <issue#> - Assign issue to yourself\n"
         "• /implement <project> <issue#> - Request AI Agent implementation\n"
         "• /prepare <project> <issue#> - Add AI Agent instructions\n"
-        "• /plan <project> <issue#> - Request a technical implementation plan\n\n"
+        "• /plan <project> <request> - Create a new planning task\n\n"
         "ℹ️ /help - Show this list"
     )
 
@@ -190,6 +191,9 @@ async def check_tool_health(
     logger,
     telegram_chat_id,
 ) -> None:
+    if os.getenv("NEXUS_STARTUP_TOOL_CHECK", "true").strip().lower() in {"0", "false", "no", "off"}:
+        logger.info("AI tool check skipped: agents do not run in this process's environment")
+        return
     unavailable: list[str] = []
     checked: list[str] = []
     for tool in ai_providers:

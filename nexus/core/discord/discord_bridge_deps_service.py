@@ -6,6 +6,7 @@ from typing import Any
 from nexus.adapters.git.utils import build_issue_url, resolve_repo
 from nexus.core.analytics.reporting import get_stats_report
 from nexus.core.audit_store import AuditStore
+from nexus.core.command_bridge.operator import BridgeOperatorService
 from nexus.core.completion import scan_for_completions
 from nexus.core.config import (
     AI_PERSONA,
@@ -15,17 +16,18 @@ from nexus.core.config import (
     NEXUS_FEATURE_REGISTRY_DEDUP_SIMILARITY,
     NEXUS_FEATURE_REGISTRY_ENABLED,
     NEXUS_FEATURE_REGISTRY_MAX_ITEMS_PER_PROJECT,
+    NEXUS_ROUTER_FEEDBACK_CONFIG,
     NEXUS_STORAGE_BACKEND,
     NEXUS_STORAGE_DSN,
     NEXUS_WORKFLOW_BACKEND,
     PROJECT_CONFIG,
     TELEGRAM_BOT_LOG_FILE,
-    get_default_repo,
     get_default_project,
+    get_default_repo,
     get_inbox_dir,
-    get_project_display_names,
     get_inbox_storage_backend,
     get_nexus_dir_name,
+    get_project_display_names,
     get_repo,
     get_repos,
     get_tasks_active_dir,
@@ -34,14 +36,20 @@ from nexus.core.config import (
     get_track_short_projects,
 )
 from nexus.core.error_handling import format_error_for_user
+from nexus.core.execution_mode import PLANNING_EXECUTION_MODE
 from nexus.core.feature_registry_service import FeatureRegistryService
 from nexus.core.git.direct_issue_plugin_service import (
     get_direct_issue_plugin as _svc_get_direct_issue_plugin,
 )
+from nexus.core.handlers.common_routing import extract_json_dict
 from nexus.core.handlers.feature_registry_command_handlers import FeatureRegistryCommandDeps
-from nexus.core.handlers.inbox_routing_handler import TYPES
+from nexus.core.handlers.inbox_routing_handler import (
+    TYPES,
+    process_inbox_task,
+    save_resolved_task,
+)
 from nexus.core.integrations.workflow_state_factory import get_workflow_state
-from nexus.core.memory import append_message, create_chat, get_chat_history
+from nexus.core.memory import append_message, create_chat, get_chat, get_chat_history
 from nexus.core.orchestration.ai_orchestrator import get_orchestrator
 from nexus.core.orchestration.nexus_core_helpers import get_workflow_definition_path
 from nexus.core.orchestration.plugin_runtime import (
@@ -68,14 +76,24 @@ from nexus.core.project.issue_command_deps import (
     project_repo as _svc_project_repo,
 )
 from nexus.core.project.key_utils import normalize_project_key_optional as _normalize_project_key
-from nexus.core.runtime.bridge import find_task_file_by_issue
-from nexus.core.runtime.bridge import get_retry_fuse_status
-from nexus.core.runtime.bridge import get_sop_tier_from_issue, invoke_ai_agent
-from nexus.core.runtime.bridge import workflow_pause_handler
-from nexus.core.runtime.bridge import workflow_resume_handler
-from nexus.core.runtime.bridge import workflow_stop_handler
+from nexus.core.runtime.bridge import (
+    find_task_file_by_issue,
+    get_retry_fuse_status,
+    get_sop_tier_from_issue,
+    invoke_ai_agent,
+    workflow_pause_handler,
+    workflow_resume_handler,
+    workflow_stop_handler,
+)
 from nexus.core.state_manager import HostStateManager
-from nexus.core.task_flow.helpers import normalize_agent_reference as _normalize_agent_reference, get_sop_tier
+from nexus.core.task_flow.helpers import get_sop_tier
+from nexus.core.task_flow.helpers import normalize_agent_reference as _normalize_agent_reference
+from nexus.core.telegram.telegram_handler_deps_service import (
+    build_feature_ideation_handler_deps as _svc_build_feature_ideation_handler_deps,
+)
+from nexus.core.telegram.telegram_handler_deps_service import (
+    build_hands_free_routing_handler_deps as _svc_build_hands_free_routing_handler_deps,
+)
 from nexus.core.telegram.telegram_handler_deps_service import (
     build_issue_handler_deps as _svc_build_issue_handler_deps,
 )
@@ -137,7 +155,10 @@ from nexus.core.telegram.telegram_workflow_probe_service import (
     get_expected_running_agent_from_workflow as _svc_get_expected_running_agent_from_workflow,
 )
 from nexus.core.user_manager import get_user_manager
-from nexus.core.workflow_runtime.workflow_control_service import kill_issue_agent, prepare_continue_context
+from nexus.core.workflow_runtime.workflow_control_service import (
+    kill_issue_agent,
+    prepare_continue_context,
+)
 from nexus.core.workflow_runtime.workflow_ops_service import (
     build_workflow_snapshot,
     fetch_workflow_state_snapshot,
@@ -159,6 +180,7 @@ _orchestrator = None
 _user_manager = None
 _tracked_issues: dict[str, Any] | None = None
 _feature_registry_service: FeatureRegistryService | None = None
+_bridge_operator_service: BridgeOperatorService | None = None
 
 _WORKFLOW_STATE_PLUGIN_KWARGS = {
     "storage_dir": NEXUS_CORE_STORAGE_DIR,
@@ -266,6 +288,15 @@ def _get_feature_registry_service() -> FeatureRegistryService:
             dedup_similarity=NEXUS_FEATURE_REGISTRY_DEDUP_SIMILARITY,
         )
     return _feature_registry_service
+
+
+def _get_bridge_operator_service() -> BridgeOperatorService:
+    global _bridge_operator_service
+    if _bridge_operator_service is None:
+        _bridge_operator_service = BridgeOperatorService(
+            workflow_state_plugin_kwargs=_WORKFLOW_STATE_PLUGIN_KWARGS
+        )
+    return _bridge_operator_service
 
 
 def get_issue_details(
@@ -482,7 +513,31 @@ def ops_bridge_deps(*, allowed_user_ids, prompt_project_selection, ensure_projec
             "platform_user_id": str(user_id),
             "nexus_id": str(_get_user_manager().resolve_nexus_id("discord", str(user_id)) or ""),
         },
+        run_doctor=lambda **kwargs: _get_bridge_operator_service().doctor(**kwargs),
     )
+
+
+async def _create_planning_task(
+    *,
+    text: str,
+    project_key: str,
+    message_id: str,
+    requester_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    system_ops = PROJECT_CONFIG.get("system_operations", {})
+    plan_agent = str(system_ops.get("plan") or system_ops.get("default") or "").strip()
+    orchestrator = get_orchestrator()
+    return await process_inbox_task(
+        text=text,
+        orchestrator=orchestrator,
+        message_id_or_unique_id=message_id,
+        project_hint=project_key,
+        requester_context=requester_context,
+        agent_type=plan_agent or None,
+        issue_labels=["agent:plan-requested"],
+        execution_mode=PLANNING_EXECUTION_MODE,
+    )
+
 
 
 def issue_bridge_deps(*, allowed_user_ids, prompt_project_selection, ensure_project_issue):
@@ -510,6 +565,44 @@ def issue_bridge_deps(*, allowed_user_ids, prompt_project_selection, ensure_proj
         default_issue_url=_default_issue_url,
         get_project_label=_get_project_label,
         track_short_projects=get_track_short_projects(),
+        create_planning_task=_create_planning_task,
+    )
+
+
+def hands_free_bridge_deps(*, requester_context_builder=None):
+    feature_ideation_deps = _svc_build_feature_ideation_handler_deps(
+        logger=logger,
+        allowed_user_ids=[],
+        projects=PROJECTS_MAP,
+        get_project_label=_get_project_label,
+        orchestrator=_get_orchestrator(),
+        base_dir=BASE_DIR,
+        project_config=PROJECT_CONFIG,
+        process_inbox_task=process_inbox_task,
+        requester_context_builder=requester_context_builder,
+        authorize_project=None,
+        feature_registry_service=_get_feature_registry_service(),
+        dedup_similarity=NEXUS_FEATURE_REGISTRY_DEDUP_SIMILARITY,
+    )
+    return _svc_build_hands_free_routing_handler_deps(
+        logger=logger,
+        orchestrator=_get_orchestrator(),
+        ai_persona=AI_PERSONA,
+        projects=PROJECTS_MAP,
+        extract_json_dict=extract_json_dict,
+        get_chat_history=get_chat_history,
+        append_message=append_message,
+        get_chat=get_chat,
+        process_inbox_task=process_inbox_task,
+        feature_ideation_deps=feature_ideation_deps,
+        normalize_project_key=_normalize_project_key,
+        save_resolved_task=save_resolved_task,
+        task_confirmation_mode=os.getenv("TASK_CONFIRMATION_MODE", "smart").strip().lower(),
+        requester_context_builder=requester_context_builder,
+        authorize_project=None,
+        base_dir=BASE_DIR,
+        project_config=PROJECT_CONFIG,
+        router_feedback_config=NEXUS_ROUTER_FEEDBACK_CONFIG,
     )
 
 

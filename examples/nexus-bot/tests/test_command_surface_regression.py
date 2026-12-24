@@ -9,7 +9,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 TELEGRAM_BOOTSTRAP_FILE = REPO_ROOT / "nexus" / "core" / "telegram" / "telegram_main_bootstrap_service.py"
 TELEGRAM_BOT_FILE = REPO_ROOT / "examples" / "nexus-bot" / "src" / "telegram_bot.py"
 DISCORD_BOT_FILE = REPO_ROOT / "examples" / "nexus-bot" / "src" / "discord_bot.py"
-INTERACTIVE_AGENT_FILE = REPO_ROOT / "examples" / "nexus-bot" / "src" / "interactive_agent.py"
+COMMAND_ROUTER_FILE = REPO_ROOT / "nexus" / "core" / "command_bridge" / "router.py"
 
 TELEGRAM_FRONTEND_ONLY_COMMANDS = {
     "login",
@@ -33,6 +33,7 @@ CENTRALIZED_INTERACTIVE_COMMANDS = {
     "chatagents",
     "comments",
     "continue",
+    "doctor",
     "direct",
     "forget",
     "fuse",
@@ -41,6 +42,7 @@ CENTRALIZED_INTERACTIVE_COMMANDS = {
     "logs",
     "logsfull",
     "myissues",
+    "new",
     "pause",
     "plan",
     "prepare",
@@ -51,11 +53,13 @@ CENTRALIZED_INTERACTIVE_COMMANDS = {
     "stats",
     "status",
     "stop",
+    "summary",
     "tail",
     "tailstop",
     "track",
     "tracked",
     "untrack",
+    "usage",
     "wfstate",
 }
 
@@ -145,6 +149,8 @@ def _extract_registered_plugin_commands(path: Path) -> list[str]:
             continue
         if not isinstance(node.func, ast.Attribute) or node.func.attr != "register_command":
             continue
+        if not isinstance(node.func.value, ast.Name) or node.func.value.id != "plugin":
+            continue
         if not node.args:
             continue
         command = _str_constant(node.args[0])
@@ -178,5 +184,23 @@ def test_discord_command_surface_matches_contract_and_frontend_extras():
 
 
 def test_centralized_interactive_command_surface_matches_expected_bridge_commands():
-    actual = _extract_registered_plugin_commands(INTERACTIVE_AGENT_FILE)
+    actual = _extract_registered_plugin_commands(COMMAND_ROUTER_FILE)
     _assert_command_surface_matches(actual, CENTRALIZED_INTERACTIVE_COMMANDS)
+
+
+def test_the_telegram_bot_has_a_handler_for_every_command():
+    """A missing handler only logs a warning at startup, and the command stays silent."""
+    specs = next(
+        node.value
+        for node in ast.walk(_parse_module(TELEGRAM_BOOTSTRAP_FILE))
+        if isinstance(node, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "command_specs" for t in node.targets)
+    )
+    wanted = {_str_constant(item.elts[1]) for item in specs.elts}
+    provided = {
+        _str_constant(key)
+        for node in ast.walk(_parse_module(TELEGRAM_BOT_FILE))
+        if isinstance(node, ast.Dict)
+        for key in node.keys
+    }
+    assert not wanted - provided

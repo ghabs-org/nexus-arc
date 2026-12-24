@@ -1,5 +1,6 @@
 import re
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 
 def extract_issue_number(issue_url: str | None) -> str | None:

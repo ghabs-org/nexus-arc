@@ -31,8 +31,10 @@ class GitHubPlatform(GitPlatform):
         """Check if gh CLI is installed and authenticated."""
         try:
             subprocess.run(["gh", "--version"], capture_output=True, check=True, timeout=5)
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            raise RuntimeError("gh CLI not found. Install from https://cli.github.com/")
+        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+            raise RuntimeError(
+                "gh CLI not found. Install from https://cli.github.com/"
+            ) from exc
 
     def _run_gh_command(self, args: list[str], timeout: int = 30) -> str:
         """Run gh CLI command and return stdout."""
@@ -54,10 +56,10 @@ class GitHubPlatform(GitPlatform):
         except subprocess.CalledProcessError as e:
             stderr = (e.stderr or "").strip()
             logger.error(f"gh command failed: {stderr}")
-            raise RuntimeError(f"GitHub CLI error: {stderr}")
-        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"GitHub CLI error: {stderr}") from e
+        except subprocess.TimeoutExpired as exc:
             logger.error(f"gh command timed out after {timeout}s")
-            raise RuntimeError("GitHub CLI command timed out")
+            raise RuntimeError("GitHub CLI command timed out") from exc
 
     async def list_open_issues(
         self,
@@ -271,6 +273,8 @@ class GitHubPlatform(GitPlatform):
                 [
                     "pr",
                     "list",
+                    "--state",
+                    "all",
                     "--search",
                     f"#{issue_token}",
                     "--json",
@@ -564,7 +568,7 @@ class GitHubPlatform(GitPlatform):
             ]
             output = self._run_gh_command(args, timeout=10)
             data = json.loads(output)
-            labels = [l.get("name", "") for l in data.get("labels", [])]
+            labels = [label.get("name", "") for label in data.get("labels", [])]
 
             for label in labels:
                 if label.startswith(label_prefix):

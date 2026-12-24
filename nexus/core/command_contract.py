@@ -34,6 +34,7 @@ TELEGRAM_COMMANDS: set[str] = {
     "reprocess",
     "reconcile",
     "continue",
+    "doctor",
     "forget",
     "kill",
     "pause",
@@ -49,6 +50,7 @@ TELEGRAM_COMMANDS: set[str] = {
     "feature_done",
     "feature_list",
     "feature_forget",
+    "sessions",
 }
 
 
@@ -77,6 +79,7 @@ DISCORD_COMMANDS: set[str] = {
     "reprocess",
     "reconcile",
     "continue",
+    "doctor",
     "forget",
     "kill",
     "pause",
@@ -109,9 +112,61 @@ REQUIRED_PARITY_COMMANDS: set[str] = {
 }
 
 
+BRIDGE_RENDER_MODES: set[str] = {
+    "text",
+    "rich",
+}
+
+
+BRIDGE_SESSION_CONTEXT_FIELDS: set[str] = {
+    "current_project",
+    "current_workflow_id",
+    "current_issue_ref",
+}
+
+
+OPENCLAW_BRIDGE_COMMANDS: set[str] = {
+    "active",
+    "agents",
+    "audit",
+    "chat",
+    "chatagents",
+    "continue",
+    "doctor",
+    "implement",
+    "kill",
+    "logs",
+    "myissues",
+    "new",
+    "pause",
+    "plan",
+    "prepare",
+    "reconcile",
+    "reprocess",
+    "respond",
+    "resume",
+    "stats",
+    "status",
+    "stop",
+    "summary",
+    "track",
+    "tracked",
+    "untrack",
+    "usage",
+    "wfstate",
+}
+
+
 PLATFORM_COMMANDS: dict[str, set[str]] = {
     "telegram": TELEGRAM_COMMANDS,
     "discord": DISCORD_COMMANDS,
+}
+
+
+# Commands that one platform has on purpose. They are not reported as drift.
+PLATFORM_ONLY_COMMANDS: dict[str, set[str]] = {
+    "telegram": {"sessions"},
+    "discord": set(),
 }
 
 
@@ -125,8 +180,8 @@ def get_command_parity_report() -> dict[str, set[str]]:
     telegram = set(PLATFORM_COMMANDS.get("telegram", set()))
     discord = set(PLATFORM_COMMANDS.get("discord", set()))
     return {
-        "telegram_only": telegram - discord,
-        "discord_only": discord - telegram,
+        "telegram_only": telegram - discord - PLATFORM_ONLY_COMMANDS["telegram"],
+        "discord_only": discord - telegram - PLATFORM_ONLY_COMMANDS["discord"],
         "shared": telegram & discord,
     }
 

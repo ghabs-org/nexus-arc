@@ -250,6 +250,8 @@ class CompletionSummary:
     alignment_summary: str = ""
     alignment_artifacts: list[str] = field(default_factory=list)
     comment_markdown: str = ""
+    trace_id: str = ""
+    run_as: str = ""
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -336,6 +338,14 @@ def build_completion_comment(completion: CompletionSummary) -> str:
         sections.append(f"**Step ID:** `{completion.step_id}`")
     if completion.step_num > 0:
         sections.append(f"**Step Num:** {completion.step_num}")
+
+    from nexus.core.trace_context import current_trace_id
+
+    resolved_trace = completion.trace_id or current_trace_id() or ""
+    if resolved_trace:
+        sections.append(f"**Trace ID:** `{resolved_trace}`")
+    if completion.run_as:
+        sections.append(f"**Run As:** `{completion.run_as}`")
 
     summary_text = _budget_text_field(
         completion.summary,

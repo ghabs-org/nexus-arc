@@ -77,6 +77,7 @@ def test_get_git_platform_returns_github_cli_when_transport_is_cli(monkeypatch):
     monkeypatch.setattr(nexus_core_helpers, "get_git_repo", lambda _project: "org/repo")
     monkeypatch.setenv("NEXUS_GIT_PLATFORM_TRANSPORT", "cli")
     monkeypatch.setenv("GITHUB_TOKEN", "ghp-test")
+    monkeypatch.setattr(GitHubCLIPlatform, "_check_gh_cli", lambda self: None)
 
     platform = nexus_core_helpers.get_git_platform(project_name="nexus")
 

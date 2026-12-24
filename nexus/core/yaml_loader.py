@@ -21,6 +21,7 @@ import yaml
 
 from nexus.core.models import Workflow
 from nexus.core.workflow import WorkflowDefinition
+from nexus.core.workflow_engine.workflow_definition_loader import condition_problems
 
 logger = logging.getLogger(__name__)
 
@@ -285,16 +286,8 @@ class YamlWorkflowLoader:
                     f"Step '{label}': 'on_success' references unknown step id '{on_success}'"
                 )
 
-            # condition must be syntactically valid Python
-            condition = step.get("condition")
-            if condition:
-                try:
-                    compile(str(condition), "<condition>", "eval")
-                except SyntaxError as exc:
-                    errors.append(
-                        f"Step '{label}': malformed 'condition' expression "
-                        f"'{condition}' — {exc}"
-                    )
+            # condition and route when: clauses must use the supported syntax
+            errors.extend(condition_problems(step, label))
 
             # retry_policy validation
             retry_policy = step.get("retry_policy")

@@ -178,7 +178,7 @@ async def test_process_inbox_task_generates_task_name_from_wrapped_response(tmp_
     assert "**Task Name:** adapter-configurable-persistence" in content
 
 
-def test_render_task_markdown_omits_sensitive_requester_fields():
+def test_render_task_markdown_keeps_only_the_account_of_the_requester():
     content = routing._render_task_markdown(
         project="nexus",
         task_type="feature",
@@ -192,6 +192,8 @@ def test_render_task_markdown_omits_sensitive_requester_fields():
         },
     )
 
-    assert "**Requester Nexus ID:**" not in content
+    # Needed to run the task for the requester; the chat identity is not.
+    assert "**Requester Nexus ID:** `31efac50-8610-4b4b-9129-6a48e96a110c`" in content
+    assert "47168736" not in content
     assert "**Requester Platform:**" not in content
     assert "**Requester Platform User ID:**" not in content

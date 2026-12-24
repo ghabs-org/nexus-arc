@@ -82,38 +82,52 @@ class AIOrchestrator:
         if not ranked_providers:
             return AgentResult(success=False, output="", error="No AI providers available")
 
-        # Try each provider in order
-        last_error = None
-        for provider in ranked_providers:
-            # Check availability
-            if not await provider.check_availability():
-                logger.info(f"Provider {provider.name} unavailable, trying next")
-                continue
+        # Try each provider in order via the shared dispatch/fallback core
+        from nexus.core.provider_dispatch import dispatch_with_fallback
 
-            try:
-                logger.info(f"Executing {agent_name} with provider {provider.name}")
-                result = await provider.execute_agent(context)
+        plan = [(provider.name, str(idx)) for idx, provider in enumerate(ranked_providers)]
 
-                if result.success:
-                    result.provider_used = provider.name
-                    return result
-                else:
-                    last_error = result.error
-                    logger.warning(f"Provider {provider.name} failed: {result.error}")
-                    if not self.fallback_enabled:
-                        return result
+        def _resolve(_name: str, idx: str | None) -> AIProvider:
+            return ranked_providers[int(idx or "0")]
 
-            except Exception as e:
-                last_error = str(e)
-                logger.error(f"Provider {provider.name} raised exception: {e}")
-                if not self.fallback_enabled:
+        async def _invoke(provider: AIProvider, _name: str, _idx: str | None) -> AgentResult:
+            logger.info(f"Executing {agent_name} with provider {provider.name}")
+            if not self.fallback_enabled:
+                try:
+                    result = await provider.execute_agent(context)
+                except Exception as exc:
+                    logger.error(f"Provider {provider.name} raised exception: {exc}")
                     return AgentResult(
-                        success=False, output="", error=str(e), provider_used=provider.name
+                        success=False, output="", error=str(exc), provider_used=provider.name
                     )
+            else:
+                result = await provider.execute_agent(context)
+            if result.success:
+                result.provider_used = provider.name
+            else:
+                logger.warning(f"Provider {provider.name} failed: {result.error}")
+            return result
+
+        def _on_error(name: str, _idx: str | None, exc: Exception) -> None:
+            logger.error(f"Provider {name} raised exception: {exc}")
+
+        outcome = await dispatch_with_fallback(
+            plan,
+            resolve_provider=_resolve,
+            invoke_provider=_invoke,
+            fallback_enabled=self.fallback_enabled,
+            fallback_on_limit=True,
+            fallback_on_error=self.fallback_enabled,
+            on_error=_on_error,
+        )
+        if outcome.result is not None:
+            return outcome.result
 
         # All providers failed
         return AgentResult(
-            success=False, output="", error=f"All providers failed. Last error: {last_error}"
+            success=False,
+            output="",
+            error=f"All providers failed. Last error: {outcome.last_error}",
         )
 
     def _inject_approval_constraints(self, prompt: str, tool_restrictions: list[str]) -> str:

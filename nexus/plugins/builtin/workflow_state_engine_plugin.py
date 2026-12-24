@@ -11,7 +11,7 @@ from typing import Any
 from nexus.adapters.registry import AdapterRegistry
 from nexus.adapters.storage.base import StorageBackend
 from nexus.core.idempotency import IdempotencyKey, IdempotencyLedger
-from nexus.core.models import StepStatus, WorkflowState
+from nexus.core.models import PENDING_APPROVAL, StepStatus, WorkflowState
 from nexus.core.workflow import WorkflowDefinition, WorkflowEngine
 from nexus.core.workflow_runtime.completion_errors import (
     CompletionSchemaError,
@@ -131,7 +131,35 @@ class WorkflowStateEnginePlugin:
         event_bus = self.config.get("event_bus")
         if callable(event_bus):
             event_bus = event_bus()
-        return WorkflowEngine(storage=self._build_storage(), event_bus=event_bus)
+        return WorkflowEngine(
+            storage=self._build_storage(),
+            event_bus=event_bus,
+            on_approval_required=self._announce_approval,
+        )
+
+    async def _announce_approval(self, workflow: Any, step: Any) -> None:
+        """Ask for the approval a workflow is now waiting for."""
+        await self.request_approval_gate(
+            workflow_id=workflow.id,
+            issue_number=str(workflow.metadata.get("issue_number") or ""),
+            step_num=step.step_num,
+            step_name=step.name,
+            agent_name=step.agent.name,
+            approvers=[],
+            approval_timeout=0,
+            project=str(workflow.metadata.get("project") or "nexus"),
+        )
+
+    async def repeat_approval_request(self, issue_number: str) -> bool:
+        """Send the approval request again. False when nothing waits for approval."""
+        workflow_id = self._resolve_workflow_id(issue_number)
+        workflow = await self._get_engine().get_workflow(workflow_id) if workflow_id else None
+        waiting = workflow.pending_approval if workflow else None
+        step = workflow.get_step(waiting["step_num"]) if waiting else None
+        if step is None:
+            return False
+        await self._announce_approval(workflow, step)
+        return True
 
     def _resolve_workflow_id(self, issue_number: str) -> str | None:
         if callable(self.issue_to_workflow_id):
@@ -545,6 +573,7 @@ class WorkflowStateEnginePlugin:
                 "created_at": workflow.created_at.isoformat() if workflow.created_at else None,
                 "updated_at": workflow.updated_at.isoformat() if workflow.updated_at else None,
                 "metadata": workflow.metadata,
+                "pending_approval": (workflow.metadata or {}).get(PENDING_APPROVAL),
                 "steps": [
                     {
                         "name": str(getattr(step, "name", "") or ""),
@@ -565,7 +594,9 @@ class WorkflowStateEnginePlugin:
             logger.error("Failed to read workflow status for issue #%s: %s", issue_number, exc)
             return None
 
-    async def approve_step(self, issue_number: str, approved_by: str) -> bool:
+    async def approve_step(
+        self, issue_number: str, approved_by: str, step_num: int | None = None
+    ) -> bool:
         """Approve pending step for workflow mapped to issue number."""
         workflow_id = self._resolve_workflow_id(issue_number)
         if not workflow_id:
@@ -573,7 +604,7 @@ class WorkflowStateEnginePlugin:
             return False
         try:
             engine = self._get_engine()
-            await engine.approve_step(workflow_id, approved_by=approved_by)
+            await engine.approve_step(workflow_id, approved_by=approved_by, step_num=step_num)
             self._run_callback("clear_pending_approval", issue_number)
             issue_num_int = self._issue_number_as_int(issue_number)
             if issue_num_int is not None:
@@ -589,7 +620,9 @@ class WorkflowStateEnginePlugin:
             logger.error("Failed to approve workflow for issue #%s: %s", issue_number, exc)
             return False
 
-    async def deny_step(self, issue_number: str, denied_by: str, reason: str) -> bool:
+    async def deny_step(
+        self, issue_number: str, denied_by: str, reason: str, step_num: int | None = None
+    ) -> bool:
         """Deny pending step for workflow mapped to issue number."""
         workflow_id = self._resolve_workflow_id(issue_number)
         if not workflow_id:
@@ -597,7 +630,9 @@ class WorkflowStateEnginePlugin:
             return False
         try:
             engine = self._get_engine()
-            await engine.deny_step(workflow_id, denied_by=denied_by, reason=reason)
+            await engine.deny_step(
+                workflow_id, denied_by=denied_by, reason=reason, step_num=step_num
+            )
             self._run_callback("clear_pending_approval", issue_number)
             issue_num_int = self._issue_number_as_int(issue_number)
             if issue_num_int is not None:
@@ -605,7 +640,7 @@ class WorkflowStateEnginePlugin:
                     "audit_log",
                     issue_num_int,
                     "APPROVAL_DENIED",
-                    f"by {denied_by}",
+                    f"by {denied_by}: {reason}" if reason else f"by {denied_by}",
                 )
             logger.info("Denied workflow step for %s by %s", workflow_id, denied_by)
             return True
@@ -867,7 +902,9 @@ class WorkflowStateEnginePlugin:
                 ledger.record(idem_key)
 
             if result is not None:
-                self._mark_completion_outcome(result, applied=True)
+                # Another process may have finished this step since it was read.
+                ignored = getattr(result, "completion_ignored", None)
+                self._mark_completion_outcome(result, applied=not ignored, reason=ignored or "")
             return result
 
     async def reset_to_agent_for_issue(self, issue_number: str, agent_ref: str) -> bool:
@@ -902,6 +939,11 @@ class WorkflowStateEnginePlugin:
             )
             return False
 
+        # A step that is already running was approved; anything else asks again.
+        needs_approval = engine.requires_approval(target_step) and not (
+            workflow.current_step == target_step.step_num
+            and target_step.status == StepStatus.RUNNING
+        )
         now = datetime.now(UTC)
         for step in workflow.steps:
             if step.step_num < target_step.step_num:
@@ -926,10 +968,16 @@ class WorkflowStateEnginePlugin:
                 step.iteration = 0
 
         workflow.state = WorkflowState.RUNNING
+        workflow.metadata.pop(PENDING_APPROVAL, None)
         workflow.current_step = target_step.step_num
         workflow.completed_at = None
         workflow.updated_at = now
+        callbacks: list = []
+        if needs_approval:
+            await engine.hold_for_approval(workflow, target_step, callbacks)
         await engine.storage.save_workflow(workflow)
+        for callback in callbacks:
+            await callback()
 
         logger.info(
             "reset_to_agent_for_issue: rewound issue #%s workflow %s to step %s (%s)",
@@ -954,11 +1002,11 @@ class WorkflowStateEnginePlugin:
         """Persist and notify about a pending approval gate."""
         self._run_callback(
             "set_pending_approval",
-            issue_num=issue_number,
-            step_num=step_num,
-            step_name=step_name,
-            approvers=approvers,
-            approval_timeout=approval_timeout,
+            issue_number,
+            step_num,
+            step_name,
+            approvers,
+            approval_timeout,
         )
 
         issue_num_int = self._issue_number_as_int(issue_number)
@@ -970,6 +1018,7 @@ class WorkflowStateEnginePlugin:
                 f"step {step_num} ({step_name}), approvers={approvers}",
             )
 
+        self.config.setdefault("notify_approval_required", _notify_approval_required)
         self._run_callback(
             "notify_approval_required",
             issue_number=issue_number,
@@ -988,6 +1037,17 @@ class WorkflowStateEnginePlugin:
             step_name,
         )
         return True
+
+
+def _notify_approval_required(**kwargs) -> None:
+    """Ask through the configured chat. The import loads the project config."""
+    from nexus.core.integrations.notifications import notify_approval_required
+
+    if not notify_approval_required(**kwargs):
+        logger.warning(
+            "Could not send the approval request for issue #%s; use /resume to send it again",
+            kwargs.get("issue_number"),
+        )
 
 
 def register_plugins(registry) -> None:

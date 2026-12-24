@@ -27,8 +27,10 @@ class GitLabCLIPlatform(GitPlatform):
     def _check_glab_cli(self) -> None:
         try:
             subprocess.run(["glab", "--version"], capture_output=True, check=True, timeout=5)
-        except (subprocess.CalledProcessError, FileNotFoundError):
-            raise RuntimeError("glab CLI not found. Install from https://gitlab.com/gitlab-org/cli")
+        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+            raise RuntimeError(
+                "glab CLI not found. Install from https://gitlab.com/gitlab-org/cli"
+            ) from exc
 
     def _run_glab_command(self, args: list[str], timeout: int = 30) -> str:
         env = os.environ.copy()

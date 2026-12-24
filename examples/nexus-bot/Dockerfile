@@ -29,22 +29,37 @@ RUN apt-get update \
 
 # Install Node.js 24 + AI CLIs used by Nexus runtime checks.
 ARG COPILOT_NPM_PACKAGE="@github/copilot"
-ARG GEMINI_NPM_PACKAGE="@google/gemini-cli"
 ARG CODEX_NPM_PACKAGE="@openai/codex"
 ARG CLAUDE_NPM_PACKAGE="@anthropic-ai/claude-code"
 RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
     && apt-get install -y --no-install-recommends nodejs \
-    && npm install -g "$COPILOT_NPM_PACKAGE" "$GEMINI_NPM_PACKAGE" "$CODEX_NPM_PACKAGE" "$CLAUDE_NPM_PACKAGE" \
+    && npm install -g "$COPILOT_NPM_PACKAGE" "$CODEX_NPM_PACKAGE" "$CLAUDE_NPM_PACKAGE" \
     && npm cache clean --force
 
 WORKDIR /app
 
-# Install nexus-arc from the parent repo (editable so we stay in sync)
-# Install nexus-arc from the parent repo (editable so we stay in sync)
-COPY pyproject.toml /nexus-arc/pyproject.toml
+ARG NEXUS_ARC_EXTRAS="nexus-bot-runtime"
+# Voice transcription needs PyTorch. From this index it comes without 4 GB of NVIDIA packages.
+# Leave it empty to transcribe on a graphics card.
+ARG TORCH_INDEX_URL="https://download.pytorch.org/whl/cpu"
+
+RUN mkdir -p /home/ubuntu \
+    && chmod 755 /home/ubuntu
+
+# Install the third-party packages with an empty stand-in for nexus-arc. They take minutes and
+# gigabytes, and this way only a change to pyproject.toml repeats that, not a change to the code.
+# The stand-in has its own folder, so the real build cannot pick up any of its files.
+COPY pyproject.toml /nexus-arc-packages/pyproject.toml
+RUN mkdir /nexus-arc-packages/nexus \
+    && touch /nexus-arc-packages/nexus/__init__.py /nexus-arc-packages/README.md \
+    && PIP_EXTRA_INDEX_URL="${TORCH_INDEX_URL}" \
+        pip install --no-cache-dir "/nexus-arc-packages[${NEXUS_ARC_EXTRAS}]" \
+    && rm -r /nexus-arc-packages
+
+# Replace the stand-in with nexus-arc from the parent repo.
+COPY pyproject.toml README.md /nexus-arc/
 COPY nexus /nexus-arc/nexus
-COPY README.md /nexus-arc/README.md
-RUN pip install --no-cache-dir "/nexus-arc[nexus-bot]"
+RUN pip install --no-cache-dir --no-deps --force-reinstall /nexus-arc
 
 # Install the chat runtime package (console scripts: nexus-telegram-bot, nexus-discord-bot, etc.)
 COPY examples/nexus-bot/pyproject.toml /app/pyproject.toml

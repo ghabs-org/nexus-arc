@@ -6,6 +6,7 @@ from typing import Any
 from nexus.plugins.builtin.ai_runtime_plugin import (
     AIOrchestrator,
 )
+
 from .plugin_runtime import clear_cached_plugin, get_profiled_plugin
 
 _orchestrator: AIOrchestrator | None = None
@@ -32,22 +33,25 @@ def get_orchestrator(config: Any | None = None) -> AIOrchestrator:
         elif hasattr(config, "get"):
             keys = (
                 "copilot_cli_path",
-                "gemini_cli_path",
-                "gemini_model",
                 "codex_cli_path",
                 "codex_model",
                 "claude_cli_path",
                 "claude_model",
+                "opencode_cli_path",
+                "opencode_model",
                 "tool_preferences",
                 "tool_preferences_resolver",
                 "model_profiles",
                 "model_profiles_resolver",
+                "agent_spec_model_resolver",
                 "profile_provider_priority",
                 "profile_provider_priority_resolver",
                 "system_operations",
                 "system_operations_resolver",
                 "copilot_permissions",
                 "copilot_permissions_resolver",
+                "execution_mode_cli_config",
+                "execution_mode_cli_config_resolver",
                 "chat_agent_types_resolver",
                 "fallback_enabled",
                 "rate_limit_ttl",

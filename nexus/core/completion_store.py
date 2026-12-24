@@ -13,8 +13,8 @@ from typing import TYPE_CHECKING, Any
 from nexus.core.completion import (
     CompletionSummary,
     DetectedCompletion,
-    build_completion_step_dedup_key,
     budget_completion_payload,
+    build_completion_step_dedup_key,
     scan_for_completions,
 )
 

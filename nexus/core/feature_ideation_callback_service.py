@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Awaitable, Callable, Protocol, cast
+from collections.abc import Awaitable, Callable
+from typing import Any, Protocol, cast
 
 from nexus.adapters.notifications.base import Button
 
@@ -15,7 +16,7 @@ def _build_feature_trigger_message_id(
     """Build a stable per-feature trigger id from a shared callback message id."""
     title = str(selected_feature.get("title") or "").strip().lower()
     summary = str(selected_feature.get("summary") or "").strip().lower()
-    digest = hashlib.sha1(f"{title}\n{summary}".encode("utf-8")).hexdigest()[:10]
+    digest = hashlib.sha1(f"{title}\n{summary}".encode()).hexdigest()[:10]
     base = str(base_message_id or "feature-pick").strip() or "feature-pick"
     order = max(1, int(selection_order))
     return f"{base}-feat-{order}-{digest}"

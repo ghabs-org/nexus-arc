@@ -4,11 +4,20 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any
 
+from nexus.adapters.storage.locking import ExclusiveLock, process_lock
 from nexus.core.models import AuditEvent, Workflow, WorkflowState
 
 
 class StorageBackend(ABC):
     """Abstract storage backend for workflow state and audit logs."""
+
+    def workflow_lock(self, workflow_id: str) -> ExclusiveLock:
+        """Exclusive access to one workflow for a load, change and save cycle.
+
+        The default covers this process. Backends shared by several processes
+        override it.
+        """
+        return process_lock(str(workflow_id))
 
     @abstractmethod
     async def save_workflow(self, workflow: Workflow) -> None:

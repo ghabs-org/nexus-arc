@@ -17,15 +17,17 @@ from nexus.core.config import (
     NEXUS_CORE_STORAGE_DIR,
     _get_project_config,
     get_default_project,
-    get_repo,
-    get_repos,
     get_gitlab_base_url,
     get_project_platform,
+    get_repo,
+    get_repos,
 )
 from nexus.core.events import EventBus, NexusEvent
 from nexus.core.mermaid_render_service import build_mermaid_diagram
 from nexus.core.orchestration.plugin_runtime import get_workflow_state_plugin
-from nexus.core.project.repo_utils import resolve_project_name_for_repo as _resolve_project_name_for_repo
+from nexus.core.project.repo_utils import (
+    resolve_project_name_for_repo as _resolve_project_name_for_repo,
+)
 from nexus.core.workflow import WorkflowEngine
 
 logger = logging.getLogger(__name__)
@@ -111,8 +113,8 @@ def get_workflow_engine() -> WorkflowEngine:
 
 async def _setup_socketio_event_bridge(bus: EventBus) -> None:
     """Subscribe to workflow events and bridge them to SocketIO broadcasts."""
-    from nexus.core.state_manager import HostStateManager
     from nexus.core.integrations.workflow_state_factory import get_workflow_state
+    from nexus.core.state_manager import HostStateManager
 
     async def handle_event(event: NexusEvent) -> None:
         workflow_id = event.workflow_id
@@ -300,6 +302,68 @@ def setup_event_handlers() -> None:
         except Exception as exc:
             logger.warning("Failed to setup Slack event handler: %s", exc)
 
+    # OpenClaw — activated when NEXUS_RUNTIME_MODE=openclaw and bridge token is set
+    oc_token = os.getenv("NEXUS_OPENCLAW_BRIDGE_TOKEN", "")
+    oc_runtime = os.getenv("NEXUS_RUNTIME_MODE", "")
+    if oc_token and oc_runtime == "openclaw":
+        try:
+            from nexus.plugins.builtin.openclaw_event_handler_plugin import OpenClawEventHandler
+
+            handler = OpenClawEventHandler(
+                {
+                    "bridge_url": os.getenv("NEXUS_OPENCLAW_BRIDGE_URL"),
+                    "auth_token": oc_token,
+                    "sender_id": os.getenv("NEXUS_OPENCLAW_SENDER_ID"),
+                    "channel": os.getenv("NEXUS_OPENCLAW_CHANNEL", "telegram"),
+                    "session_key": os.getenv("NEXUS_OPENCLAW_SESSION_KEY", ""),
+                }
+            )
+            handler.attach(bus)
+            logger.info("OpenClaw event handler attached to EventBus")
+        except Exception as exc:
+            logger.warning("Failed to setup OpenClaw event handler: %s", exc)
+
+
+_SOCIAL_PUBLISHER_PLUGIN: Any = None
+
+
+def get_social_publisher(project_name: str | None = None) -> Any | None:
+    """Return the global SocialPublisherPlugin instance, initialised on first call."""
+    global _SOCIAL_PUBLISHER_PLUGIN
+    if _SOCIAL_PUBLISHER_PLUGIN is not None:
+        return _SOCIAL_PUBLISHER_PLUGIN
+
+    # Build config from env vars (project-specific config can be added later)
+    config: dict[str, Any] = {}
+    if os.getenv("NEXUS_LINKEDIN_ACCESS_TOKEN") and os.getenv("NEXUS_LINKEDIN_AUTHOR_URN"):
+        config["linkedin"] = {
+            "access_token": os.getenv("NEXUS_LINKEDIN_ACCESS_TOKEN"),
+            "author_urn": os.getenv("NEXUS_LINKEDIN_AUTHOR_URN"),
+        }
+    if os.getenv("NEXUS_DISCORD_SOCIAL_WEBHOOK_URL"):
+        config["discord"] = {"webhook_url": os.getenv("NEXUS_DISCORD_SOCIAL_WEBHOOK_URL")}
+    if os.getenv("NEXUS_X_API_KEY"):
+        config["x"] = {
+            "api_key": os.getenv("NEXUS_X_API_KEY"),
+            "api_secret": os.getenv("NEXUS_X_API_SECRET"),
+            "access_token": os.getenv("NEXUS_X_ACCESS_TOKEN"),
+            "access_secret": os.getenv("NEXUS_X_ACCESS_SECRET"),
+        }
+    if not config:
+        return None
+
+    try:
+        from nexus.plugins.builtin.social_publisher_plugin import SocialPublisherPlugin
+        _SOCIAL_PUBLISHER_PLUGIN = SocialPublisherPlugin(config)
+        logger.info(
+            "SocialPublisherPlugin initialised. Platforms: %s",
+            _SOCIAL_PUBLISHER_PLUGIN.available_platforms(),
+        )
+    except Exception as exc:
+        logger.warning("Failed to initialise SocialPublisherPlugin: %s", exc)
+
+    return _SOCIAL_PUBLISHER_PLUGIN
+
 
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
@@ -309,8 +373,9 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 
 def _allow_env_token_fallback_default() -> bool:
-    """Allow global env-token fallback only when auth is disabled."""
-    return not _env_bool("NEXUS_AUTH_ENABLED", False)
+    """Allow global env-token fallback only when requester-scoped auth is inactive."""
+    auth_enabled = _env_bool("NEXUS_AUTH_ENABLED", False)
+    return not auth_enabled
 
 
 def get_git_platform(
@@ -331,9 +396,12 @@ def get_git_platform(
     default_token_var = "GITLAB_TOKEN" if platform_type == "gitlab" else "GITHUB_TOKEN"
     token_var = project_config.get("git_token_var_name", default_token_var)
     auth_is_enabled = _env_bool("NEXUS_AUTH_ENABLED", False)
-    allow_service_token_fallback = str(
-        os.getenv("NEXUS_ALLOW_SERVICE_GIT_TOKEN_FALLBACK", "true")
-    ).strip().lower() in {"1", "true", "yes", "on"}
+    raw_allow_service_token_fallback = os.getenv("NEXUS_ALLOW_SERVICE_GIT_TOKEN_FALLBACK")
+    allow_service_token_fallback = (
+        _allow_env_token_fallback_default()
+        if raw_allow_service_token_fallback is None
+        else str(raw_allow_service_token_fallback).strip().lower() in {"1", "true", "yes", "on"}
+    )
     override_token = str(token_override or "").strip()
     token = override_token
     if not token and not auth_is_enabled:
@@ -412,7 +480,7 @@ def get_workflow_definition_path(project_name: str) -> str | None:
     return None
 
 
-from nexus.core.integrations.workflow_state_factory import get_workflow_state as _get_wf_state
+from nexus.core.integrations.workflow_state_factory import get_workflow_state as _get_wf_state  # noqa: E402
 
 _WORKFLOW_STATE_PLUGIN_BASE_KWARGS = {
     "storage_dir": NEXUS_CORE_STORAGE_DIR,
@@ -589,58 +657,6 @@ async def get_workflow_context(issue_number: str, audit_limit: int = 25) -> dict
         "workflow": status,
         "audit": audit_events,
     }
-
-
-async def handle_approval_gate(
-    workflow_id: str,
-    issue_number: str,
-    step_num: int,
-    step_name: str,
-    agent_name: str,
-    approvers: list[str],
-    approval_timeout: int,
-    project: str = "nexus",
-) -> None:
-    """
-    Called after complete_step when the next step has approval_required=True.
-    Persists the pending approval and sends a Telegram notification.
-
-    Args:
-        workflow_id: The workflow ID (for reference)
-        issue_number: Git issue number
-        step_num: Step number awaiting approval
-        step_name: Step name awaiting approval
-        agent_name: Agent that will run the step when approved
-        approvers: List of required approvers
-        approval_timeout: Timeout in seconds
-        project: Project name
-    """
-
-    def _notify_approval_required(**kwargs):
-        from nexus.core.integrations.notifications import notify_approval_required
-
-        notify_approval_required(**kwargs)
-
-    workflow_plugin = get_workflow_state_plugin(
-        **_WORKFLOW_STATE_PLUGIN_BASE_KWARGS,
-        notify_approval_required=_notify_approval_required,
-        cache_key=_WORKFLOW_STATE_PLUGIN_CACHE_KEY,
-    )
-
-    await workflow_plugin.request_approval_gate(
-        workflow_id=workflow_id,
-        issue_number=issue_number,
-        step_num=step_num,
-        step_name=step_name,
-        agent_name=agent_name,
-        approvers=approvers,
-        approval_timeout=approval_timeout,
-        project=project,
-    )
-
-    logger.info(
-        f"Approval gate triggered for issue #{issue_number} " f"step {step_num} ({step_name})."
-    )
 
 
 async def complete_step_for_issue(

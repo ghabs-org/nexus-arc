@@ -240,8 +240,10 @@ class UserManager:
         """Load user data from configured backend."""
         try:
             if self._storage_backend == "postgres":
-                from nexus.core.auth.credential_store import get_user_tracking_state
-                from nexus.core.auth.credential_store import upsert_user_tracking_state
+                from nexus.core.auth.credential_store import (
+                    get_user_tracking_state,
+                    upsert_user_tracking_state,
+                )
 
                 payload, updated_at = get_user_tracking_state()
                 if payload is None:

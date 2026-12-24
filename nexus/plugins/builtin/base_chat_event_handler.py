@@ -57,8 +57,8 @@ class BaseChatEventHandler:
 
     # -- Handler ------------------------------------------------------------
 
-    async def _handle(self, event: NexusEvent) -> None:
-        """Process an incoming event. Must be implemented by subclasses."""
+    async def _handle(self, event: NexusEvent) -> bool | None:
+        """Process an incoming event and return whether the chat accepted it."""
         raise NotImplementedError
 
     # -- PluginLifecycle ----------------------------------------------------

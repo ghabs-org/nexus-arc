@@ -80,7 +80,7 @@ class FeatureRegistryRecord:
         }
 
     @staticmethod
-    def from_dict(payload: dict[str, Any]) -> "FeatureRegistryRecord":
+    def from_dict(payload: dict[str, Any]) -> FeatureRegistryRecord:
         aliases = payload.get("aliases")
         if not isinstance(aliases, list):
             aliases = []

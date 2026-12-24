@@ -1,0 +1,89 @@
+name: Tests
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Ruff
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      # Pinned: a new Ruff release can add rules. Raise it together with the fixes it asks for.
+      - run: python -m pip install ruff==0.17.8
+      - run: ruff check nexus
+      - run: ruff check --select F821 examples/nexus-bot/src
+
+  javascript:
+    name: Studio JavaScript
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/*.test.cjs
+
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.13']
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install --editable '.[dev]'
+      - name: Run the suite
+        env:
+          NEXUS_TEST_POSTGRES_DSN: postgresql://postgres:tests@127.0.0.1:5432/postgres
+        run: >-
+          python -m pytest tests -q -o addopts=
+          --numprocesses auto --dist loadfile --timeout 300
+          --ignore tests/studio_live_deployment_checks.py
+      - name: Run the bot's suite
+        working-directory: examples/nexus-bot
+        env:
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/examples/nexus-bot
+        run: >-
+          python -m pytest tests -q -o addopts=
+          --numprocesses auto --dist loadfile --timeout 120

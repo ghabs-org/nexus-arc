@@ -134,7 +134,7 @@ class ReportScheduler:
             total_issues = len(tracked_issues)
             status_counts = {}
 
-            for issue_key, issue_data in tracked_issues.items():
+            for _issue_key, issue_data in tracked_issues.items():
                 payload = issue_data if isinstance(issue_data, dict) else {}
                 status = str(payload.get("status", "")).strip().lower()
                 if not status:

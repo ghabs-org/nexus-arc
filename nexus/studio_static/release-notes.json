@@ -1,0 +1,223 @@
+{
+  "format": "nexus-studio-release-notes/v1",
+  "source_version": "1.1.0",
+  "notice": "These notes describe recorded source and local builds, not the version installed on a particular server or device. No public release or automatic update availability is implied. Historical entries were reconstructed on 2026-11-09; missing evidence is stated explicitly.",
+  "entries": [
+    {
+      "version": "Unreleased",
+      "date": null,
+      "status": "unreleased",
+      "title": "Changes awaiting a new release",
+      "changes": [
+        "Other AI tools can ask Studio for a Quick Build draft through its MCP address. The draft waits in Quick Build for a person to review; nothing is saved or activated. Repeating the same request ID returns the same draft instead of paying for a second one.",
+        "Tools that cannot use MCP can ask for a Quick Build draft with a plain web request, and a separate MCP address offers only that. A request ID starts one draft, whichever address it comes in on. Review and activation stay in Studio.",
+        "Shared workers record the tokens of every Codex, Claude Code and OpenCode reply again. They had been missing since shared workers took over these calls, so spending and token use looked lower than they were, and monthly limits could not count those calls. Earlier calls stay without a count.",
+        "Studio checks before a run starts whether your sign-in has expired, the model was refused for your account or the worker image is missing, and says what to do. Auto skips a provider with such a problem, and Providers shows it.",
+        "Run alerts: choose a saved Telegram, Slack or Discord connection in Workbench under Controls, and Studio tells you when a run needs your approval, stops or finishes after more than a minute. An alert never includes your task, the answer or an error text. The guided connection setup has an Allow sending messages checkbox for this.",
+        "Scheduled runs that cannot start are no longer skipped silently. Schedules and the Approval inbox show the reason, and Studio looks a day ahead for builds that are not activated, expired sign-ins, refused models and a missing worker image. If you get alerts when a run stops, you now also hear about these.",
+        "Reviewing and activating a Quick Build takes seconds instead of minutes in a workspace with many agents and workflows, and lists load faster. An active scheduled build no longer keeps the server busy all the time.",
+        "Quick Build proposes schedules such as every Friday at 17:00 as calendar schedules with a time zone. It used a fixed interval, which moves by an hour when the clocks change.",
+        "A tool that connects with the shared MCP secret and tries to start a run or a Quick Build draft is told that it needs an API token and where to create one. Studio help explains tokens, secrets and MCP addresses.",
+        "Refresh from workspace works again for older Quick Builds. It refused builds whose agents were saved before agents had an agent card, so an edited build could not be activated.",
+        "Studio reminds you about an approval that is still waiting: after 4 hours, then once a day for up to a week. Change this or turn it off in Workbench under Controls, Run alerts.",
+        "Git webhooks need a secret. Without one, or with the example value, every event is refused instead of accepted from anyone who can reach the webhook."
+      ],
+      "limitations": [
+        "Changes listed here are not evidence that an existing desktop build or hosted Studio includes them."
+      ],
+      "evidence": [
+        "nexus/studio_static/release-notes.json",
+        "docs/STUDIO.md",
+        "CHANGELOG.md",
+        "nexus/core/studio_quick_build_api.py",
+        "tests/test_studio_quick_build_api.py"
+      ]
+    },
+    {
+      "version": "1.1.0",
+      "date": "2026-12-23",
+      "status": "source-release",
+      "title": "Approvals, run retention and faster totals",
+      "changes": [
+        "Finished runs are now removed after 90 days, with their steps and checkpoints. Owners can change the number of days, preview what would go, or keep every run, in Workbench under Controls. The first removal is a week after the update at the earliest. Conversations, workflows, agents, builds, files and spending totals stay.",
+        "Steps workflows now follow human_approval_gates in a workflow file: the run waits before the named step until a person approves it. Earlier versions ignored that setting.",
+        "Spending limits, token usage, metrics and the overview are added up by the database when Studio uses SQL state, so they stay quick as history grows. Daily costs no longer apply the long-context price to a day of short calls.",
+        "The unified MCP endpoint now applies the same roles and privacy rules as the rest of Studio. Viewers can no longer change workflows or read other people's runs through it, and members can manage run-as grants only for their own account.",
+        "Conditions in steps workflows accept comparisons, and/or/not, lookups and a few text functions, and can no longer run code. A step whose condition cannot be evaluated is skipped, with the reason in the audit log, where it used to run.",
+        "Steps workflows ignore repeated or late completions, keep every result when parallel steps finish together, wait between retries, and drop old outputs when a loop starts again. A step that finishes while a workflow is paused waits for resume before the next one starts.",
+        "Studio pages load with less data: scripts and styles are compressed and reused until they change. Run and conversation lists read only the records they show when Studio uses SQL state, and a quiet run is checked less often.",
+        "Studio closes idle connections, answers health checks at /healthz and no longer logs an error when a browser disconnects. The Compose file adds a health check and a memory limit.",
+        "Connectors no longer asks for shared sign-in settings in local mode, where there is no sign-in service.",
+        "SQLite connector checks now read the database file, so a damaged file is reported as failed. After a failed chat or build, you can retry straight away.",
+        "Studio learns provider readiness timings per account and adjusts the wait before a configured fallback. Run diagnostics show the learned limit and flag slowdowns.",
+        "Graph v2 supports sample execution with simulated step outputs. Run diagnostics show failed and repeated steps, provider fallbacks and slow operations. Repeated launch requests can reuse a saved receipt.",
+        "Owners can schedule read-only connector checks and configure hosted notifications with service credentials. SQL workers share pending delivery records. Stale claims require explicit review.",
+        "Activity adds Mission Control for recent runs, connector setup, usage, operator limits and notification review. Press Ctrl or Command + K to find commands.",
+        "Workflows add a static dry run, revision comparisons and step previews. Notify checks the configured binding before execution. Operators can review uncertain deliveries and explicitly confirm a retry.",
+        "Studio adds a Notify workflow step and operator-managed completion and GCP alert rules for Telegram, Discord and Slack. Rules can record previews before live delivery is enabled.",
+        "LinkedIn now offers Publish as myself alongside profile-only and managed-page access. Campaign review shows the connected member and checks that the author still matches before publishing.",
+        "OAuth app settings now let you copy and compare redirect URLs without editing credentials. Administrators can check the saved client ID.",
+        "Designated administrators can register shared LinkedIn, X and Meta OAuth apps in Connectors and see the callback URL for each provider.",
+        "Connectors shows LinkedIn account status and lets browser users connect or reconnect with organization consent and check each configured page without posting.",
+        "LinkedIn campaigns can select a configured workflow and organization. Validation checks OAuth, page role and identity. Review shows the page URN alongside the exact copy, and a changed mapping requires a new revision.",
+        "Studio refreshes model lists daily and checks for account changes. Providers & models shows CLI updates and a manual refresh button. Auto and model suggestions skip models rejected by your account for 24 hours.",
+        "Antigravity suggestions and Auto routing now include Gemini 4 Neon, Carbon and Hydrogen. Removed Argon, Gemini 3.8 Flash and GPT-OSS from Antigravity defaults.",
+        "OpenAI and Codex now suggest GPT-6.3 Astra, GPT-6.2 Astra and GPT-6.2 Sol without changing the default selection.",
+        "Expanded automatic routing: model explanations, model-choice feedback, route previews, model-profile catalogs and per-step routing history.",
+        "Automatic model selection for Quick Build, plus richer usage and cost reporting.",
+        "Bundled release history available to Studio assistant and local help, with a release-notes requirement for future builds.",
+        "Fallback notices say a provider answered only after the run completes.",
+        "Studio's model-router deadline is configurable from 1 to 120 seconds, with a 20-second default to accommodate classifier work before falling back.",
+        "Workflow cards and the workflows API now surface reviewed lifecycle activation state: inactive or changed-since-activation workflows are badged and cannot be run or scheduled until their saved build is reviewed and activated in Quick Build. Restoring a saved version warns when lifecycle activation is still required, and launch errors name the blocking resource."
+      ],
+      "limitations": [
+        "This entry dates the source version. It is not evidence that a desktop build, public package or hosted Studio includes it.",
+        "No signed desktop build of 1.1.0 is recorded here.",
+        "The related disabled-provider routing fix belongs to the separate Nexus Router repository and requires its own deployment."
+      ],
+      "evidence": [
+        "git:643a726",
+        "git:dfce427",
+        "git:797dd81",
+        "nexus/core/studio_release_notes.py",
+        "nexus/studio_static/conversation-content.js",
+        "nexus/core/studio_runtime.py",
+        "git:a2d4049",
+        "git:c0558d3",
+        "nexus/core/studio_retention.py",
+        "nexus/core/studio_totals.py",
+        "tests/test_workflow_approvals.py"
+      ]
+    },
+    {
+      "version": "1.0.6",
+      "date": null,
+      "status": "local-build",
+      "title": "Built-in desktop model router",
+      "changes": [
+        "Desktop source adds a bundled Nexus Router and workspace runtime.json support.",
+        "Studio source adds Auto provider selection, provider fallback, reported token usage, and Router and OpenClaw operational panels."
+      ],
+      "limitations": [
+        "Local signing metadata records accepted app and DMG notarization; no release date or complete frozen source manifest is archived with that record.",
+        "Source version 1.0.6 was recorded on 2026-11-08. This is not a verified release date.",
+        "Later routing improvements remain under Unreleased; the version number alone does not prove they were packaged.",
+        "Release files remain local; no public updater feed was published."
+      ],
+      "evidence": [
+        "git:ddc9c81",
+        "git:43a26b7",
+        "git:53d4db7",
+        "releases/1.0.6/release.json (local artifact record)"
+      ]
+    },
+    {
+      "version": "1.0.5",
+      "date": "2026-11-07",
+      "status": "local-release",
+      "title": "Clear loading and subscription status",
+      "changes": [
+        "One conversation loading indicator replaces duplicate Working text; response controls stay hidden while pending, and reduced-motion preferences are respected.",
+        "Providers & models offers Sign in and Reconnect for installed subscription CLIs, with read-only Codex, Claude Code and Antigravity status checks.",
+        "Antigravity model listing can confirm signed-in status without making a generation request.",
+        "The Apple Silicon package includes the full SDK profile and signature-verified update support."
+      ],
+      "limitations": [
+        "Signed and notarized local DMG; public update feed is unpublished.",
+        "Provider CLIs, accounts, Docker and voice model weights are separate prerequisites."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-1.0.5-CHECKPOINT.json",
+        "releases/1.0.5/Testing.md (local artifact record)"
+      ]
+    },
+    {
+      "version": "1.0.4",
+      "date": "2026-11-07",
+      "status": "local-install",
+      "title": "Local provider sign-in and verified badges",
+      "changes": [
+        "The installed Mac application adds provider Sign in and Reconnect actions and verified Codex and Claude Code status badges.",
+        "Local update installation preserves the existing workspace and retains a verified backup of the previous application."
+      ],
+      "limitations": [
+        "This was a signed and notarized local application installation. No new DMG was produced.",
+        "Later Antigravity status and conversation loader fixes are recorded under 1.0.5."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-1.0.4-LOCAL-INSTALL.json",
+        "docs/STUDIO-DESKTOP-ACCOUNTS.md"
+      ]
+    },
+    {
+      "version": "1.0.3",
+      "date": "2026-11-06",
+      "status": "local-release",
+      "title": "Native Nexus account controls",
+      "changes": [
+        "Native Account menu starts browser-based Nexus sign-in with a PKCE-protected return to the Mac and Keychain session storage.",
+        "Account controls include device sign-out, cancellation of pending sign-in, and guided setup for installed Codex, Claude Code and Antigravity CLIs."
+      ],
+      "limitations": [
+        "Nexus sign-in requires compatible desktop authentication endpoints and a registered identity-provider callback on the chosen server.",
+        "Local Studio remains usable without Nexus account sign-in. Nexus identity and provider subscription sign-in are separate.",
+        "Signed and notarized local DMG; not a public updater release."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-1.0.3-CHECKPOINT.json",
+        "releases/1.0.3/Testing.md (local artifact record)"
+      ]
+    },
+    {
+      "version": "1.0.2",
+      "date": "2026-10-29",
+      "status": "local-release",
+      "title": "First recorded Developer ID signed release",
+      "changes": [
+        "Developer ID signed and Apple-notarized Apple Silicon app and DMG with stapled tickets.",
+        "Signature- and version-verified native updates preserve a stopped workspace and the previous app before installation.",
+        "Full SDK packaging includes standalone PDF and MCP runtime checks, MCP cleanup fixes and evaluation report export."
+      ],
+      "limitations": [
+        "The public updater feed was not published. Earlier ad-hoc builds require manual replacement.",
+        "Other physical devices and installed Windows/Linux acceptance were separate checks."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-SIGNED-RELEASE-CHECKPOINT.json",
+        "git:0313f7f"
+      ]
+    },
+    {
+      "version": "1.0.1",
+      "date": null,
+      "status": "unverified",
+      "title": "No independent release established",
+      "changes": [],
+      "limitations": [
+        "The archived update drill used 1.0.1 as synthetic previous-version metadata. It does not establish a separate shipped release or its features."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-SIGNED-RELEASE-CHECKPOINT.json"
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "date": "2026-10-25",
+      "status": "beta-checkpoint",
+      "title": "Standalone Mac beta foundation",
+      "changes": [
+        "A native desktop shell runs the Studio UI and a bundled local Python backend.",
+        "Core and connected Apple Silicon packages were checked for standalone startup, workspace locking, backend shutdown and child-process cleanup."
+      ],
+      "limitations": [
+        "The date is the beta verification checkpoint, not an established public release date. Source configuration recorded version 1.0.0.",
+        "These beta packages used ad-hoc signing; Developer ID signing and notarization were added later."
+      ],
+      "evidence": [
+        "docs/STUDIO-DESKTOP-MACOS-RELEASE-CHECKPOINT.json",
+        "git:2fe10b0",
+        "git:4ce0ee3"
+      ]
+    }
+  ]
+}

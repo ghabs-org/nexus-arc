@@ -21,8 +21,8 @@ import logging
 from typing import Any
 
 from nexus.core.events import (
-    AlertAction,
     AgentTimeout,
+    AlertAction,
     NexusEvent,
     StepCompleted,
     StepFailed,
@@ -100,11 +100,11 @@ class TelegramEventHandler(BaseChatEventHandler):
         )
 
         self._telegram = TelegramNotificationPlugin(config)
-        self._chat_id = str(config.get("chat_id", ""))
+        self._chat_id = str(config.get("chat_id") or "")
 
     # -- Handler ------------------------------------------------------------
 
-    async def _handle(self, event: NexusEvent) -> None:
+    async def _handle(self, event: NexusEvent) -> bool | None:
         # SystemAlert uses its own format
         reply_markup = None
         if isinstance(event, SystemAlert):
@@ -154,6 +154,7 @@ class TelegramEventHandler(BaseChatEventHandler):
         except Exception as exc:
             self._last_send_ok = False
             logger.error("TelegramEventHandler send failed: %s", exc)
+        return self._last_send_ok
 
 
 # -- Plugin registration ---------------------------------------------------

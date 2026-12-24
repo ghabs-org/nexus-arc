@@ -130,9 +130,9 @@ class TestEvaluateCondition:
         assert self.engine._evaluate_condition("result['tier'] == 'high'", ctx) is True
         assert self.engine._evaluate_condition("result['tier'] == 'low'", ctx) is False
 
-    def test_invalid_expression_defaults_to_true(self):
-        # A broken expression should not crash; it should default to True
-        assert self.engine._evaluate_condition("undefined_var == 1", {}) is True
+    def test_condition_that_cannot_be_evaluated_is_not_met(self):
+        # A broken expression should not crash, and must not count as true either
+        assert self.engine._evaluate_condition("undefined_var == 1", {}) is False
 
     def test_truthy_string(self):
         assert self.engine._evaluate_condition("'non-empty'", {}) is True

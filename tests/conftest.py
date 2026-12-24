@@ -5,6 +5,8 @@ import tempfile
 from pathlib import Path
 
 
+# The default points at a Redis that may be live on this machine.
+os.environ["REDIS_URL"] = os.environ.get("NEXUS_TEST_REDIS_URL", "redis://127.0.0.1:1/0")
 _TEST_RUNTIME_ROOT = Path(tempfile.mkdtemp(prefix="nexus-arc-tests-"))
 _BOOTSTRAP_PROJECT_CONFIG = Path(__file__).parent / "_bootstrap_project_config.yaml"
 

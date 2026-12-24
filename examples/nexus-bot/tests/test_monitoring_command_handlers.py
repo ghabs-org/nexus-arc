@@ -19,7 +19,7 @@ class _Ctx:
         self.args = []
         self.replies = []
 
-    def reply_text(self, text, **kwargs):
+    async def reply_text(self, text, **kwargs):
         self.replies.append((text, kwargs))
         return "msg"
 

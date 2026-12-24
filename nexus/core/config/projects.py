@@ -1,4 +1,4 @@
-from typing import Callable
+from collections.abc import Callable
 
 
 def get_default_project(get_project_config: Callable[[], dict]) -> str:

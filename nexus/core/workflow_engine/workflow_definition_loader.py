@@ -1,10 +1,20 @@
+import logging
 import os
+from collections.abc import Callable
 from copy import deepcopy
-from typing import Any, Callable
+from typing import Any
 
 import yaml
 
 from nexus.core.models import Agent, WorkflowStep
+from nexus.core.workflow_engine.condition_eval import (
+    ConditionError,
+    UndefinedNameError,
+    resolve_condition,
+    validate_condition,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def parse_require_human_merge_approval(data: dict[str, Any]) -> bool:
@@ -21,16 +31,52 @@ def parse_require_human_merge_approval(data: dict[str, Any]) -> bool:
 
 
 def parse_require_approval_for(data: dict[str, Any]) -> list[str]:
-    """Parse list of steps that require strict human approval gates."""
+    """Names of the steps a person must approve before they run.
+
+    Reads ``require_approval_for`` and ``monitoring.human_approval_gates``, a
+    list of ``before: <step id>`` entries.
+    """
     require_approval_for = data.get("require_approval_for")
     if not require_approval_for:
         metadata = data.get("metadata")
         if isinstance(metadata, dict):
             require_approval_for = metadata.get("require_approval_for")
-            
-    if isinstance(require_approval_for, list):
-        return [str(step_id) for step_id in require_approval_for]
-    return []
+
+    names = [str(item) for item in require_approval_for] if isinstance(require_approval_for, list) else []
+    monitoring = data.get("monitoring")
+    gates = monitoring.get("human_approval_gates") if isinstance(monitoring, dict) else None
+    for gate in gates if isinstance(gates, list) else []:
+        name = str(gate.get("before") or "").strip() if isinstance(gate, dict) else ""
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def _mark_approval_steps(data: dict[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Copy *steps* with this definition's approval rules set on the steps they name.
+
+    Routed workflow files are merged into one step list with new ids, so the
+    rules have to travel on the steps.
+    """
+    wanted = set(parse_require_approval_for(data))
+    if not wanted:
+        return steps
+    found: set[str] = set()
+    marked = []
+    for index, step in enumerate(steps, start=1):
+        if isinstance(step, dict):
+            matches = wanted & {str(step.get("id")), str(step.get("name")), f"step_{index}"}
+            if matches:
+                found |= matches
+                step = {**step, "require_human_approval": True}
+        marked.append(step)
+    for name in sorted(wanted - found):
+        logger.warning(
+            "Workflow %s asks for human approval of '%s', which is not one of its steps",
+            data.get("__yaml_path") or data.get("name") or "definition",
+            name,
+        )
+    return marked
 
 
 def _step_reference(step: dict[str, Any], index: int) -> str:
@@ -228,6 +274,10 @@ def resolve_workflow_steps_list(
     data: dict[str, Any], workflow_type: str = ""
 ) -> list[dict[str, Any]]:
     """Resolve workflow steps from flat or tiered workflow definition layouts."""
+    return _mark_approval_steps(data, _resolve_steps_list(data, workflow_type))
+
+
+def _resolve_steps_list(data: dict[str, Any], workflow_type: str) -> list[dict[str, Any]]:
     if workflow_type:
         workflow_types_mapping = data.get("workflow_types", {})
         mapped_type = workflow_types_mapping.get(workflow_type, workflow_type)
@@ -353,10 +403,10 @@ def build_workflow_steps(
                 step_initial_delay = float(raw_delay) if raw_delay else 0.0
             except (TypeError, ValueError):
                 step_initial_delay = 0.0
-        
+
         # Enforce workflow-level security limits
         workflow_tools = data.get("allowed_tools")
-        
+
         # Default to fail-closed: if the step specifies no tools, it gets precisely zero tools.
         step_tools = step_data.get("tools", [])
         if not isinstance(step_tools, list):
@@ -368,12 +418,12 @@ def build_workflow_steps(
         else:
             # No global whitelist exists; step tools are accepted as-is
             combined_tools = step_tools
-            
+
         # Every step requires the ability to post status comments for observability
         if "vcs:add_comment" not in combined_tools:
             # Copy to avoid mutating original lists from yaml parser
             combined_tools = list(combined_tools) + ["vcs:add_comment"]
-            
+
         agent = Agent(
             name=agent_type,
             display_name=step_data.get("name", agent_type),
@@ -397,6 +447,9 @@ def build_workflow_steps(
         else:
             parallel_with = []
 
+        problems = condition_problems(step_data, str(step_name))
+        if problems:
+            raise ValueError("; ".join(problems))
         step_routes = step_data.get("routes", [])
         steps.append(
             WorkflowStep(
@@ -418,6 +471,23 @@ def build_workflow_steps(
         )
 
     return steps
+
+
+def condition_problems(step: dict[str, Any], label: str) -> list[str]:
+    """Problems in a step's ``condition`` and route ``when`` clauses. Parses only."""
+    expressions = [("condition", step.get("condition"))]
+    routes = step.get("routes")
+    if isinstance(routes, list):
+        expressions += [("when", item.get("when")) for item in routes if isinstance(item, dict)]
+    problems = []
+    for field, expression in expressions:
+        try:
+            validate_condition(expression)
+        except ConditionError as exc:
+            problems.append(
+                f"Step '{label}': malformed {field} expression '{expression}' — {exc}"
+            )
+    return problems
 
 
 def build_dry_run_report_fields(
@@ -466,15 +536,7 @@ def build_dry_run_report_fields(
                     f"Step '{step_label}': 'on_success' references unknown step id '{on_success}'"
                 )
 
-            condition = step.get("condition")
-            if condition:
-                try:
-                    compile(condition, "<condition>", "eval")
-                except SyntaxError as exc:
-                    errors.append(
-                        f"Step '{step_label}': malformed condition expression "
-                        f"'{condition}' — {exc}"
-                    )
+            errors.extend(condition_problems(step, step_label))
 
     for idx, step in enumerate(steps, start=1):
         if not isinstance(step, dict):
@@ -485,16 +547,15 @@ def build_dry_run_report_fields(
 
         step_label = step.get("name") or step.get("id") or f"step_{idx}"
         condition = step.get("condition")
-        if not condition:
+        if condition is None or condition == "":
             predicted_flow.append(f"RUN  {step_label} ({agent_type})")
             continue
 
         try:
-            result = eval(condition, {"__builtins__": {}}, {})  # noqa: S307
-            status = "RUN " if result else "SKIP"
-        except NameError:
-            status = "RUN "
-        except Exception:
+            status = "RUN " if resolve_condition(condition, {}) else "SKIP"
+        except UndefinedNameError:
+            status = "RUN "  # Depends on outputs that only a real run has.
+        except ConditionError:
             status = "SKIP"
 
         predicted_flow.append(f"{status} {step_label} ({agent_type}) [condition: {condition}]")

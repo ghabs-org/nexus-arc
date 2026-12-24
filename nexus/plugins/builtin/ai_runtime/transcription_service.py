@@ -1,7 +1,7 @@
 import os
 import re
-from collections.abc import Callable, Mapping
-from typing import Any, Iterable
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
 
 
 def resolve_transcription_attempts(
@@ -49,7 +49,7 @@ def resolve_transcription_attempts(
     if primary == whisper_name:
         return [whisper_name] + defaults if fallback_enabled else [whisper_name]
     if primary in defaults:
-        idx = defaults.index(primary)
+        defaults.index(primary)
         ordered_defaults = [primary] + [d for d in defaults if d != primary]
         return ordered_defaults if fallback_enabled else [primary]
     return defaults if fallback_enabled else defaults[:1]
