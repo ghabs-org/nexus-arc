@@ -210,3 +210,17 @@ def test_operator_token_keeps_deployment_wide_access(team, tool, monkeypatch):  
     assert denied(
         tool("create_volume", {"name": "other"}, user="viewer", extra=bearer), "builder role"
     )
+
+
+@pytest.mark.parametrize(
+    "name, arguments",
+    [
+        ("create_quick_build", {"request_id": "draft-1", "task": "Review a paper"}),
+        ("start_run", {"target_kind": "agent", "target_id": "any", "task": "Hello"}),
+    ],
+)
+def test_the_shared_secret_is_told_to_use_an_api_token(team, tool, monkeypatch, name, arguments):  # noqa: F811
+    monkeypatch.setenv("NEXUS_STUDIO_MCP_TOKEN", TOKEN)
+    result = tool(name, arguments, extra={"Authorization": "Bearer " + TOKEN})
+    assert denied(result, "Workspace tools, Controls, API tokens")
+    assert TOKEN not in str(result) and not team[0].records("runs")

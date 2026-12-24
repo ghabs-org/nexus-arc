@@ -28,6 +28,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Fixed
 
+- **Clear reason when a connection has no account** — Starting a run or a Quick Build draft
+  with the shared MCP secret now says that it needs an API token and where to create one.
+  Studio help explains the tokens, secrets and MCP addresses.
+- **Calendar schedules in Quick Build** — Quick Build now proposes "every Friday at 17:00" as
+  a calendar schedule with a time zone. It used "every 7 days", which moves by an hour when
+  the clocks change.
 - **Token use of shared Studio workers** — Codex, Claude Code and OpenCode replies carry
   their token counts again, so spending, token totals and monthly limits include them.
 - **False alarm when the Telegram bot starts** — `NEXUS_STARTUP_TOOL_CHECK=false` skips the

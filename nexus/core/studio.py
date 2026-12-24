@@ -1184,6 +1184,13 @@ class StudioService:
                 payload["knowledge_project_id"] = previous_project
         if self.team:
             identity = payload.get("requester_nexus_id")
+            if not identity:
+                # Such as the shared MCP secret, which stands for a deployment
+                raise PermissionError(
+                    "This connection is not tied to a Studio account, so it cannot start runs. "
+                    "Connect with an API token instead: a workspace owner creates one with the "
+                    "operator role in Workspace tools, Controls, API tokens"
+                )
             role = self.team.bindings.get(identity)
             if not role or not self.team.manager.has_project_access(
                 identity, self.team.project_key

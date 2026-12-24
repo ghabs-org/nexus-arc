@@ -7,6 +7,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import UTC, datetime
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ import pytest
 from nexus.core.models import AgentResult
 from nexus.core.quick_build import build_provider
 from nexus.core.studio import StudioService
+from nexus.core.studio_schedules import StudioSchedules
 from nexus.studio import make_studio_handler
 
 
@@ -808,3 +810,35 @@ def test_parse_agy_stream_output_extracts_deltas_and_rejects_empty():
     result_empty = parse_agy_stream_output(stdout_empty, 0, b"", 0.5, "gemini-3.8-flash-high")
     assert not result_empty.success
     assert "Antigravity returned no response" in result_empty.error
+
+
+def test_a_weekly_time_is_proposed_as_a_calendar_schedule(app):
+    service, model, _ = app
+    reply = proposal()
+    data = {
+        "target_kind": "workflow",
+        "target_id": reply["workflow"]["id"],
+        "task": "Write the digest",
+        "cron": "0 17 * * 5",
+        "timezone": "Europe/Rome",
+        "run_at": "2027-03-26T17:00:00+01:00",
+    }
+    reply["resources"] = [{"kind": "schedules", "id": "weekly", "name": "Weekly", "data": data}]
+    model.output = json.dumps(reply)
+    draft = generate(service, task="Send a digest every Friday at 17:00 in Rome")
+    assert len(model.calls) == 1
+    prompt = model.calls[0].prompt
+    assert '"0 17 * * 5" with Europe/Rome' in prompt and "interval_seconds" in prompt
+
+    [saved] = draft["proposal"]["resources"]
+    assert saved["data"]["cron"] == "0 17 * * 5" and saved["data"]["enabled"] is False
+    service.builder.apply(draft["id"], {"revision": draft["revision"]})
+    [schedule] = service.catalog.list("schedules")
+    now = datetime(2027, 3, 1, tzinfo=UTC)
+    dates = StudioSchedules(service).details(schedule["id"], now)["upcoming"]
+    # The clocks change on 28 March: 17:00 in Rome is 16:00 UTC, then 15:00 UTC
+    assert [date[:16] for date in dates[:3]] == [
+        "2027-03-26T16:00",
+        "2027-04-02T15:00",
+        "2027-04-09T15:00",
+    ]

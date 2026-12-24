@@ -46,13 +46,19 @@ TOPICS = (
         "schedules",
         "Schedules on a server",
         "#schedules",
-        "Schedules need a running Studio runtime. A headless VM can keep running after the browser closes. Closing the portal does not stop server jobs. A stopped or sleeping host cannot execute scheduled tasks. Inspect schedule history, time zones and explicit enabling in Schedules.",
+        "Schedules need a running Studio runtime. A headless VM can keep running after the browser closes. Closing the portal does not stop server jobs. A stopped or sleeping host cannot execute scheduled tasks. Inspect schedule history, time zones and explicit enabling in Schedules. For a time of day or a weekday use a calendar schedule (cron) with a time zone: it stays at that local time when the clocks change. A fixed interval, such as every 7 days, moves by an hour.",
     ),
     (
         "workflows",
         "Fix a failed or incomplete run",
         "#workflows",
         "To fix a run, inspect its step output and execution trace in Task details. If an agent step failed or skipped a tool result, edit its instructions or skills in Agents, or adjust the graph in Workflows, then start the workflow again from Workflows. Select Fix in conversation in Task details to discuss the output in a new chat.",
+    ),
+    (
+        "api-tokens",
+        "Connect other tools with an API token or MCP",
+        "#workbench/controls",
+        "Shared Studio only. A workspace owner opens Workspace tools, Controls, API tokens, enters a name, picks a role and an expiry (1 to 365 days) and copies the token, which is shown once. The operator role is enough to start runs and request Quick Build drafts; builder is only needed to change agents, workflows or catalog items. The token acts for the owner who created it, with at most that owner's role, in this workspace: there is no separate project or scope to choose. Send it as Authorization: Bearer <token>. MCP address: /api/mcp for all tools, or /api/quick-build/mcp for Quick Build drafts only; POST /api/quick-build works without MCP. The other credentials differ. The shared MCP secret (NEXUS_STUDIO_MCP_TOKEN on the server) is tied to no account, so it can read status and the catalog but cannot start runs or drafts, and it cannot be upgraded: create a token and connect with that. An entrypoint secret only submits work to its one agent or workflow. A run-as grant lets an agent act for an account; it does not replace a token. Revoke unused tokens in the same place.",
     ),
     (
         "architecture",

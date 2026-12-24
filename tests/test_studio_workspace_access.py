@@ -59,6 +59,21 @@ def test_studio_assistant_local_help_and_metadata(service_env):
         service_env.assistant.answer("a" * 2001)
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How do I create a token for create_quick_build via MCP?",
+        "create_quick_build at /api/mcp returns an access error with my entrypoint secret. "
+        "What role or project must the token have, and can the existing secret be upgraded?",
+        "Difference between the MCP secret, an operator token and a run-as grant",
+    ],
+)
+def test_studio_assistant_explains_api_tokens(service_env, question):
+    reply = service_env.assistant.answer(question)
+    assert reply["sources"][0]["id"] == "api-tokens"
+    assert "Workspace tools, Controls, API tokens" in reply["answer"]
+
+
 def test_studio_assistant_spec_and_inventory(service_env):
     spec = service_env.assistant.spec()
     assert "purpose" in spec

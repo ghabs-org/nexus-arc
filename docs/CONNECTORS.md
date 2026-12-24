@@ -381,6 +381,9 @@ endpoints at `POST /api/mcp/<entrypoint_id>`.
   per-agent memory (`agent_memory_*`), sandboxed volumes (`*_volume`,
   `volume_*`), cross-worker cancellation status (`get_cancel_status`), and
   runtime guardrails (`guardrails_status`).
+- `NEXUS_STUDIO_MCP_TOKEN` is not tied to an account. In shared Studio it can read status and
+  the catalog, but starting runs or Quick Build drafts needs an API token with the operator
+  role: an owner creates one in **Workspace tools → Controls → API tokens**.
 
 Runtime guardrail environment variables:
 
