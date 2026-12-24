@@ -40,6 +40,7 @@ services:
       retries: 6
 
   telegram:
+    cpu_shares: 10240 # go before tests and builds when the processor is busy (default 1024)
     image: ${NEXUS_BOT_IMAGE:-nexus-bot:local}
     build:
       context: ../..
