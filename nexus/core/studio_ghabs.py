@@ -166,9 +166,23 @@ def authenticate(team, token, actor):
 
 # Known key formats. "sk-" also occurs inside words, as in ghabs-desk-review-assistant:
 # after a letter or digit it only counts when a long part with a digit in it follows.
+# Parts before a required mark have a maximum length, so long texts stay quick.
 API_KEY = re.compile(
-    r"(?:ghabs_|nxs_)[\w-]{12,}|(?<![A-Za-z0-9])sk-[\w-]{12,}"
-    r"|sk-(?=[\w-]{0,200}(?=[A-Za-z]{0,200}[0-9])[A-Za-z0-9]{12})[\w-]{12,}"
+    r"""(?x)
+    (?:ghabs_|nxs_)[\w-]{12,} | (?<![A-Za-z0-9])sk-[\w-]{12,}
+    | sk-(?=[\w-]{0,200}(?=[A-Za-z]{0,200}[0-9])[A-Za-z0-9]{12})[\w-]{12,}
+    | gh[oprsu]_[A-Za-z0-9]{20,} | github_pat_\w{20,}       # GitHub
+    | gl(?:pat|dt|rt|cbt|ptt|ft|imt|agent|oas|soat|ffct)-[\w.-]{20,}  # GitLab
+    | xox[a-z](?:\.xox[a-z])?-[\w-]{10,} | xapp-[\w-]{10,}  # Slack
+    | https://hooks\.slack(?:-gov)?\.com/[^\s"'<>)\]]+
+    | (?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}                   # AWS
+    | AIza[\w-]{30,} | ya29\.[\w.-]{20,} | GOCSPX-[\w-]{20,}  # Google
+    | (?<!\d)\d{8,10}:[\w-]{35}                             # Telegram
+    | eyJ[\w-]{8,600}\.[\w-]{8,}\.[\w-]*                   # JWT
+    | -----BEGIN[ ][A-Z0-9 ]{0,40}PRIVATE[ ]KEY(?:[ ]BLOCK)?-----
+      (?:.*?-----END[ ][A-Z0-9 ]{0,40}PRIVATE[ ]KEY(?:[ ]BLOCK)?-----|.*)
+    """,
+    re.S,
 )
 OWN_ID = re.compile(r"(?:(?:agents|workflows|schedules)[/:])?" + ID["pattern"].strip("^$"))
 HIDDEN = "[redacted]"

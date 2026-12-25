@@ -110,6 +110,7 @@ def test_value_is_hidden_and_the_rest_stays(text, shown):
         "https://host:8080/@scope/pkg and http://h:80, mail a@b.test",
         '{"type": "bearer", "error": "invalid_grant", "keys": 3}',
         "AWS_REGION=eu monkey=banana primary_key=id",
+        "sort key=name, https://h.test/?monkey=1&keys=2",
         "Passwords and secrets are never stored. Reset the password, then sign in.",
     ],
 )
@@ -165,6 +166,8 @@ def test_shortening_comes_last():
         "Cookie: a=b; ",
         "\n ",
         "a=",
+        "&key=",
+        "pwd='",
         "x",
     ],
 )

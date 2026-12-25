@@ -14,7 +14,8 @@ _KEY = re.compile(
     rf"""(?ix)
     (?P<header>authorization|cookie)(?:{_ASSIGN}|[\\"']+\s*,)(?:[ \t]|\r?\n[ \t]+)*
     | bearer(?:{_ASSIGN}\s*|(?:\s|\+|%(?:25)*20)+)
-    | (?:(?:api|access|secret(?:[_-]?access)?)[_-]?key|token|password|passwd|secret){_ASSIGN}\s*
+    | (?:(?:api|access|secret(?:[_-]?access)?)[_-]?key|token|password|passwd|pwd|secret
+        |(?:(?<=[?&])|(?<=%3F)|(?<=%26))key){_ASSIGN}\s*
     """
 )
 # User and password in any URL, up to the last "@" before the path. A port is not a password.

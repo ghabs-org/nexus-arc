@@ -348,7 +348,21 @@ def test_ids_with_credential_words_stay_readable(client, team, identity):  # noq
 def test_api_keys_are_hidden_next_to_ids():
     from nexus.core.studio_ghabs import clean
 
+    digits = "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr78"
     for text in (
+        # Put together here, so that no scanner takes them for real ones.
+        *(kind + "_" + digits for kind in ("ghp", "gho", "ghu", "ghs", "ghr", "github_pat")),
+        *(kind + "-" + digits for kind in ("glpat", "gldt", "glrt", "xoxb", "xoxp", "xapp")),
+        *(kind + digits[:16].upper() for kind in ("AKIA", "ASIA")),
+        *("AIza" + digits, "ya29." + digits, "GOCSPX-" + digits),
+        "123456789:" + digits[:35],
+        "https://api.telegram.org/bot123456789:" + digits[:35],
+        "https://hooks.slack.com/" + "services/T01/B02/" + digits,
+        ".".join(("eyJ" + digits, "eyJ" + digits, digits)),
+        "\\neyJ" + digits + "." + digits + "." + digits,
+        "https://example.test/v1?a=1&key=" + digits,
+        "pwd=" + digits,
+        "Server=db;Uid=me;Pwd='" + digits + "'",
         "sk-abcdefghijklmnop",
         "sk-proj-AbCd1234EfGh5678",
         "%20sk-Ab12Cd34Ef56Gh78",
@@ -359,6 +373,15 @@ def test_api_keys_are_hidden_next_to_ids():
         shown = clean({"ghabs-token-counter": f"ghabs-desk-review-2026-assistant {text}"})
         assert text[-6:] not in json.dumps(shown)
         assert "ghabs-desk-review-2026-assistant" in shown["ghabs-token-counter"]
+    for name in ("", "RSA ", "OPENSSH ", "ENCRYPTED "):
+        block = f"-----BEGIN {name}" + f"PRIVATE KEY-----\n{digits}\n{digits}\n"
+        assert digits not in clean(block) and digits not in clean(block, shorten=False)
+        whole = block + f"-----END {name}" + "PRIVATE KEY-----\nafter"
+        assert clean(whole, shorten=False) == "[redacted]\nafter"
+    ordinary = (
+        "glossary-of-the-project-terms, commit 3f2a9c1e, 12:30:00, turnkey=yes, a.b.c, eyJ, skip"
+    )
+    assert clean(ordinary) == ordinary
     assert clean({"api_token": "x", "password": 1}) == dict.fromkeys(
         ("api_token", "password"), "[redacted]"
     )
@@ -568,3 +591,25 @@ def test_read_scope_covers_the_project_and_nothing_else(client, team, monkeypatc
     monkeypatch.setenv(PREFIX + "PROJECT", "sample")
     manager.revoked.add("ghabs")
     assert rpc("tools/call", {"name": "inspect", "arguments": other})[0] == 401
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["eyJ", "eyJabcdefgh.", "-eyJab", "gla", "glab-", "sk-", "AKIA", "12345678:", "1", "ghp_"]
+    + [
+        "-----BEGIN PRIVATE KEY-----",
+        "-----BEGIN ",
+        "https://hooks.slack.com/",
+        "xoxb.",
+        "AIza",
+        "&key=",
+    ],
+)
+def test_long_text_with_key_starts_is_quick(piece):
+    import time
+
+    from nexus.core.studio_ghabs import clean
+
+    started = time.process_time()
+    clean(piece * (100_000 // len(piece)), shorten=False)
+    assert time.process_time() - started < 5
