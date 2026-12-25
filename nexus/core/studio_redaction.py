@@ -13,7 +13,7 @@ _ASSIGN = r"""(?:[\\"'`]|%(?:25)*2[27])*\]?\s*(?:[:=]+>?|%(?:25)*3[AD])"""
 _KEY = re.compile(
     rf"""(?ix)
     (?P<header>authorization|cookie)(?:{_ASSIGN}|[\\"']+\s*,)(?:[ \t]|\r?\n[ \t]+)*
-    | bearer(?:(?:\s|\+|%(?:25)*20)+|{_ASSIGN}\s*)
+    | bearer(?:{_ASSIGN}\s*|(?:\s|\+|%(?:25)*20)+)
     | (?:(?:api|access|secret(?:[_-]?access)?)[_-]?key|token|password|passwd|secret){_ASSIGN}\s*
     """
 )
@@ -33,7 +33,7 @@ _QUOTED = re.compile(
 _ESCAPED = re.compile(
     rf"""{_OPEN}(\\+)(["'`])(?P<value>(?:(?!(?<!\\)\1\2{_CLOSED})(?:\\.|[^\r\n]))*)(?P<end>\1\2)?"""
 )
-_OPENING = re.compile(rf"""{_OPEN}\\*["'`]""")
+_OPENING = re.compile(rf"""{_OPEN}(\\*["'`])""")
 # Then the opening quote belonged to the text around it, as in {"m": "password=", "error": ...}
 _NEXT_FIELD = re.compile(r"""["'`]\s*,\s*["'`][\w.-]{1,64}["'`]\s*:""")
 _NEXT_ITEM = re.compile(r"""\s*,\s*(?=\\*["'`])""")
@@ -99,14 +99,31 @@ def _plain_end(text, start):
     return found.end()
 
 
-def _values(text, key):
+def _quoted(text, start, unclosed):
+    """The quoted value at this position, or None without one or without its closing quote.
+
+    ``unclosed`` keeps, for each kind of quote, how far a search already failed. A later
+    search would fail at the same place, so text full of open quotes is read only once.
+    """
+    opening = _OPENING.match(text, start)
+    if not opening or opening.end() <= unclosed.get(opening[1], 0):
+        return None
+    found = (_ESCAPED if opening[1][0] == "\\" else _QUOTED).match(text, start)
+    field = _NEXT_FIELD.search(text, start, found.end())
+    if found["end"] and not field:
+        return found
+    unclosed[opening[1]] = field.start() + 1 if field else found.end()
+    return None
+
+
+def _values(text, key, unclosed):
     """Start and end of each value that belongs to one credential name."""
     start = key.end()
     if "%" in key.group():
         found = _ENCODED.match(text, start)
         return [found.span()] if found else []
-    quoted = _ESCAPED.match(text, start) or _QUOTED.match(text, start)
-    if not quoted or not quoted["end"] or _NEXT_FIELD.search(text, start, quoted.end()):
+    quoted = _quoted(text, start, unclosed)
+    if not quoted:
         if key["header"]:
             return [(start, _header_end(text, start, key["header"].lower() == "cookie"))]
         return [(start, _plain_end(text, start))]
@@ -116,8 +133,8 @@ def _values(text, key):
         following = _NEXT_ITEM.match(text, quoted.end())
         if not following:
             break
-        quoted = quoted.re.match(text, following.end())
-        if not quoted or not quoted["end"]:
+        quoted = _quoted(text, following.end(), unclosed)
+        if not quoted:
             return [*spans, (following.end(), _plain_end(text, following.end()))]
         spans.append(quoted.span("value"))
     return spans
@@ -125,10 +142,10 @@ def _values(text, key):
 
 def redact(value):
     text = _URL_AUTH.sub(rf"\1{HIDDEN}@", str(value))
-    parts, done, position = [], 0, 0
+    parts, done, position, unclosed = [], 0, 0, {}
     while key := _KEY.search(text, position):
         position = key.end()
-        for start, end in _values(text, key):
+        for start, end in _values(text, key, unclosed):
             if end > start:
                 parts += text[done:start], HIDDEN
                 done = position = end

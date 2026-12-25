@@ -77,6 +77,9 @@ SECRET = "cd1234"
             "AWS_SECRET_ACCESS_KEY=[redacted] AWS_REGION=eu",
         ),
         ("secret_key=cd1234", "secret_key=[redacted]"),
+        ("STUDIO_BEARER = cd1234", "STUDIO_BEARER = [redacted]"),
+        ("bearer : cd1234, error=quota", "bearer : [redacted], error=quota"),
+        ("Bearer cd1234", "Bearer [redacted]"),
         ("Cookie: sid=cd1234; status=cd1234\nHost: x", "Cookie: [redacted]\nHost: x"),
         (
             '{"Set-Cookie": ["a=1; Path=/", "b=cd1234"], "status": 401}',
@@ -148,11 +151,28 @@ def test_shortening_comes_last():
 
 @pytest.mark.parametrize(
     "piece",
-    ["authorization: \\", "\\", "://a:", "a, ", 'token="', "Cookie: a=b; ", "\n ", "a=", "x"],
+    [
+        "authorization: \\",
+        'authorization: "a ',
+        'cookie: "a ',
+        'cookie: \\"a ',
+        "authorization: 'a \"b ",
+        'password=["a","b ',
+        "\\",
+        "://a:",
+        "a, ",
+        'token="',
+        "Cookie: a=b; ",
+        "\n ",
+        "a=",
+        "x",
+    ],
 )
 def test_long_text_is_quick(piece):
     text = "authorization: " + piece * (100_000 // len(piece))
     started = time.process_time()
-    redact(text)
-    # Normally well under a second. Quadratic scanning takes over a minute.
-    assert time.process_time() - started < 10
+    # The second text ends in a field, so a closing quote far away must be ignored too.
+    for ending in ("a", '","error":"x"'):
+        redact(text + ending)
+    # Normally well under a second. Quadratic scanning takes ten seconds or more.
+    assert time.process_time() - started < 5

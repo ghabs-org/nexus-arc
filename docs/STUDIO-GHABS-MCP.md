@@ -40,13 +40,34 @@ Check the existing definitions first:
   `studio_status` fail. Fill in or remove that file.
 
 Studio reads the variables and roles when it starts, so the owner restarts it
-afterwards. For the first test, list the tools. Exactly these five must be
-offered: `studio_status`, `inspect`, `versions`, `validate` and `get_run`. If any
-other tool appears, switch the connection off. Then call `studio_status`.
+afterwards.
+
+Then the owner connects one client:
+
+- Use a dedicated Codex profile with its own Codex home. **Never give this
+  connection to agents that Studio starts,** and keep the token out of their
+  environment and prompts.
+- Put the token in `GHABS_STUDIO_BEARER` through the secret manager of the
+  client's computer. Never write it in a file of the repository or on a command line.
+- Add the connection. This changes the client's settings. Replace the example
+  address with the public HTTPS address of this Studio:
+
+  ```sh
+  codex mcp add ghabs-studio --url https://studio.example.test/api/mcp --bearer-token-env-var GHABS_STUDIO_BEARER
+  ```
+
+- Another client needs Streamable HTTP, the same address and the header
+  `Authorization: Bearer <token>`. Send no cookies and no `X-Principal-Id`. Orca's
+  own `orca mcp` command can only list connections.
+
+For the first test, start a new session and list the tools. Exactly these five
+must be offered: `studio_status`, `inspect`, `versions`, `validate` and `get_run`.
+If any other tool appears, such as `start_run`, switch the connection off. Then
+call `studio_status`.
 
 To switch it off, remove the project access of `ghabs` in Nexus; every request
 checks it. Then remove `NEXUS_STUDIO_GHABS_TOKEN_SHA256` and restart Studio, and
-delete the token from the client.
+delete the token and the connection from the client.
 
 ## Run the local example
 
@@ -115,23 +136,7 @@ This describes the current code for reviewers. Do not follow it on a live Studio
    isolation and a harmless reviewed operation before authorizing real work.
    Deployment and process restarts remain owner actions.
 
-4. In a dedicated Orca Codex profile on the chosen host, supply the bearer as
-   `GHABS_STUDIO_BEARER` through the host's secret manager. For a host using
-   Codex MCP configuration, the following command **writes client settings**.
-   Run it only during authorized activation with an isolated Codex home. Replace
-   the sample origin with the team's exact public HTTPS origin.
-
-```sh
-codex mcp add ghabs-studio --url https://studio.example.test/api/mcp --bearer-token-env-var GHABS_STUDIO_BEARER
-```
-
-   Orca's installed `orca mcp` command offers listing only. For an Orca-managed
-   connection use Streamable HTTP, the same URL and an Authorization header
-   populated as `Bearer <dedicated token>` by a secure credential binding.
-   Do not send cookies or a principal override. Start a fresh Ghabs session,
-   inspect `tools/list` and call `studio_status`. Stop if generic tools such as
-   `start_run` appear. Do not enable this connection in spawned Studio agents.
-   Host registration and secret propagation need an owner-side smoke test.
+4. Connect the client as described in the read-only start.
 
 ## Review and execution
 
