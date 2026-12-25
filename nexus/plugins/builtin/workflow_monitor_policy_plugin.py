@@ -1,8 +1,13 @@
 """Built-in plugin: workflow monitor policy (platform-neutral)."""
 
+import logging
 import re
 from collections.abc import Callable
 from typing import Any
+
+from nexus.core.git_accounts import allowed_only
+
+logger = logging.getLogger(__name__)
 
 
 class WorkflowMonitorPolicyPlugin:
@@ -80,7 +85,11 @@ class WorkflowMonitorPolicyPlugin:
         if not get_comments:
             raise RuntimeError("get_comments callback is required")
 
-        comments = get_comments(repo=repo, issue_number=str(issue_number))
+        comments = allowed_only(
+            get_comments(repo=repo, issue_number=str(issue_number)),
+            logger=logger,
+            context=f"a comment on {repo}#{issue_number}",
+        )
         return [comment for comment in comments if getattr(comment, "author", "") == bot_author]
 
     def find_open_linked_pr(self, *, repo: str, issue_number: str) -> Any | None:
@@ -88,7 +97,11 @@ class WorkflowMonitorPolicyPlugin:
         if not search_linked_prs:
             raise RuntimeError("search_linked_prs callback is required")
 
-        prs = search_linked_prs(repo=repo, issue_number=str(issue_number))
+        prs = allowed_only(
+            search_linked_prs(repo=repo, issue_number=str(issue_number)),
+            logger=logger,
+            context=f"a pull request linked to {repo}#{issue_number}",
+        )
         for pr in prs:
             if getattr(pr, "state", "") == "open":
                 return pr

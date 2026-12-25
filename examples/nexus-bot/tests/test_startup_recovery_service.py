@@ -15,7 +15,6 @@ def test_startup_recovery_returns_when_no_mappings(tmp_path):
         read_latest_local_completion=lambda _i: None,
         read_latest_structured_comment=lambda *_args: None,
         is_terminal_agent_reference=lambda _a: False,
-        complete_step_for_issue=lambda *args, **kwargs: None,
     )
 
 
@@ -48,7 +47,6 @@ def test_startup_recovery_emits_drift_alert(tmp_path):
         read_latest_local_completion=lambda _i: {"next_agent": "triage", "step_id": "develop", "step_num": 2},
         read_latest_structured_comment=lambda *_args: {"next_agent": "designer", "step_id": "develop", "step_num": 2},
         is_terminal_agent_reference=lambda _a: False,
-        complete_step_for_issue=lambda *args, **kwargs: None,
     )
 
     assert len(alerts) == 1
@@ -94,13 +92,12 @@ def test_startup_recovery_ignores_instruction_template_local_next(tmp_path):
         },
         read_latest_structured_comment=lambda *_args: None,
         is_terminal_agent_reference=lambda _a: False,
-        complete_step_for_issue=lambda *args, **kwargs: None,
     )
 
     assert alerts == []
 
 
-def test_startup_recovery_auto_reconciles_from_local_signal(tmp_path):
+def test_startup_recovery_only_reports_local_signal(tmp_path):
     workflows_dir = tmp_path / "workflows"
     workflows_dir.mkdir()
     (workflows_dir / "wf-2.json").write_text(
@@ -119,18 +116,6 @@ def test_startup_recovery_auto_reconciles_from_local_signal(tmp_path):
     )
 
     alerts = []
-    calls = []
-
-    async def _complete_step(issue_number, completed_agent_type, outputs, event_id=None):
-        calls.append(
-            {
-                "issue_number": issue_number,
-                "completed_agent_type": completed_agent_type,
-                "outputs": outputs,
-                "event_id": event_id,
-            }
-        )
-        return {"ok": True}
 
     reconcile_completion_signals_on_startup(
         logger=MagicMock(),
@@ -147,19 +132,13 @@ def test_startup_recovery_auto_reconciles_from_local_signal(tmp_path):
         },
         read_latest_structured_comment=lambda *_args: None,
         is_terminal_agent_reference=lambda _a: False,
-        complete_step_for_issue=_complete_step,
     )
 
-    assert alerts == []
-    assert len(calls) == 1
-    assert calls[0]["issue_number"] == "42"
-    assert calls[0]["completed_agent_type"] == "developer"
-    assert calls[0]["outputs"]["step_id"] == "develop"
-    assert calls[0]["outputs"]["step_num"] == 2
-    assert calls[0]["outputs"]["next_agent"] == "reviewer"
+    assert len(alerts) == 1
+    assert "No automatic state changes were made" in alerts[0][0]
 
 
-def test_startup_recovery_auto_reconciles_from_local_terminal_signal(tmp_path):
+def test_startup_recovery_only_reports_local_terminal_signal(tmp_path):
     workflows_dir = tmp_path / "workflows"
     workflows_dir.mkdir()
     (workflows_dir / "wf-3.json").write_text(
@@ -178,18 +157,6 @@ def test_startup_recovery_auto_reconciles_from_local_terminal_signal(tmp_path):
     )
 
     alerts = []
-    calls = []
-
-    async def _complete_step(issue_number, completed_agent_type, outputs, event_id=None):
-        calls.append(
-            {
-                "issue_number": issue_number,
-                "completed_agent_type": completed_agent_type,
-                "outputs": outputs,
-                "event_id": event_id,
-            }
-        )
-        return {"ok": True}
 
     reconcile_completion_signals_on_startup(
         logger=MagicMock(),
@@ -206,13 +173,7 @@ def test_startup_recovery_auto_reconciles_from_local_terminal_signal(tmp_path):
         },
         read_latest_structured_comment=lambda *_args: None,
         is_terminal_agent_reference=lambda a: str(a or "").strip().lower() in {"none", ""},
-        complete_step_for_issue=_complete_step,
     )
 
-    assert alerts == []
-    assert len(calls) == 1
-    assert calls[0]["issue_number"] == "113"
-    assert calls[0]["completed_agent_type"] == "writer"
-    assert calls[0]["outputs"]["step_id"] == "writer"
-    assert calls[0]["outputs"]["step_num"] == 6
-    assert calls[0]["outputs"]["next_agent"] == "none"
+    assert len(alerts) == 1
+    assert "No automatic state changes were made" in alerts[0][0]

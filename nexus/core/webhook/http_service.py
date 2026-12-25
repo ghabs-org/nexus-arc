@@ -2,6 +2,10 @@
 
 from typing import Any
 
+from nexus.core.git_accounts import refusal_reason
+
+_ACCOUNT_ROUTES = {"issues", "issue_comment", "pull_request", "pull_request_review"}
+
 
 def _infer_event_type_from_payload(payload: dict[str, Any]) -> str | None:
     """Best-effort event type inference when GitHub event header is missing."""
@@ -66,6 +70,19 @@ def process_webhook_request(
         dispatched = policy.dispatch_event(event_type, payload)
         route = dispatched.get("route")
         event = dispatched.get("event", {})
+
+        if route in _ACCOUNT_ROUTES:
+            refusal = refusal_reason(*(event.get("accounts") or []))
+            if refusal:
+                number = event.get("number") or event.get("issue_number") or event.get("pr_number")
+                logger.warning(
+                    "🚫 Ignored %s event for %s #%s: %s",
+                    event_type,
+                    event.get("repo", "unknown"),
+                    number,
+                    refusal,
+                )
+                return {"status": "ignored", "reason": "account not allowed"}, 200
 
         if route == "issues":
             result = handle_issue_opened(payload, event)

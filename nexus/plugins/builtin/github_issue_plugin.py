@@ -7,6 +7,7 @@ from typing import Any
 
 from nexus.adapters.git.github import GitHubPlatform
 from nexus.adapters.git.utils import build_issue_url
+from nexus.core.git_accounts import account_key
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +241,7 @@ class GitHubIssuePlugin:
                             "body": row.get("body") or "",
                             "createdAt": row.get("created_at") or "",
                             "updatedAt": row.get("updated_at") or "",
+                            "authorAccount": account_key("github", row.get("user")),
                         }
                     )
             field_map = {

@@ -15,6 +15,7 @@ from typing import Any
 from nexus.adapters.git.factory import get_git_platform_transport
 from nexus.adapters.git.github import GitHubPlatform
 from nexus.adapters.git.utils import build_issue_url
+from nexus.core.git_accounts import account_key
 
 logger = logging.getLogger(__name__)
 
@@ -374,6 +375,20 @@ class GitHubIssueCLIPlugin:
             logger.error("Failed to assign issue %s: %s", issue_number, exc)
             return False
 
+    @staticmethod
+    def _comment_rows(raw_comments: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": row.get("id") or row.get("node_id") or "",
+                "body": row.get("body") or "",
+                "createdAt": row.get("created_at") or "",
+                "updatedAt": row.get("updated_at") or "",
+                "authorAccount": account_key("github", row.get("user")),
+            }
+            for row in raw_comments or []
+            if isinstance(row, dict)
+        ]
+
     def get_issue(self, issue_number: str, fields: list[str]) -> dict[str, Any] | None:
         if self._use_api():
             try:
@@ -384,17 +399,7 @@ class GitHubIssueCLIPlugin:
                     raw_comments = platform._sync_request(
                         "GET", f"repos/{self.repo}/issues/{issue_number}/comments"
                     )
-                    for row in raw_comments or []:
-                        if not isinstance(row, dict):
-                            continue
-                        comments.append(
-                            {
-                                "id": row.get("id") or row.get("node_id") or "",
-                                "body": row.get("body") or "",
-                                "createdAt": row.get("created_at") or "",
-                                "updatedAt": row.get("updated_at") or "",
-                            }
-                        )
+                    comments = self._comment_rows(raw_comments)
                 field_map = {
                     "title": data.get("title"),
                     "body": data.get("body"),
@@ -426,7 +431,16 @@ class GitHubIssueCLIPlugin:
         ]
         try:
             result = self._run_with_retry(cmd, max_attempts=self.max_attempts, issue_number=str(issue_number))
-            return json.loads(result.stdout or "{}")
+            data = json.loads(result.stdout or "{}")
+            if "comments" in fields:
+                # `gh issue view` names comment authors but leaves out their numeric ID.
+                result = self._run_with_retry(
+                    ["gh", "api", f"repos/{self.repo}/issues/{issue_number}/comments?per_page=100"],
+                    max_attempts=self.max_attempts,
+                    issue_number=str(issue_number),
+                )
+                data["comments"] = self._comment_rows(json.loads(result.stdout or "[]"))
+            return data
         except Exception as exc:
             message = str(exc)
             not_found_markers = [

@@ -11,6 +11,7 @@ import threading
 from typing import Any
 
 from nexus.core.auth.git_token import resolve_automation_git_token as _automation_git_token
+from nexus.core.git_accounts import allowed_only
 
 logger = logging.getLogger(__name__)
 _GITHUB_PR_URL_RE = re.compile(r"github\.com/[^/]+/[^/]+/pull/([0-9]+)", re.IGNORECASE)
@@ -413,7 +414,11 @@ def find_existing_pr_details(
         project_name=project_name,
         token_override=token_override,
     )
-    linked = _run_sync(lambda: platform.search_linked_prs(str(issue_number)))
+    linked = allowed_only(
+        _run_sync(lambda: platform.search_linked_prs(str(issue_number))),
+        logger=logger,
+        context=f"a pull request linked to {repo}#{issue_number}",
+    )
     if not linked:
         return None
     open_pr = next((pr for pr in linked if str(pr.state).lower() == "open"), None)

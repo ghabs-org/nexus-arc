@@ -18,6 +18,7 @@ class Issue:
     created_at: datetime
     updated_at: datetime
     url: str
+    author_account: str = ""  # "github:<ID>" or "gitlab:<ID>"
 
 
 @dataclass
@@ -32,6 +33,7 @@ class PullRequest:
     base_branch: str
     url: str
     linked_issues: list[str] = field(default_factory=list)
+    author_account: str = ""
 
 
 @dataclass
@@ -44,6 +46,7 @@ class Comment:
     body: str
     created_at: datetime
     url: str
+    author_account: str = ""
 
 
 class GitPlatform(ABC):

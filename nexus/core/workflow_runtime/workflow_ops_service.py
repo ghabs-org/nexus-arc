@@ -11,6 +11,7 @@ from inspect import isawaitable
 from typing import Any
 
 from nexus.core.config import INBOX_PROCESSOR_LOG_FILE, NEXUS_CORE_STORAGE_DIR
+from nexus.core.git_accounts import allowed_only
 from nexus.core.integrations.workflow_state_factory import get_storage_backend
 from nexus.core.integrations.workflow_state_factory import get_workflow_state as _get_wf_state
 from nexus.core.orchestration.plugin_runtime import (
@@ -137,7 +138,11 @@ async def reconcile_issue_from_signals(
     if not data:
         return {"ok": False, "error": f"Could not fetch issue #{issue_num} data."}
 
-    signals = extract_structured_completion_signals(data.get("comments", []))
+    signals = extract_structured_completion_signals(
+        allowed_only(
+            data.get("comments"), logger=logger, context=f"a comment on {repo}#{issue_num}"
+        )
+    )
     if not signals:
         latest_completion = await _latest_completion_from_storage(str(issue_num))
         completed_agent = str((latest_completion or {}).get("agent_type") or "").strip().lower()
@@ -506,7 +511,9 @@ def build_workflow_snapshot(
     plugin = get_issue_plugin(repo)
     issue_data = plugin.get_issue(issue_num, ["comments", "updatedAt"]) if plugin else {}
     comments = issue_data.get("comments", []) if isinstance(issue_data, dict) else []
-    signals = extract_structured_completion_signals(comments)
+    signals = extract_structured_completion_signals(
+        allowed_only(comments, logger=logger, context=f"a comment on {repo}#{issue_num}")
+    )
     latest_signal = signals[-1] if signals else None
     comment_next = (latest_signal or {}).get("next_agent", "")
     comment_from = (latest_signal or {}).get("completed_agent", "")

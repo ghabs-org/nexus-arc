@@ -2,8 +2,15 @@ import asyncio
 import types
 from unittest.mock import patch
 
+import pytest
+
 from nexus.adapters.git.base import PullRequest
 from nexus.core import issue_finalize as svc
+
+
+@pytest.fixture(autouse=True)
+def _allowed_accounts(monkeypatch):
+    monkeypatch.setenv("NEXUS_ALLOWED_GITHUB_IDS", "1001")
 
 
 class _FakePlatform:
@@ -71,6 +78,7 @@ def test_finalize_provider_helpers_delegate_to_git_platform():
             head_branch="feat/x",
             base_branch="main",
             url="https://github.com/acme/repo/pull/1",
+            author_account="github:1001",
         )
     ]
     platform = _FakePlatform(prs=prs)
@@ -108,6 +116,7 @@ def test_finalize_provider_helpers_delegate_to_git_platform_inside_event_loop(tm
             head_branch="feat/x",
             base_branch="main",
             url="https://github.com/acme/repo/pull/1",
+            author_account="github:1001",
         )
     ]
     platform = _FakePlatform(prs=prs)

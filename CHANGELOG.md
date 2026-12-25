@@ -18,6 +18,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Changed
 
+- **Git events need configured accounts** — Nexus acts on issues, comments, commands and pull
+  requests only from the numeric account IDs in `NEXUS_ALLOWED_GITHUB_IDS` and
+  `NEXUS_ALLOWED_GITLAB_IDS`. Without a list it ignores them all and starts no agent for an
+  issue. Include the account whose token Nexus uses. Agents get comments from these accounts in
+  their prompt. A comment continues a workflow only as a structured step result or as a command
+  from the issue's author.
+- **Startup check only reports** — When the processor starts, it reports differences between
+  issue comments and the stored workflow and no longer completes steps.
 - **Git webhooks need a secret** — Without `WEBHOOK_SECRET`, or with the example value, the
   webhook refuses every event. It used to accept them from anyone who could reach it. Set
   `NEXUS_WEBHOOK_ALLOW_UNSIGNED=true` only for local tests.

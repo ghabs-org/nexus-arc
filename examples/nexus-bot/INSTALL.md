@@ -344,6 +344,37 @@ See the [full example config](config/project_config.yaml) for all available opti
 
 ---
 
+## Allowed Git Accounts
+
+Nexus acts on issues, comments, commands and pull requests only from accounts you list by
+their numeric ID. Set the list in `.env` and restart all Nexus services:
+
+```bash
+NEXUS_ALLOWED_GITHUB_IDS=<your_account_id>,<nexus_bot_account_id>
+# NEXUS_ALLOWED_GITLAB_IDS=<your_account_id>,<nexus_bot_account_id>
+```
+
+List every account that opens issues for Nexus, and **every account whose token Nexus uses**
+to open issues, comment and create pull requests. Without that account, Nexus ignores its own
+issues and step results.
+
+Find an ID with the account's login name:
+
+```bash
+curl -s https://api.github.com/users/<login> | grep '"id"'
+curl -s 'https://gitlab.com/api/v4/users?username=<login>'   # shows "id"
+```
+
+If the list is missing, empty or holds no numeric ID, Nexus ignores every event of that
+platform and starts no agent for its issues, including tasks sent by chat. The log then says
+`NEXUS_ALLOWED_GITHUB_IDS lists no account IDs`.
+
+Both the author and the person who triggered an event must be listed. Agents get the latest
+comments from listed accounts in their prompt and are told not to read others. Keep
+`NEXUS_GIT_PLATFORM_TRANSPORT=api`, which also turns off `gh` and `glab` for agents.
+
+---
+
 ## Storage Backend Summary
 
 ```

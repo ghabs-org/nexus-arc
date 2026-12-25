@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 
 from nexus.adapters.git.base import Comment, GitPlatform, Issue, PullRequest
 from nexus.adapters.git.local_checkout_guard import ensure_safe_local_checkout
+from nexus.core.git_accounts import account_key
 
 logger = logging.getLogger(__name__)
 
@@ -116,10 +117,18 @@ class GitHubPlatform(GitPlatform):
                 "number,title,body,state,labels,createdAt,updatedAt,url",
             ]
             output = self._run_gh_command(args)
-            data = json.loads(output)
-            return self._parse_issue(data)
+            issue = self._parse_issue(json.loads(output))
+            issue.author_account = self._author_account(issue.number)
+            return issue
         except RuntimeError:
             return None
+
+    def _author_account(self, number: int | str) -> str:
+        """Return the account that opened an issue or PR; gh's JSON fields lack the numeric ID."""
+        output = self._run_gh_command(
+            ["api", f"/repos/{self.repo}/issues/{number}", "--jq", ".user.id"]
+        )
+        return account_key("github", output)
 
     async def update_issue(
         self,
@@ -179,7 +188,7 @@ class GitHubPlatform(GitPlatform):
             "api",
             f"/repos/{self.repo}/issues/{issue_id}/comments",
             "--jq",
-            ".[]|{id,user:.user.login,body,created_at,html_url}",
+            ".[]|{id,user:.user.login,user_id:.user.id,body,created_at,html_url}",
         ]
 
         try:
@@ -204,6 +213,7 @@ class GitHubPlatform(GitPlatform):
                     body=data["body"],
                     created_at=created_at,
                     url=data["html_url"],
+                    author_account=account_key("github", data.get("user_id")),
                 )
                 comments.append(comment)
 
@@ -263,6 +273,7 @@ class GitHubPlatform(GitPlatform):
                         base_branch=str(pr_data.get("baseRefName") or ""),
                         url=str(pr_data.get("url") or ""),
                         linked_issues=[issue_token],
+                        author_account=self._author_account(pr_data["number"]),
                     )
                 )
             if linked_open_prs:
@@ -294,6 +305,7 @@ class GitHubPlatform(GitPlatform):
                         base_branch=str(pr_data.get("baseRefName") or ""),
                         url=str(pr_data.get("url") or ""),
                         linked_issues=[issue_token],
+                        author_account=self._author_account(pr_data["number"]),
                     )
                 )
             return prs

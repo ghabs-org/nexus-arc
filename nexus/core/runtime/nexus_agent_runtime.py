@@ -25,6 +25,7 @@ from nexus.adapters.git.utils import build_issue_url
 from nexus.core.auth.execution_env_resolver import resolve_requester_git_token_for_issue
 from nexus.core.auth.git_token import resolve_automation_git_token as _runtime_token_override
 from nexus.core.completion import normalize_completion_comment_markdown
+from nexus.core.git_accounts import allowed_only
 from nexus.core.process_orchestrator import AgentRuntime
 
 logger = logging.getLogger(__name__)
@@ -663,7 +664,10 @@ class NexusAgentRuntime(AgentRuntime):
 
         now = datetime.now(UTC)
         window_seconds = get_recent_agent_comment_window_seconds()
-        for comment in reversed(comments or []):
+        comments = allowed_only(
+            comments, logger=logger, context=f"a comment on issue #{issue_number}"
+        )
+        for comment in reversed(comments):
             comment_body = str(getattr(comment, "body", "") or "")
             if "_Automated comment from Nexus._" in comment_body:
                 continue

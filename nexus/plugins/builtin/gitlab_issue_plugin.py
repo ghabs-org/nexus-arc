@@ -8,6 +8,7 @@ from typing import Any
 
 from nexus.adapters.git.gitlab import GitLabPlatform
 from nexus.adapters.git.utils import build_issue_url
+from nexus.core.git_accounts import account_key
 
 logger = logging.getLogger(__name__)
 
@@ -290,6 +291,7 @@ class GitLabIssuePlugin:
                             "body": row.get("body") or "",
                             "createdAt": row.get("created_at") or "",
                             "updatedAt": row.get("updated_at") or row.get("created_at") or "",
+                            "authorAccount": account_key("gitlab", row.get("author")),
                         }
                     )
 

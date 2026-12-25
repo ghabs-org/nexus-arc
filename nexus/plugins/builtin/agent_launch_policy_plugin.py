@@ -86,7 +86,7 @@ class AgentLaunchPolicyPlugin:
             if continuation_payload and continuation_payload.startswith("You are @"):
                 prompt = (
                     f"{continuation_payload}\n\n"
-                    f"Review the previous work in issue comments and task file, then complete your step.\n\n"
+                    f"Review the previous work in the task file and the issue comments in this prompt, then complete your step.\n\n"
                     f"**GIT WORKFLOW (CRITICAL):**\n"
                     f"1. Check the issue body for **Target Branch** and the intended starting branch.\n"
                     f"2. Identify the correct sub-repo within the provided workspace "

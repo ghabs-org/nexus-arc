@@ -19,26 +19,6 @@ _STEP_NUM_RE = re.compile(
 )
 
 
-def _resolve_supported_agent_author(author: str) -> str | None:
-    """Resolve comment author to canonical agent label when supported."""
-    normalized = str(author or "").strip().lower()
-    if not normalized:
-        return None
-
-    # Match current and likely bot account variants used by AI agents.
-    agent_keywords = ["copilot", "codex", "claude", "nexus-bot", "nexus-arc"]
-    for kw in agent_keywords:
-        if kw in normalized:
-            return kw
-    return None
-
-
-def _normalize_author_token(author: str) -> str:
-    token = re.sub(r"[^a-z0-9]+", "-", str(author or "").strip().lower())
-    token = re.sub(r"-+", "-", token)
-    return token.strip("-")
-
-
 def _extract_structured_completed_agent(comment_body: str) -> str | None:
     match = _STEP_COMPLETE_HEADER_RE.search(str(comment_body or ""))
     if not match:
@@ -55,20 +35,6 @@ def _is_structured_completion_comment(comment_body: str) -> bool:
     if not _STEP_NUM_RE.search(body):
         return False
     return True
-
-
-def _author_matches_agent(author: str, agent: str) -> bool:
-    normalized_author = _normalize_author_token(author)
-    normalized_agent = _normalize_author_token(agent)
-    if not normalized_author or not normalized_agent:
-        return False
-    if normalized_author == normalized_agent:
-        return True
-    if normalized_author.startswith(f"{normalized_agent}-"):
-        return True
-    if normalized_author.endswith(f"-{normalized_agent}"):
-        return True
-    return f"-{normalized_agent}-" in normalized_author
 
 
 def _extract_next_agent(comment_body: str) -> str | None:
@@ -102,7 +68,12 @@ def handle_issue_comment_event(
     check_and_notify_pr,
     reset_workflow_to_agent=None,
 ) -> dict[str, Any]:
-    """Handle parsed issue_comment event."""
+    """Handle a parsed issue_comment event from an allowed account.
+
+    ``process_webhook_request`` has already refused every other account. A comment moves the
+    workflow only as a structured step completion, which is how Nexus posts them, or as an
+    explicit command from the account that opened the issue.
+    """
     action = event.get("action")
     comment_id = event.get("comment_id")
     comment_body = event.get("comment_body", "")
@@ -134,23 +105,19 @@ def handle_issue_comment_event(
     mentions = re.findall(r"@([A-Za-z][A-Za-z0-9_-]{0,63})", str(comment_body or ""))
     next_agent = _extract_next_agent(comment_body)
     manual_override_agent = _extract_manual_override_agent(comment_body)
-    completed_agent = _resolve_supported_agent_author(comment_author)
-    structured_completed_agent = _extract_structured_completed_agent(comment_body)
-    if (
-        completed_agent is None
-        and structured_completed_agent
-        and _is_structured_completion_comment(comment_body)
-        and _author_matches_agent(comment_author, structured_completed_agent)
-    ):
-        completed_agent = structured_completed_agent
-    manual_issue_author = str((issue.get("user") or {}).get("login") or "").strip()
+    completed_agent = (
+        _extract_structured_completed_agent(comment_body)
+        if _is_structured_completion_comment(comment_body)
+        else None
+    )
+    comment_account = event.get("comment_account")
 
     if completed_agent is None:
         # Manual override: allow explicit command-style handoff by the issue author only.
-        if not (manual_issue_author and comment_author == manual_issue_author):
+        if not (comment_account and comment_account == event.get("issue_account")):
             return {
                 "status": "ignored",
-                "reason": f"not from supported AI agent ({comment_author})",
+                "reason": "neither a step completion nor a command from the issue author",
             }
         if not manual_override_agent:
             return {

@@ -56,7 +56,7 @@ spec:
 
     ## Step 1 — Check deployment status
 
-    Before writing or closing anything, read the full issue comment history.
+    Before writing or closing anything, read the issue comments in your prompt.
 
     Look for the deployer step comment. Check whether:
     - The deployment succeeded (PR created and marked deployment-ready)
