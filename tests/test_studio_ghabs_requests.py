@@ -299,6 +299,26 @@ def test_errors_while_carrying_out(studio, monkeypatch):
     )
 
 
+@BOTH
+def test_a_run_that_was_saved_but_not_started(studio, monkeypatch):
+    studio.call("create", **A, name="Writer", instructions="Write")
+    entry = studio.asked("launch", **A, task="x", idempotency_key=secrets.token_hex(12))
+
+    def broken(*args):
+        raise OSError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(studio.service.retry, "remember", broken)
+        done = studio.decide(entry)[1]
+    # SQL takes the run back. With files it stays, and nobody may call that done.
+    if studio.service.sql_state:
+        assert done["status"] == "failed" and "run_id" not in done
+    else:
+        assert done["status"] == "uncertain"
+        assert studio.service.run(done["run_id"])["status"] == "queued"
+    assert not studio.calls
+
+
 @pytest.mark.parametrize(
     "text", ["password=fictional-value", "Fine \u202e txet", "a\u200bb", "\x1b[2K"]
 )

@@ -336,7 +336,7 @@ class GhabsRequests:
         return self.public(self._run(path, claim))
 
     def _run(self, path, claim):
-        started = False
+        started = finished = False
         try:
             with self.studio.lock:
                 record = self.studio._read(path)
@@ -349,6 +349,7 @@ class GhabsRequests:
                 profile = self._verify(record)
                 started = True
                 result = profile.mutate(record["action"], record["args"], record["id"])
+                finished = True
                 run = record["action"] in {"launch", "continue_run", "resume"}
                 return self._save(
                     record,
@@ -358,12 +359,12 @@ class GhabsRequests:
                     **({"revision": result["revision"]} if "revision" in result else {}),
                 )
         except Exception:
-            status, extra = self._outcome(record) if started else ("changed", {})
+            status, extra = self._outcome(record, finished) if started else ("changed", {})
         with self.studio.lock:
             record = self.studio._read(path)
             return self._save(record, status, status=status, **extra)
 
-    def _outcome(self, record):
+    def _outcome(self, record, finished):
         """What an error left behind. Without proof that nothing happened: uncertain."""
         if record["action"] == "launch":
             try:
@@ -371,5 +372,6 @@ class GhabsRequests:
             except Exception:
                 return "uncertain", {}
             if run:
-                return "done", {"run_id": run["id"]}
+                # Saved but interrupted: with files, such a run can stay queued forever.
+                return "done" if finished else "uncertain", {"run_id": run["id"]}
         return ("failed" if self._current(record) else "uncertain"), {}
