@@ -954,7 +954,7 @@ def _get_initial_agent_from_workflow(project_name: str, workflow_type: str = "")
     )
 
 
-def check_stuck_agents():
+def check_stuck_agents(*, startup: bool = False):
     """Monitor agent processes and handle timeouts with auto-kill and retry.
 
     Delegates to :class:`ProcessOrchestrator` which implements both
@@ -967,7 +967,7 @@ def check_stuck_agents():
         orchestrator_check_stuck_agents=lambda base_dir: _get_process_orchestrator().check_stuck_agents(
             base_dir
         ),
-        recover_orphaned_running_agents=_recover_orphaned_running_agents,
+        recover_orphaned_running_agents=lambda: _recover_orphaned_running_agents(startup=startup),
         recover_unmapped_issues_from_completions=_recover_unmapped_issues_from_completions,
         clear_polling_failures=_clear_polling_failures,
         record_polling_failure=_record_polling_failure,
@@ -1038,7 +1038,7 @@ def _cleanup_stale_worktrees_once() -> None:
         )
 
 
-def _recover_orphaned_running_agents(max_relaunches: int = 3) -> int:
+def _recover_orphaned_running_agents(max_relaunches: int = 3, *, startup: bool = False) -> int:
     orchestrator = _get_process_orchestrator()
     runtime = getattr(orchestrator, "_runtime", None)
     return _svc_recover_orphaned_running_agents(
@@ -1052,7 +1052,7 @@ def _recover_orphaned_running_agents(max_relaunches: int = 3) -> int:
         orphan_recovery_cooldown_seconds=_ORPHAN_RECOVERY_COOLDOWN_SECONDS,
         resolve_project_for_issue=_resolve_project_for_issue,
         resolve_repo_for_issue=_resolve_repo_for_issue,
-        reconcile_closed_or_missing_issue=_reconcile_closed_or_missing_issue,
+        reconcile_closed_or_missing_issue=None if startup else _reconcile_closed_or_missing_issue,
     )
 
 
@@ -1464,6 +1464,7 @@ def main():
         get_inbox_storage_backend=get_inbox_storage_backend,
         reconcile_completion_signals_on_startup=reconcile_completion_signals_on_startup,
         check_stuck_agents=check_stuck_agents,
+        check_stuck_agents_on_startup=lambda: check_stuck_agents(startup=True),
         check_agent_comments=check_agent_comments,
         check_completed_agents=check_completed_agents,
         merge_queue_auto_merge_once=lambda: _merge_queue_auto_merge_once(
