@@ -1037,10 +1037,17 @@ def make_studio_handler(
                     self.headers.get("Authorization", "").removeprefix("Bearer ").strip(),
                     actor=self.actor,
                 )
+                scoped = bool((auth["actor"] or {}).get("ghabs_profile"))
+                session = str(self.headers.get("Mcp-Session-Id") or "").strip()
+                if scoped and not self.headers.get("Authorization", "").startswith("Bearer "):
+                    raise PermissionError
+                if session and session.startswith("ghabs-") != scoped:
+                    return self.send_payload(404, {"error": "MCP session not found"})
                 if (
                     service.team
                     and self.command != "GET"
                     and not auth["operator_token"]
+                    and not scoped
                     and not self.bearer_request()
                     and not secrets.compare_digest(
                         self.headers.get("X-Nexus-Studio-Token", ""),
@@ -1115,7 +1122,7 @@ def make_studio_handler(
                 incoming_session = str(self.headers.get("Mcp-Session-Id") or "").strip()
                 response_headers = None
                 if method == "initialize":
-                    session_id = service.mcp_server.create_session()
+                    session_id = service.mcp_server.create_session(scoped=scoped)
                     response_headers = {"Mcp-Session-Id": session_id}
                 elif incoming_session and not service.mcp_server.has_session(incoming_session):
                     return self.send_payload(404, {"error": "MCP session not found"})

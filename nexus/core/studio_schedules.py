@@ -232,8 +232,13 @@ class StudioSchedules:
                 event_path = self.studio._path("schedule-occurrences", occurrence["id"])
                 self.studio._write(event_path, occurrence)
                 try:
+                    from nexus.core.studio_ghabs import scheduled_context
+
                     run = self.studio.operations.launch_target(
-                        data, data["task"], item.get("owner_id")
+                        data,
+                        data["task"],
+                        item.get("owner_id"),
+                        context=scheduled_context(self.studio, item),
                     )
                     state["run_id"] = occurrence["run_id"] = run["id"]
                     occurrence["status"] = "queued"

@@ -128,6 +128,18 @@ class StudioLegacyWorkflows:
                 )
                 self.snapshot(state, workflow)
                 continue
+            # A requested stop is distinct from a decision on the next step.
+            if self.studio.run(run_id).get("pause_requested"):
+                workflow = await engine.pause_workflow(workflow.id)
+                self.snapshot(state, workflow)
+                self.studio._update_run(
+                    run_id,
+                    pause_requested=False,
+                    operator_paused=True,
+                    output=self.output(workflow),
+                    output_steps=self.output_steps(workflow),
+                )
+                raise StudioPausedError("Paused between YAML steps")
             if step.needs_human_approval and self.gate(step) not in state["approved"]:
                 workflow = await engine.pause_workflow(workflow.id)
                 self.snapshot(state, workflow)
@@ -167,7 +179,10 @@ class StudioLegacyWorkflows:
             workflow = await engine.complete_step(workflow.id, step.step_num, {"result": output})
             self.snapshot(state, workflow)
         self.studio._update_run(
-            run_id, awaiting_approval=[], output_steps=self.output_steps(workflow)
+            run_id,
+            awaiting_approval=[],
+            output_steps=self.output_steps(workflow),
+            pause_requested=False,
         )
         if workflow.state != WorkflowState.COMPLETED:
             raise ValueError(
@@ -299,6 +314,8 @@ class StudioLegacyWorkflows:
             ]
             if key in payload
         }
+        if self.studio.run(run_id).get("api_token_id") == "ghabs-mcp":
+            request["worker_tools"] = "none"
         identity = f"step-{step.step_num}"
         self.studio.execution.record(
             run_id,
@@ -392,6 +409,30 @@ class StudioLegacyWorkflows:
             for step in workflow.steps
             if step.status == StepStatus.COMPLETED
         )
+
+    def operator_control(self, run_id, actor, *, pause):
+        """Stop at a step boundary, or continue only an operator-initiated stop."""
+        with self.studio.lock:
+            run = self.studio.collaboration.owned(self.studio.run(run_id), actor)
+            if run["kind"] != "workflow" or run.get("cancel_requested"):
+                raise PermissionError
+            if pause:
+                if run["status"] not in {"queued", "running"}:
+                    raise ValueError("Workflow is not running")
+                self.studio._update_run(run_id, pause_requested=True)
+            else:
+                if (
+                    run["status"] != "waiting"
+                    or not run.get("operator_paused")
+                    or run.get("awaiting_approval")
+                    or run.get("awaiting_input")
+                ):
+                    raise PermissionError
+                self.studio.team.assert_execution(run["requester_nexus_id"])
+                state = self.studio._read(self.studio._path("yaml-runs", run_id))
+                self.studio._update_run(run_id, status="queued", operator_paused=False)
+                self.studio.resume_workflow(run_id, {**state["payload"], "resume_yaml": True})
+            return self.studio.run(run_id)
 
     def resume(self, run_id, decision, *, checkpoint=None):
         from nexus.core.studio_experiments import (
