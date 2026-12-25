@@ -576,6 +576,14 @@ def test_read_scope_covers_the_project_and_nothing_else(client, team, monkeypatc
         assert refused("inspect", kind="agents", id=identity)
         assert refused("versions", kind="agents", id=identity)
     assert refused("get_run", run_id=run["id"])
+    # A member opened the versions while it was a link, which then became a real file.
+    assert len(service.versions.list("agents", "linked")["items"]) == 1
+    linked = service.root / "agents" / "linked.yaml"
+    linked.unlink()
+    linked.write_text("metadata: {name: Linked}\nspec: {agent_type: linked, purpose: Own}\n")
+    (version,) = call("versions", kind="agents", id="linked")["items"]
+    assert version["document"]["spec"]["purpose"] == "Own"
+    assert len(service.versions.list("agents", "linked")["items"]) == 2
     # Changes keep to the ghabs- names, whatever the scopes.
     monkeypatch.setenv(PREFIX + "SCOPES", "read write execute destroy")
     policy.bindings["ghabs"] = "builder"

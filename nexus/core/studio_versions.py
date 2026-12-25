@@ -17,7 +17,9 @@ class StudioVersions:
             return
         identity, revision = item["id"], item["revision"]
         path = self.studio._path(f"definition-versions/{kind}/{identity}", revision)
-        if not path.exists():
+        # Content of another file, which not everyone who reads versions may see.
+        linked = (self.studio.root / kind / f"{identity}.yaml").is_symlink()
+        if not path.exists() or not linked and self.studio._read(path).get("linked"):
             from nexus.core.studio import _now
 
             self.studio._write(
@@ -28,6 +30,7 @@ class StudioVersions:
                     "kind": kind,
                     "document": item["document"],
                     "created_at": _now(),
+                    **({"linked": True} if linked else {}),
                 },
             )
 

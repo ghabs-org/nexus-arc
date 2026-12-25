@@ -300,13 +300,18 @@ class Management:
             for item in self.studio.definitions(kind)
         ]
 
+    def versions(self, kind, identity):
+        """Saved versions, without those that were read through a link to another file."""
+        saved = self.studio.versions.list(kind, identity)
+        return {**saved, "items": [v for v in saved["items"] if not v.get("linked")]}
+
     def read(self, name, kind, identity):
         s = self.studio
         item = next(i for i in self.readable(kind) if i["id"] == identity and "document" in i)
         if name == "inspect":
             return {k: item[k] for k in ("id", "revision", "document")}
         if name == "versions":
-            return s.versions.list(kind, identity)
+            return self.versions(kind, identity)
         if re.fullmatch(ID["pattern"], identity):
             self.target(kind, identity)
         try:
@@ -534,7 +539,7 @@ class Management:
             if name == "delete":
                 self.assert_unreferenced(kind, identity)
             elif name == "activate":
-                saved = s.versions.list(kind, identity)["items"]
+                saved = self.versions(kind, identity)["items"]
                 after = next(v for v in saved if v["id"] == args["version"])["document"]
                 self.check_document(kind, identity, after, revisions)
             elif name == "edit":
