@@ -56,6 +56,7 @@ def test_gitlab_get_issue_includes_comments_when_requested(monkeypatch):
                 "body": "## Verify Change Complete - reviewer\\n\\nReady for **@Deployer**",
                 "createdAt": "2026-03-08T15:45:23Z",
                 "updatedAt": "2026-03-08T15:45:23Z",
+                "authorAccount": "",
             }
         ],
     }
