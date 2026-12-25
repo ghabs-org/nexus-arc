@@ -375,22 +375,33 @@ def test_the_rule_for_other_items_is_unchanged(studio):
     assert studio.request(gate + "/review", decision, user="alice")[0] == 200
 
 
-def test_no_schedules(studio):
+def test_no_schedules(studio, monkeypatch):
     from nexus.core.studio_schedules import StudioSchedules
 
     names = {tool["name"] for tool in studio.rpc("tools/list")[1]["result"]["tools"]}
     assert not {name for name in names if "schedule" in name}
     studio.call("create", **A, name="Writer", instructions="Write")
-    # One left over from an earlier version does not start.
-    due = datetime.now(UTC) - timedelta(minutes=1)
-    data = {"target_kind": "agent", "target_id": A["id"], "task": "x", "enabled": True}
-    data |= {"run_at": due.isoformat(), "interval_seconds": 0}
-    studio.service.catalog.save(
-        "schedules", {"name": "Old", "requester_nexus_id": "ghabs", "data": data}
-    )
-    StudioSchedules(studio.service).tick()
-    (occurrence,) = studio.service.records("schedule-occurrences")
-    assert occurrence["status"] == "dispatch-failed" and not studio.calls
+
+    def tick(number, identity, owner="ghabs"):
+        due = datetime.now(UTC) - timedelta(minutes=1)
+        data = {"target_kind": "agent", "target_id": A["id"], "task": "x", "enabled": True}
+        data |= {"run_at": due.isoformat(), "interval_seconds": 0}
+        entry = {"id": f"{identity}-{number}", "name": "Old", "requester_nexus_id": owner}
+        studio.service.catalog.save("schedules", {**entry, "data": data})
+        StudioSchedules(studio.service).tick()
+        found = studio.service.records("schedule-occurrences", limit=None)
+        return next(o["status"] for o in found if o["schedule_id"] == entry["id"])
+
+    # One left over from an earlier version of the connection does not start.
+    assert tick(1, "ghabs-old") == "dispatch-failed"
+    # Schedules of others, or of a person with that name, do.
+    assert tick(1, "daily") == "queued"
+    assert tick(1, "ghabs-daily", "alice") == "queued"
+    # Without the connection Studio behaves as if it did not exist.
+    for name in ("TOKEN_SHA256", "PROJECT", "SCOPES", "CHANGES"):
+        monkeypatch.delenv(PREFIX + name)
+    assert tick(2, "ghabs-old") == "queued"
+    assert tick(2, "daily") == "queued"
 
 
 @BOTH

@@ -643,15 +643,29 @@ class Management:
         raise PermissionError
 
 
+def configured(team):
+    """Whether this Studio has the Ghabs connection. Without it, nothing here applies."""
+    return bool(
+        team
+        and os.getenv(PREFIX + "TOKEN_SHA256")
+        and team.project_key == os.getenv(PREFIX + "PROJECT")
+    )
+
+
+def own_schedule(team, item):
+    """A schedule that an earlier version of this connection created."""
+    return (
+        item.get("owner_id") == "ghabs"
+        and re.fullmatch(ID["pattern"], item["id"])
+        and configured(team)
+    )
+
+
 def own_profile(studio):
     """What Ghabs may do now, checked again when the owner approves a request."""
     team = studio.team
     role = team.bindings.get("ghabs") if team else None
-    if (
-        role not in {"operator", "builder"}
-        or not os.getenv(PREFIX + "TOKEN_SHA256")
-        or team.project_key != os.getenv(PREFIX + "PROJECT")
-    ):
+    if role not in {"operator", "builder"} or not configured(team):
         raise PermissionError
     team.assert_execution("ghabs")
     return Management(
