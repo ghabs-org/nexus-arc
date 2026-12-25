@@ -7,11 +7,12 @@ import os
 import re
 import uuid
 from datetime import UTC, datetime
-from pathlib import Path
 
 from nexus.core.studio_a2a_server import A2AError
 from nexus.core.studio_execution import _label
+from nexus.core.studio_ghabs_reviews import approved
 from nexus.core.studio_openapi import _validate
+from nexus.core.studio_resource_lifecycle import component_key, dependencies
 from nexus.core.studio_schedules import StudioSchedules
 from nexus.core.studio_team import ROLES
 
@@ -128,18 +129,17 @@ TOOLS = {
 }
 
 
-def approved(key):
-    directories = set()
-    for reviewer in ("OWNER", "ATLAS"):
-        directory = os.getenv(PREFIX + reviewer + "_DIR")
-        if (
-            not directory
-            or not Path(directory).is_absolute()
-            or not (Path(directory) / key).is_file()
-        ):
-            return False
-        directories.add(Path(directory).resolve())
-    return len(directories) == 2
+def token_id(project):
+    return TOKEN_ID + "-" + hashlib.sha256(project.encode()).hexdigest()[:32]
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def schedule_revision(studio, data):
+    normalized = studio.catalog.validate("schedules", {**data, "enabled": True})
+    return fingerprint(normalized)
 
 
 def authenticate(team, token, actor):
@@ -165,7 +165,7 @@ def authenticate(team, token, actor):
     return {
         "nexus_id": "ghabs",
         "role": role,
-        "token_id": TOKEN_ID,
+        "token_id": token_id(team.project_key),
         "session_id": TOKEN_ID,
         "ghabs_profile": True,
     }
@@ -238,16 +238,16 @@ class Management:
                 ],
             }
 
-    def target(self, kind, identity):
+    def target(self, kind, identity, *, allow_broken=False):
         if not re.fullmatch(ID["pattern"], identity):
             raise PermissionError
         item = next(i for i in self.studio.definitions(kind) if i["id"] == identity)
         doc = item["document"]
         revisions = {kind + "/" + identity: item["revision"]}
-        self.check_document(kind, identity, doc, revisions)
+        self.check_document(kind, identity, doc, revisions, allow_broken=allow_broken)
         return item, revisions
 
-    def check_document(self, kind, identity, doc, revisions):
+    def check_document(self, kind, identity, doc, revisions, *, allow_broken=False):
         if kind == "agents":
             spec = doc["spec"]
             if spec["agent_type"] != identity or set(spec) - {
@@ -274,11 +274,69 @@ class Management:
             for step in doc["steps"]:
                 if set(step) - {"id", "agent_type", "prompt_template", "require_human_approval"}:
                     raise PermissionError
-                revisions.update(self.target("agents", step["agent_type"])[1])
+                if not re.fullmatch(ID["pattern"], step["agent_type"]):
+                    raise PermissionError
+                if not allow_broken:
+                    revisions.update(self.target("agents", step["agent_type"])[1])
 
-    @staticmethod
-    def owned(run):
-        return run.get("requester_nexus_id") == "ghabs" and run.get("api_token_id") == TOKEN_ID
+    def assert_unreferenced(self, kind, identity):
+        key = component_key(kind, identity)
+        for workflow in self.studio.definitions("workflows"):
+            if key in dependencies("workflows", workflow["document"]):
+                raise PermissionError
+        for collection in ("schedules", "entrypoints", "evaluations"):
+            if any(
+                key in dependencies(collection, record)
+                for record in self.studio.catalog.list(collection)
+            ):
+                raise PermissionError
+
+    def pause_context(self, run):
+        """Hash complete frozen records. Only return bounded decision context."""
+        s = self.studio
+        state = s._read(s._path("yaml-runs", run["id"]))
+        if state["id"] != run["id"] or state["payload"]["requester_nexus_id"] != "ghabs":
+            raise PermissionError
+        collection = "yaml-runtime" if s.sql_state else "workflow-runtime/workflows"
+        runtime = s._read(s._path(collection, state["runtime_id"]))
+        payload = state["payload"]
+        workflow = payload["workflow_snapshot"]
+        agents = {step["agent_type"] for step in workflow["steps"]}
+        if not all(re.fullmatch(ID["pattern"], agent) for agent in agents):
+            raise PermissionError
+        return {
+            "workflow_digest": fingerprint(workflow),
+            "agent_digests": {
+                agent: fingerprint(payload["agent_snapshots"][agent]) for agent in sorted(agents)
+            },
+            "task_digest": fingerprint(payload["task"]),
+            "workflow_id": state["workflow_id"],
+            "current_step": state["current_step"],
+            "status": run["status"],
+            "generation": run.get("pause_generation", 0),
+            "frozen_digest": fingerprint([state, runtime]),
+        }
+
+    def review_context(self, run):
+        """Readable, redacted view of the frozen request. The digests cover the full records."""
+        payload = self.studio._read(self.studio._path("yaml-runs", run["id"]))["payload"]
+        return {
+            "task": _label(payload["task"], 2000),
+            "steps": [
+                {
+                    "id": step["id"],
+                    "agent_type": step["agent_type"],
+                    "prompt": _label(step.get("prompt_template", ""), 500),
+                    "require_human_approval": bool(step.get("require_human_approval")),
+                }
+                for step in payload["workflow_snapshot"]["steps"]
+            ],
+        }
+
+    def owned(self, run):
+        return run.get("requester_nexus_id") == "ghabs" and run.get("api_token_id") == token_id(
+            self.project
+        )
 
     @staticmethod
     def summary(run):
@@ -326,12 +384,25 @@ class Management:
                 raise PermissionError
             if name == "continue_run" and not run.get("operator_paused"):
                 raise PermissionError
+            if name in {"pause", "continue_run"}:
+                if name == "pause" and (run.get("pause_requested") or run["status"] != "running"):
+                    raise PermissionError
+                revisions["pause"] = self.pause_context(run)
             if name == "get_run":
                 return self.summary(run)
             if name in {"checkpoint", "resume"} and run["status"] not in {"failed", "interrupted"}:
                 raise PermissionError
+            if name == "resume":
+                # The checkpoint digest is the same when a retry fails at the same step.
+                revisions["run_state"] = self.pause_context(run)
         if kind and name != "create":
-            item, revisions = self.target(kind, identity)
+            item, revisions = self.target(
+                kind,
+                identity,
+                allow_broken=name in {"inspect", "versions", "edit", "delete", "activate"},
+            )
+            if name == "delete":
+                self.assert_unreferenced(kind, identity)
             if name == "inspect":
                 return {k: item[k] for k in ("id", "revision", "document")}
             if name == "versions":
@@ -381,15 +452,31 @@ class Management:
             if schedule.get("owner_id") != "ghabs" or args["revision"] != schedule["revision"]:
                 raise PermissionError
             revisions["schedule"] = schedule["revision"]
+            revisions["content_digest"] = (
+                schedule_revision(s, schedule["data"])
+                if args.get("enabled")
+                else fingerprint(schedule["data"])
+            )
         if name == "schedule" or (name == "set_schedule" and args["enabled"]):
             data = args if name == "schedule" else schedule["data"]
             revisions.update(self.target(data["target_kind"] + "s", data["target_id"])[1])
+        if name == "schedule":
+            revisions["content_digest"] = schedule_revision(
+                s, {k: v for k, v in args.items() if k not in {"id", "name"}}
+            )
         key = review_key(self.project, name, args, revisions)
-        if name != "checkpoint" and not approved(key):
-            return {"pending_review": key, "revisions": revisions, "executed": False}
+        if not approved(key):
+            pending = {"pending_review": key, "revisions": revisions, "executed": False}
+            if name in {"set_schedule", "archive_schedule"}:
+                pending["schedule"] = schedule["data"]
+            if name in {"pause", "continue_run", "resume"}:
+                pending["context"] = self.review_context(run)
+            return pending
         path = s._path("ghabs-audit", uuid.uuid4().hex)
         audit = {
             "actor": "ghabs",
+            **({"resource_id": identity, "collection": kind or "schedules"} if identity else {}),
+            **({"run_id": run["id"]} if "run_id" in args else {}),
             "project": self.project,
             "action": name,
             "digest": key,
@@ -404,6 +491,8 @@ class Management:
         except Exception:
             s._write(path, {**audit, "status": "failed"})
             raise
+        if name == "launch":
+            audit["run_id"] = result["id"]
         s._write(path, {**audit, "status": "completed"})
         return result
 
@@ -430,7 +519,7 @@ class Management:
                 "task": args["task"],
                 "idempotency_key": args["idempotency_key"],
                 "requester_nexus_id": "ghabs",
-                "_api_token": TOKEN_ID,
+                "_api_token": token_id(self.project),
             }
             if kind == "agents":
                 payload["worker_tools"] = "none"
@@ -493,11 +582,14 @@ def scheduled_context(studio, item):
         data = item["data"]
         revisions = profile.target(data["target_kind"] + "s", data["target_id"])[1]
         revisions["schedule"] = item["revision"] - 1
+        revisions["content_digest"] = schedule_revision(studio, data)
+        if pin["args"] != {"id": item["id"], "revision": item["revision"] - 1, "enabled": True}:
+            raise PermissionError
         key = review_key(team.project_key, "set_schedule", pin["args"], revisions)
         if key != pin["key"] or not approved(key):
             raise PermissionError
         return {
-            "_api_token": TOKEN_ID,
+            "_api_token": token_id(team.project_key),
             **({"worker_tools": "none"} if data["target_kind"] == "agent" else {}),
         }
     except Exception:

@@ -3,11 +3,26 @@
 import hashlib
 import json
 import secrets
+from functools import partial
 
 import pytest
 
+from nexus.core.studio import StudioService
 from nexus.core.studio_ghabs import PREFIX
 from tests.test_studio_team import team, wait  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def storage(request, tmp_path, monkeypatch):
+    """Keep state in files, or in SQLite for tests that ask for both."""
+    if getattr(request, "param", "files") == "sql":
+        options = {"url": f"sqlite:///{tmp_path}/state.sqlite", "namespace": "ghabs", "workers": 1}
+        monkeypatch.setattr(
+            "tests.test_studio_team.StudioService", partial(StudioService, state_options=options)
+        )
+
+
+BOTH = pytest.mark.parametrize("storage", ["files", "sql"], indirect=True)
 
 
 @pytest.fixture
@@ -17,6 +32,11 @@ def client(team, monkeypatch, tmp_path):  # noqa: F811
     for role in ("OWNER", "ATLAS"):
         (tmp_path / role).mkdir()
         monkeypatch.setenv(PREFIX + role + "_DIR", str(tmp_path / role))
+
+    def simulated_review(key):
+        return all((tmp_path / role / key).is_file() for role in ("OWNER", "ATLAS"))
+
+    monkeypatch.setattr("nexus.core.studio_ghabs.approved", simulated_review)
     token = "ghabs_" + secrets.token_hex(32)
     monkeypatch.setenv(PREFIX + "TOKEN_SHA256", hashlib.sha256(token.encode()).hexdigest())
     monkeypatch.setenv(PREFIX + "PROJECT", "sample")
@@ -268,6 +288,7 @@ def test_pause_does_not_decide_next_gate(client, team, monkeypatch):  # noqa: F8
     assert len(calls) == 1
 
 
+@BOTH
 def test_scheduled_dispatch_pins_agent_revision(client, team):  # noqa: F811
     from datetime import UTC, datetime, timedelta
 
@@ -324,3 +345,267 @@ def test_concurrent_launch_and_redaction(client, team):  # noqa: F811
     assert len({job["id"] for job in jobs}) == 1
     assert wait(team[0], jobs[0])["status"] == "completed"
     assert len(team[4]) == 1
+
+
+@BOTH
+def test_private_jobs_are_isolated_between_projects(client, team, monkeypatch):  # noqa: F811
+    rpc, call = client
+    service, policy, manager, _, _ = team
+    call("create", **A, name="Writer", instructions="Run")
+    job = call("launch", **A, task="private", idempotency_key=secrets.token_hex(12))
+    wait(service, job)
+    assert call("studio_status")["runs"]
+    # Deliberately reuse the same storage and Nexus ID under a different project.
+    monkeypatch.setattr(policy, "project_key", "different")
+    monkeypatch.setattr(manager, "has_project_access", lambda identity, project: True)
+    monkeypatch.setenv(PREFIX + "PROJECT", "different")
+    assert not call("studio_status")["runs"]
+    for tool in ("get_run", "cancel", "pause", "checkpoint"):
+        assert rpc("tools/call", {"name": tool, "arguments": {"run_id": job["id"]}})[1]["result"][
+            "isError"
+        ]
+
+
+def test_referenced_agent_and_missing_dependency(client, team):  # noqa: F811
+    rpc, call = client
+    service = team[0]
+    agent = call("create", **A, name="Writer", instructions="Run")
+    story = call("create", **W, name="Story", steps=[{"id": "a", "agent_type": A["id"]}])
+    assert rpc("tools/call", {"name": "delete", "arguments": {**A, "revision": agent["revision"]}})[
+        1
+    ]["result"]["isError"]
+    assert call("inspect", **A)["revision"] == agent["revision"]
+    service.delete_definition("agents", A["id"])
+    assert call("inspect", **W)["revision"] == story["revision"]
+    assert call("versions", **W)["items"]
+    launch = {**W, "task": "Broken", "idempotency_key": secrets.token_hex(12)}
+    assert rpc("tools/call", {"name": "launch", "arguments": launch})[1]["result"]["isError"]
+    replacement = call("create", kind="agents", id="ghabs-fix", name="Repair", instructions="Run")
+    edited = call(
+        "edit",
+        **W,
+        revision=story["revision"],
+        name="Fixed",
+        steps=[{"id": "b", "agent_type": replacement["id"]}],
+    )
+    assert call("validate", **W)["valid"]
+    service.delete_definition("agents", replacement["id"])
+    assert call("delete", **W, revision=edited["revision"])["deleted"]
+
+
+@BOTH
+def test_header_redaction_and_audit_ids(client, team):  # noqa: F811
+    from nexus.core.studio_execution import _label
+
+    rpc, call = client
+    service = team[0]
+    secret = "fictionalZ8327"
+    text = f"Authorization: Bearer {secret}\nBearer {secret}\nAuthorization: Basic {secret}\npassword={secret}"
+    assert secret not in _label(text)
+    assert secret not in _label(f'{{"AUTHORIZATION": "Bearer {secret}"}}')
+    item = call("create", **A, name="Writer", instructions=text)
+    run = call("launch", **A, task=text, idempotency_key=secrets.token_hex(12))
+    wait(service, run)
+    service._update_run(run["id"], output=text, error=text)
+    for name, args in [
+        ("inspect", A),
+        ("versions", A),
+        ("studio_status", {}),
+        ("get_run", {"run_id": run["id"]}),
+        ("create", {**A, "name": "X", "bad": text}),
+    ]:
+        body = rpc("tools/call", {"name": name, "arguments": args})[1]
+        assert secret not in json.dumps(body)
+    audit = service.records("ghabs-audit")
+    assert secret not in json.dumps([audit, item])
+    assert any(
+        event.get("run_id") == run["id"] and event["resource_id"] == A["id"] for event in audit
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Authorization: Basic abc {}",
+        "HTTP_AUTHORIZATION=Digest username=a, response={}",
+        "Proxy-Authorization: Negotiate {}",
+        '{{"Authorization": "Basic {}"}}',
+        '{{\\"Authorization\\": \\"Basic {}\\"}}',
+        "('Authorization', 'Basic {}')",
+        "Authorization:\n  Basic {}",
+        "Authorization: Digest a=1,\r\n  response={}",
+        "Bearer {}",
+        "Bearer: '{}'",
+        "STUDIO_BEARER={}",
+        "bearer%20{}",
+        '{{"api_key": "{}"}}',
+        "client_secret='{}'",
+        "https://user:{}@example.test/",
+        "x" * 220 + "https://user:{}@example.test/",
+    ],
+)
+def test_credential_forms_are_redacted(text):
+    from nexus.core.studio_execution import _label
+    from nexus.core.studio_ghabs import clean
+
+    secret = "fictionalZ8327"
+    text = text.format(secret)
+    # The first characters are checked too, because a shortened secret is still a leak.
+    for limit in (240, 32000):
+        assert secret[:4] not in _label(text, limit)
+    assert secret[:4] not in json.dumps(clean({"error": [text]}))
+    assert _label("Authorization: Basic abc\nnext line").endswith("next line")
+
+
+@BOTH
+def test_resume_review_is_used_once(client, team, monkeypatch):  # noqa: F811
+    from nexus.core.models import AgentResult
+
+    rpc, call = client
+    service, policy, _, _, _ = team
+
+    class Broken:
+        async def check_availability(self):
+            return True
+
+        async def execute_agent(self, context):
+            return AgentResult(success=False, output="", error="same failure")
+
+    monkeypatch.setattr(policy, "provider", lambda *a, **kw: Broken())
+    call("create", **A, name="Writer", instructions="Run")
+    call("create", **W, name="Story", steps=[{"id": "draft", "agent_type": A["id"]}])
+    run = call("launch", **W, task="Fable", idempotency_key=secrets.token_hex(12))
+    assert wait(service, run)["status"] == "failed"
+    first = call("checkpoint", run_id=run["id"])
+    call("resume", run_id=run["id"], **first)
+    assert wait(service, run)["status"] == "failed"
+    # The same failure gives the same checkpoint, but the old approval is spent.
+    second = call("checkpoint", run_id=run["id"])
+    assert second == first
+    args = {"run_id": run["id"], **second}
+    result = rpc("tools/call", {"name": "resume", "arguments": args})[1]["result"]
+    assert result["structuredContent"]["executed"] is False
+    assert result["structuredContent"]["context"]["steps"][0]["id"] == "draft"
+
+
+def test_schedule_reference_and_broken_target(client, team):  # noqa: F811
+    from nexus.core.studio_ghabs import scheduled_context
+
+    rpc, call = client
+    service = team[0]
+    agent = call("create", **A, name="Writer", instructions="Run")
+    story = call("create", **W, name="Story", steps=[{"id": "a", "agent_type": A["id"]}])
+    item = call(
+        "schedule",
+        id="ghabs-daily",
+        name="Daily",
+        target_kind="workflow",
+        target_id=W["id"],
+        task="Fable",
+        run_at="2099-12-01T10:00:00Z",
+        interval_seconds=86400,
+    )
+
+    def refused(name, **args):
+        return rpc("tools/call", {"name": name, "arguments": args})[1]["result"]["isError"]
+
+    assert refused("delete", **W, revision=story["revision"])
+    item = call("set_schedule", id=item["id"], revision=item["revision"], enabled=True)
+    assert scheduled_context(service, item)
+    service.delete_definition("agents", agent["id"])
+    with pytest.raises(PermissionError):
+        scheduled_context(service, item)
+    # A schedule with a broken target can still be paused and retired, not enabled.
+    item = call("set_schedule", id=item["id"], revision=item["revision"], enabled=False)
+    assert refused("set_schedule", id=item["id"], revision=item["revision"], enabled=True)
+    call("archive_schedule", id=item["id"], revision=item["revision"])
+    assert call("delete", **W, revision=story["revision"])["deleted"]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("task", "changed"), ("interval_seconds", 120), ("run_at", "2099-12-03T10:00:00Z")],
+)
+def test_schedule_content_tampering(client, team, field, value):  # noqa: F811
+    from nexus.core.studio_ghabs import scheduled_context
+
+    _, call = client
+    service = team[0]
+    call("create", **A, name="Writer", instructions="Run")
+    item = call(
+        "schedule",
+        id="ghabs-daily",
+        name="Daily",
+        target_kind="agent",
+        target_id=A["id"],
+        task="Fable",
+        run_at="2099-12-01T10:00:00Z",
+        interval_seconds=86400,
+    )
+    item = call("set_schedule", id=item["id"], revision=item["revision"], enabled=True)
+    assert scheduled_context(service, item)
+    item["data"][field] = value
+    with pytest.raises(PermissionError):
+        scheduled_context(service, item)
+
+
+@BOTH
+def test_two_pause_cycles_require_new_reviews(client, team, monkeypatch):  # noqa: F811
+    import asyncio
+    import threading
+
+    rpc, call = client
+    service, policy, _, _, calls = team
+    starts = [threading.Event() for _ in range(2)]
+    releases = [threading.Event() for _ in range(2)]
+    fake = policy.provider("codex", {})
+    original = fake.execute_agent
+
+    async def blocked(context):
+        i = len(calls)
+        if i < 2:
+            starts[i].set()
+            await asyncio.to_thread(releases[i].wait, 8)
+        return await original(context)
+
+    fake.execute_agent = blocked
+    monkeypatch.setattr(policy, "provider", lambda *a, **kw: fake)
+    call("create", **A, name="Writer", instructions="Run")
+    call(
+        "create",
+        **W,
+        name="Story",
+        steps=[{"id": i, "agent_type": A["id"]} for i in ("one", "two", "three")],
+    )
+    run = call("launch", **W, task="Fable", idempotency_key=secrets.token_hex(12))
+    args = {"run_id": run["id"]}
+
+    def proposal(name):
+        return rpc("tools/call", {"name": name, "arguments": args})[1]["result"][
+            "structuredContent"
+        ]
+
+    for i in range(2):
+        try:
+            assert starts[i].wait(5)
+            pending = proposal("pause")
+            assert pending["revisions"]["pause"]["generation"] == i
+            assert not pending["executed"]
+            call("pause", **args)
+        finally:
+            releases[i].set()
+        assert wait(service, run)["operator_paused"]
+        pending = proposal("continue_run")
+        assert pending["revisions"]["pause"]["generation"] == i + 1
+        assert pending["context"]["task"] == "Fable"
+        assert [step["id"] for step in pending["context"]["steps"]] == ["one", "two", "three"]
+        assert not pending["executed"]
+        path = service._path("yaml-runs", run["id"])
+        state = service._read(path)
+        service._write(path, {**state, "outputs": {"step-1": "sensitive-fake-output"}})
+        changed = proposal("continue_run")
+        assert changed["pending_review"] != pending["pending_review"]
+        assert "sensitive-fake-output" not in json.dumps(changed)
+        service._write(path, state)
+        call("continue_run", **args)
+    assert wait(service, run)["status"] == "completed"

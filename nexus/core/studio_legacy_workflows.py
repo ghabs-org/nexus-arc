@@ -314,7 +314,7 @@ class StudioLegacyWorkflows:
             ]
             if key in payload
         }
-        if self.studio.run(run_id).get("api_token_id") == "ghabs-mcp":
+        if str(self.studio.run(run_id).get("api_token_id", "")).startswith("ghabs-mcp"):
             request["worker_tools"] = "none"
         identity = f"step-{step.step_num}"
         self.studio.execution.record(
@@ -419,7 +419,11 @@ class StudioLegacyWorkflows:
             if pause:
                 if run["status"] not in {"queued", "running"}:
                     raise ValueError("Workflow is not running")
-                self.studio._update_run(run_id, pause_requested=True)
+                self.studio._update_run(
+                    run_id,
+                    pause_requested=True,
+                    pause_generation=run.get("pause_generation", 0) + 1,
+                )
             else:
                 if (
                     run["status"] != "waiting"

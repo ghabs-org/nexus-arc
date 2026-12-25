@@ -28,16 +28,24 @@ _TEXT_FIELDS = {
     "phase",
     "node_status",
 }
-_SECRET = re.compile(
-    r"(?i)(bearer\s+)[^\s,;]+|((?:api[_-]?key|token|password|secret|authorization)\s*[=:]\s*)[^\s,;&]+"
+# A whole header, whatever its scheme, including quoted, escaped and folded forms.
+_HEADER = re.compile(
+    r"""(?i)authorization(?:[\\"']*\s*[:=]|[\\"']+\s*,)\s*[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*"""
 )
-_URL_AUTH = re.compile(r"(https?://)[^\s/@]+:[^\s/@]+@", re.I)
+_BEARER = re.compile(r"""(?i)bearer(?:[\s:="'\\+]|%20)+[^\s,;"'\\]+""")
+_SECRET = re.compile(
+    r"""(?i)((?:api[_-]?key|token|password|secret)[\\"']*\s*[=:]\s*[\\"']*)[^\s,;&"'\\]+"""
+)
+_URL_AUTH = re.compile(r"(https?://)[^\s/@:]+:[^\s/@]+@", re.I)
 
 
 def _label(value, limit=240):
-    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value))[:limit]
+    text = _HEADER.sub("Authorization: [redacted]", str(value))
+    text = _BEARER.sub("Bearer [redacted]", text)
     text = _URL_AUTH.sub(r"\1[redacted]@", text)
-    return _SECRET.sub(lambda m: (m.group(1) or m.group(2) or "") + "[redacted]", text)
+    text = _SECRET.sub(r"\1[redacted]", text)
+    # Shorten last: a cut value may no longer look like a credential.
+    return re.sub(r"[\x00-\x1f\x7f]", " ", text)[:limit]
 
 
 def _fields(values):

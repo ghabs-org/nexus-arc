@@ -234,11 +234,12 @@ class StudioSchedules:
                 try:
                     from nexus.core.studio_ghabs import scheduled_context
 
+                    context = scheduled_context(self.studio, item)
                     run = self.studio.operations.launch_target(
                         data,
                         data["task"],
                         item.get("owner_id"),
-                        context=scheduled_context(self.studio, item),
+                        **({"context": context} if context else {}),
                     )
                     state["run_id"] = occurrence["run_id"] = run["id"]
                     occurrence["status"] = "queued"

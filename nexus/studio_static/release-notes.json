@@ -9,6 +9,7 @@
       "status": "unreleased",
       "title": "Changes awaiting a new release",
       "changes": [
+        "Ghabs checks independent reviewer files and ties each pause, retry and schedule approval to the reviewed state. Whole sign-in headers are hidden in Studio's execution details and in Ghabs results. It blocks deletion of referenced agents and lets you repair workflows whose agents are missing.",
         "Team administrators can give Ghabs a separate MCP connection for reviewed agent and workflow changes, runs and schedules. Ghabs can pause between workflow steps and continue its own pause. Human approvals stay in Studio.",
         "Other AI tools can ask Studio for a Quick Build draft through its MCP address. The draft waits in Quick Build for a person to review; nothing is saved or activated. Repeating the same request ID returns the same draft instead of paying for a second one.",
         "Tools that cannot use MCP can ask for a Quick Build draft with a plain web request, and a separate MCP address offers only that. A request ID starts one draft, whichever address it comes in on. Review and activation stay in Studio.",
@@ -27,6 +28,8 @@
         "Changes listed here are not evidence that an existing desktop build or hosted Studio includes them."
       ],
       "evidence": [
+        "nexus/core/studio_ghabs_reviews.py",
+        "tests/test_studio_ghabs_reviews.py",
         "nexus/core/studio_ghabs.py",
         "tests/test_studio_ghabs.py",
         "docs/STUDIO-GHABS-MCP.md",
