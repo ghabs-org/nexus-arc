@@ -1,4 +1,8 @@
-"""Opt-in team MCP profile. No delegation, generic catalog writes or approval tools."""
+"""Opt-in team MCP profile. No delegation, generic catalog writes or approval tools.
+
+Reading, cancelling and pausing happen at once. Everything else becomes a request that
+the workspace owner decides in Studio, see studio_ghabs_requests.
+"""
 
 import hashlib
 import hmac
@@ -9,11 +13,11 @@ import uuid
 from datetime import UTC, datetime
 
 from nexus.core.studio_a2a_server import A2AError
+from nexus.core.studio_agent_settings import default_agent_card
 from nexus.core.studio_execution import _label
-from nexus.core.studio_ghabs_reviews import approved
 from nexus.core.studio_openapi import _validate
+from nexus.core.studio_redaction import redact
 from nexus.core.studio_resource_lifecycle import component_key, dependencies
-from nexus.core.studio_schedules import StudioSchedules
 from nexus.core.studio_team import ROLES
 
 PREFIX = "NEXUS_STUDIO_GHABS_"
@@ -22,7 +26,6 @@ TEXT = {"type": "string", "minLength": 1}
 ID = {**TEXT, "pattern": "^ghabs-[a-z0-9-]+$"}
 KIND = {"enum": ["agents", "workflows"]}
 BOOL = {"type": "boolean"}
-REV = {"type": "integer", "minimum": 1}
 
 
 def schema(fields, required=None):
@@ -51,12 +54,12 @@ BODY = {
     "steps": {"type": "array", "items": STEP, "minItems": 1, "maxItems": 32},
 }
 RUN = {"run_id": TEXT}
-SCHEDULE = {"id": ID, "revision": REV}
+ASKS = " Only asks: the owner decides in Studio within an hour. See studio_status for the result."
 # Scope, description, closed input schema.
 TOOLS = {
     "studio_status": (
         "read",
-        "List all agents and workflows of this project, and your own recent jobs and schedules. "
+        "List all agents and workflows of this project, and your own recent jobs and requests. "
         "You can change only IDs that start with ghabs-. One without a revision cannot be read.",
         schema({}),
     ),
@@ -77,27 +80,29 @@ TOOLS = {
     ),
     "create": (
         "write",
-        "Create an agent with instructions or ordered workflow steps. agent_type is the agent ID. Use {result} for the previous output.",
+        "Create an agent with instructions or ordered workflow steps. agent_type is the agent ID. Use {result} for the previous output."
+        + ASKS,
         schema(BODY, ["kind", "id", "name"]),
     ),
     "edit": (
         "write",
-        "Replace a definition at an exact revision.",
+        "Replace a definition at an exact revision." + ASKS,
         schema({**BODY, "revision": TEXT}, ["kind", "id", "name", "revision"]),
     ),
     "activate": (
         "write",
-        "Restore a reviewed immutable version.",
+        "Restore a saved version." + ASKS,
         schema({**TARGET, "version": TEXT, "revision": TEXT}),
     ),
     "delete": (
         "destroy",
-        "Delete a reviewed definition at an exact revision.",
+        "Delete a definition at an exact revision." + ASKS,
         schema({**TARGET, "revision": TEXT}),
     ),
     "launch": (
         "execute",
-        "Submit once. Reuse the same 16–80 character idempotency_key for network retries.",
+        "Run once. Reuse the same 16–80 character idempotency_key to repeat a question; use a new one to ask again."
+        + ASKS,
         schema(
             {
                 **TARGET,
@@ -107,40 +112,18 @@ TOOLS = {
         ),
     ),
     "get_run": ("read", "Read status, output and failure of your own job.", schema(RUN)),
-    "pause": ("execute", "Request a pause before the next YAML step.", schema(RUN)),
-    "continue_run": ("execute", "Continue an operator pause only.", schema(RUN)),
-    "cancel": ("execute", "Request cancellation of a private job.", schema(RUN)),
-    "checkpoint": (
+    "pause": (
         "execute",
-        "Capture a failed or interrupted YAML workflow for retry.",
+        "Pause your own workflow run before its next step. Happens at once.",
         schema(RUN),
     ),
+    "continue_run": ("execute", "Continue your own run after your pause." + ASKS, schema(RUN)),
+    "cancel": ("execute", "Cancel your own job. Happens at once.", schema(RUN)),
     "resume": (
         "execute",
-        "Retry unfinished work from a reviewed checkpoint. Human gates stay in Studio.",
-        schema({**RUN, "digest": TEXT}),
+        "Retry the unfinished steps of your own failed workflow run." + ASKS,
+        schema(RUN),
     ),
-    "schedule": (
-        "execute",
-        "Create a disabled schedule. Use ISO run_at and interval_seconds (0 for once).",
-        schema(
-            {
-                "id": ID,
-                "name": TEXT,
-                "target_kind": {"enum": ["agent", "workflow"]},
-                "target_id": ID,
-                "task": TEXT,
-                "run_at": TEXT,
-                "interval_seconds": {"type": "integer", "minimum": 0},
-            }
-        ),
-    ),
-    "set_schedule": (
-        "execute",
-        "Pause or resume a schedule.",
-        schema({**SCHEDULE, "enabled": BOOL}),
-    ),
-    "archive_schedule": ("destroy", "Archive an owned schedule.", schema(SCHEDULE)),
 }
 
 
@@ -150,11 +133,6 @@ def token_id(project):
 
 def fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
-
-
-def schedule_revision(studio, data):
-    normalized = studio.catalog.validate("schedules", {**data, "enabled": True})
-    return fingerprint(normalized)
 
 
 def authenticate(team, token, actor):
@@ -203,7 +181,7 @@ CREDENTIAL = re.compile(
 SETTINGS = re.compile("env|env_?vars|environment|headers", re.I)
 
 
-def clean(value):
+def clean(value, *, shorten=True):
     """Hide credentials. IDs of this profile are names, whatever words they contain."""
     if isinstance(value, dict):
         # A list of settings names the credential beside its value.
@@ -219,14 +197,15 @@ def clean(value):
                 or (SETTINGS.fullmatch(key) and isinstance(item, (dict, list)))
                 or (named and key == "value")
             )
-            result[API_KEY.sub(HIDDEN, key)] = HIDDEN if hide else clean(item)
+            result[API_KEY.sub(HIDDEN, key)] = HIDDEN if hide else clean(item, shorten=shorten)
         return result
     if isinstance(value, list):
-        return [clean(item) for item in value]
+        return [clean(item, shorten=shorten) for item in value]
     if isinstance(value, str):
         if OWN_ID.fullmatch(value):
             return value
-        return _label(API_KEY.sub(HIDDEN, value), 32000)
+        value = API_KEY.sub(HIDDEN, value)
+        return _label(value, 32000) if shorten else redact(value)
     return value
 
 
@@ -250,7 +229,9 @@ class Management:
         self.tools = {
             name: {"name": name, "description": description, "inputSchema": spec}
             for name, (scope, description, spec) in TOOLS.items()
-            if scope in scopes and ROLES[actor["role"]] >= ROLES[minimum[scope]]
+            if scope in scopes
+            and (scope == "read" or os.getenv(PREFIX + "CHANGES") == "on")
+            and ROLES[actor["role"]] >= ROLES[minimum[scope]]
         }
 
     def dispatch(self, method, params):
@@ -265,7 +246,9 @@ class Management:
         try:
             _validate({}, self.tools[name]["inputSchema"], args)
             with self.studio.lock:
-                result = clean(self.call(name, args))
+                # Line breaks and long texts stay, or an edit based on this would lose them.
+                exact = name in {"inspect", "versions"}
+                result = clean(self.call(name, args), shorten=not exact)
             return {
                 "isError": False,
                 "structuredContent": result,
@@ -278,7 +261,8 @@ class Management:
                 "content": [
                     {
                         "type": "text",
-                        "text": "Request refused. Check scope, inputs, ownership, revision and job state.",
+                        "text": "Refused. Check scope, inputs, ownership, revision, job state "
+                        "and how many requests are still open.",
                     }
                 ],
             }
@@ -402,20 +386,26 @@ class Management:
             "frozen_digest": fingerprint([state, runtime]),
         }
 
-    def review_context(self, run):
-        """Readable, redacted view of the frozen request. The digests cover the full records."""
-        payload = self.studio._read(self.studio._path("yaml-runs", run["id"]))["payload"]
+    def frozen(self, run):
+        """What a continued run works with: saved when it started, plus the results so far."""
+        state = self.studio._read(self.studio._path("yaml-runs", run["id"]))
+        payload = state["payload"]
+        workflow = payload["workflow_snapshot"]
         return {
-            "task": _label(payload["task"], 2000),
-            "steps": [
-                {
-                    "id": step["id"],
-                    "agent_type": step["agent_type"],
-                    "prompt": _label(step.get("prompt_template", ""), 500),
-                    "require_human_approval": bool(step.get("require_human_approval")),
-                }
-                for step in payload["workflow_snapshot"]["steps"]
-            ],
+            **{
+                k: payload[k]
+                for k in ("task", "expanded_task", "reference_context")
+                if k in payload
+            },
+            "workflow": workflow,
+            "agents": {
+                step["agent_type"]: payload["agent_snapshots"][step["agent_type"]]
+                for step in workflow["steps"]
+            },
+            "current_step": state["current_step"],
+            "results_so_far": state["outputs"],
+            # Not part of what will run, so a hidden word in it does not block the approval.
+            "error": clean(run.get("error")),
         }
 
     def owned(self, run):
@@ -443,9 +433,9 @@ class Management:
         }
 
     def call(self, name, args):
+        from nexus.core.studio_ghabs_requests import GhabsRequests
+
         s = self.studio
-        kind, identity = args.get("kind"), args.get("id")
-        revisions = {}
         if name == "studio_status":
             return {
                 **{
@@ -453,121 +443,141 @@ class Management:
                     for k in ("agents", "workflows")
                 },
                 "runs": [self.summary(r) for r in s.records("runs", limit=100, keep=self.owned)],
-                "schedules": [
-                    i
-                    for i in s.catalog.list("schedules")
-                    if i.get("owner_id") == "ghabs" and i["id"].startswith("ghabs-")
-                ],
+                "requests": GhabsRequests(s).recent(self.project),
             }
-        if "run_id" in args:
-            run = s.run(args["run_id"])
-            if not self.owned(run):
-                raise PermissionError
-            if name == "continue_run" and not run.get("operator_paused"):
-                raise PermissionError
-            if name in {"pause", "continue_run"}:
-                if name == "pause" and (run.get("pause_requested") or run["status"] != "running"):
-                    raise PermissionError
-                revisions["pause"] = self.pause_context(run)
+        if name in {"inspect", "versions", "validate"}:
+            return self.read(name, args["kind"], args["id"])
+        if name in {"get_run", "cancel", "pause"}:
+            run = self.own_run(args["run_id"])
             if name == "get_run":
                 return self.summary(run)
-            if name in {"checkpoint", "resume"} and run["status"] not in {"failed", "interrupted"}:
+            if name == "cancel":
+                run = s.cancel_run(run["id"], self.actor)
+            else:
+                if run.get("pause_requested") or run["status"] != "running":
+                    raise PermissionError
+                run = s.legacy.operator_control(run["id"], self.actor, pause=True)
+            entry = {
+                "id": uuid.uuid4().hex,
+                "event": name,
+                "actor": "ghabs",
+                "action": name,
+                "run_id": run["id"],
+                "project": self.project,
+                "updated_at": datetime.now(UTC).isoformat(),
+            }
+            s._write(s._path("ghabs-audit", entry["id"]), entry)
+            return self.summary(run)
+        return GhabsRequests(s).create(self, name, args)
+
+    def own_run(self, identity):
+        run = self.studio.run(identity)
+        if not self.owned(run):
+            raise PermissionError
+        return run
+
+    def prepare(self, name, args):
+        """Check a change or run against the current state, and say exactly what it would do."""
+        s = self.studio
+        kind, identity = args.get("kind"), args.get("id")
+        revisions, before, after, context = {}, None, None, {}
+        if name in {"continue_run", "resume"}:
+            run = self.own_run(args["run_id"])
+            if run.get("cancel_requested") or run.get("awaiting_approval"):
                 raise PermissionError
             if name == "resume":
-                # The checkpoint digest is the same when a retry fails at the same step.
-                revisions["run_state"] = self.pause_context(run)
-        if name in {"inspect", "versions", "validate"}:
-            return self.read(name, kind, identity)
-        if kind and name != "create":
+                possible = run["status"] in {"failed", "interrupted"}
+            else:
+                possible = run["status"] == "waiting" and run.get("operator_paused")
+            if not possible:
+                raise PermissionError
+            kind, identity = "workflows", run["workflow_definition_id"]
+            revisions = {"run": self.pause_context(run), **self.target(kind, identity)[1]}
+            context = self.frozen(run)
+        elif name == "create":
+            if any(
+                identity in (i["id"], i.get("document", {}).get("spec", {}).get("agent_type"))
+                for i in s.definitions(kind)
+            ):
+                raise ValueError("The ID is taken")
+            after = self.draft(name, args, revisions)
+        else:
             item, revisions = self.target(
-                kind,
-                identity,
-                allow_broken=name in {"edit", "delete", "activate"},
+                kind, identity, allow_broken=name in {"edit", "delete", "activate"}
             )
+            before = item["document"]
+            if name != "launch" and args["revision"] != item["revision"]:
+                raise PermissionError
             if name == "delete":
                 self.assert_unreferenced(kind, identity)
-            if name in {"edit", "delete", "activate"} and args["revision"] != item["revision"]:
-                raise PermissionError
-        if name == "activate":
-            version = next(
-                v for v in s.versions.list(kind, identity)["items"] if v["id"] == args["version"]
-            )
-            self.check_document(kind, identity, version["document"], revisions)
-        if name in {"resume", "continue_run"}:
-            revisions.update(self.target("workflows", run["workflow_definition_id"])[1])
-        if name in {"create", "edit"}:
-            if kind == "agents":
-                if name == "create" and any(
-                    i.get("document", {}).get("spec", {}).get("agent_type") == identity
-                    for i in s.definitions(kind)
-                ):
-                    raise ValueError
-                if "steps" in args or not args.get("instructions"):
-                    raise ValueError
+            elif name == "activate":
+                saved = s.versions.list(kind, identity)["items"]
+                after = next(v for v in saved if v["id"] == args["version"])["document"]
+                self.check_document(kind, identity, after, revisions)
+            elif name == "edit":
+                after = self.draft(name, args, revisions, before)
             else:
-                if set(args) & {"provider", "model", "instructions"}:
-                    raise ValueError
-                if len({step["id"] for step in args["steps"]}) != len(args["steps"]):
-                    raise ValueError
-                for step in args["steps"]:
-                    revisions.update(self.target("agents", step["agent_type"])[1])
-            s._definition_document(kind, args)
-        if name in {"set_schedule", "archive_schedule"}:
-            schedule = s.catalog.get("schedules", identity)
-            if schedule.get("owner_id") != "ghabs" or args["revision"] != schedule["revision"]:
-                raise PermissionError
-            revisions["schedule"] = schedule["revision"]
-            revisions["content_digest"] = (
-                schedule_revision(s, schedule["data"])
-                if args.get("enabled")
-                else fingerprint(schedule["data"])
-            )
-        if name == "schedule" or (name == "set_schedule" and args["enabled"]):
-            data = args if name == "schedule" else schedule["data"]
-            revisions.update(self.target(data["target_kind"] + "s", data["target_id"])[1])
-        if name == "schedule":
-            revisions["content_digest"] = schedule_revision(
-                s, {k: v for k, v in args.items() if k not in {"id", "name"}}
-            )
-        key = review_key(self.project, name, args, revisions)
-        if not approved(key):
-            pending = {"pending_review": key, "revisions": revisions, "executed": False}
-            if name in {"set_schedule", "archive_schedule"}:
-                pending["schedule"] = schedule["data"]
-            if name in {"pause", "continue_run", "resume"}:
-                pending["context"] = self.review_context(run)
-            return pending
-        path = s._path("ghabs-audit", uuid.uuid4().hex)
-        audit = {
-            "actor": "ghabs",
-            **({"resource_id": identity, "collection": kind or "schedules"} if identity else {}),
-            **({"run_id": run["id"]} if "run_id" in args else {}),
-            "project": self.project,
-            "action": name,
-            "digest": key,
-            "time": datetime.now(UTC).isoformat(),
-            "status": "started",
+                steps = before["steps"] if kind == "workflows" else [{"agent_type": identity}]
+                agents = {step["agent_type"] for step in steps}
+                context = {
+                    "agents": {
+                        agent: self.target("agents", agent)[0]["document"]
+                        for agent in sorted(agents)
+                    }
+                }
+                if kind == "workflows":
+                    context["workflow"] = before
+                before = None
+        plan = {
+            "target": f"{kind[:-1]} {identity}",
+            "revisions": revisions,
+            "before": before,
+            "after": after,
+            "context": context,
         }
-        s._write(path, audit)
-        if s.sql_state:
-            # A failure also rolls back the records above, but not the definition files.
-            s.lock.on_transaction_end(
-                committed=lambda: None,
-                rolled_back=lambda: s._write(path, {**audit, "status": "failed"}),
-            )
-        try:
-            if name == "set_schedule" and args["enabled"]:
-                s._write(s._path("ghabs-schedules", identity), {"key": key, "args": args})
-            result = self.mutate(name, args)
-        except Exception:
-            s._write(path, {**audit, "status": "failed"})
-            raise
-        if name == "launch":
-            audit["run_id"] = result["id"]
-        s._write(path, {**audit, "status": "completed"})
-        return result
+        # As it is saved and shown. Anything that JSON cannot hold is refused here.
+        return json.loads(json.dumps(plan))
 
-    def mutate(self, name, args):
+    def draft(self, name, args, revisions, before=None):
+        """The definition that create or edit will save."""
+        kind, identity = args["kind"], args["id"]
+        if kind == "agents":
+            if "steps" in args or not args.get("instructions"):
+                raise ValueError
+        else:
+            if set(args) & {"provider", "model", "instructions"}:
+                raise ValueError
+            if len({step["id"] for step in args["steps"]}) != len(args["steps"]):
+                raise ValueError
+            for step in args["steps"]:
+                revisions.update(self.target("agents", step["agent_type"])[1])
+        doc = self.studio._definition_document(kind, args)[1]
+        if kind == "workflows":
+            if before:
+                doc["metadata"] = {**before.get("metadata", {}), **doc["metadata"]}
+        elif before:
+            spec = {**before["spec"], **doc["spec"]}
+            if not args.get("model"):
+                spec.pop("model", None)
+            doc["spec"] = spec
+        else:
+            doc["spec"]["agent_card"] = default_agent_card(
+                identity,
+                doc["metadata"]["name"],
+                doc["metadata"]["description"],
+                doc["spec"]["purpose"],
+            )
+        return doc
+
+    def submitted(self, request):
+        """The run that an approved request started, if it did."""
+        s, owner = self.studio, token_id(self.project)
+        if not s._launch_receipt("ghabs", owner, request).exists():
+            return None
+        return s.submitted_run("ghabs", owner, request)
+
+    def mutate(self, name, args, request):
+        """Carry out an approved request. Only GhabsRequests calls this."""
         s = self.studio
         kind, identity = args.get("kind"), args.get("id")
         if name == "create":
@@ -577,91 +587,38 @@ class Management:
         if name == "delete":
             return s.delete_definition(kind, identity)
         if name == "activate":
-            saved = s.versions.activate(kind, identity, args, self.actor)
-            return {
-                "id": identity,
-                "revision": saved["revision"],
-                "active": saved["lifecycle"]["active"],
-            }
+            return s.versions.activate(kind, identity, args, self.actor)
         if name == "launch":
             payload = {
                 "kind": "chat" if kind == "agents" else "workflow",
                 kind[:-1] + "_id": identity,
                 "task": args["task"],
-                "idempotency_key": args["idempotency_key"],
+                "idempotency_key": request,
                 "requester_nexus_id": "ghabs",
                 "_api_token": token_id(self.project),
             }
             if kind == "agents":
                 payload["worker_tools"] = "none"
-            return self.summary(s.start_run(payload))
-        if name in {"pause", "continue_run"}:
-            return self.summary(
-                s.legacy.operator_control(args["run_id"], self.actor, pause=name == "pause")
-            )
-        if name == "cancel":
-            return self.summary(s.cancel_run(args["run_id"], self.actor))
-        if name == "checkpoint":
-            snapshot = s.workbench.capture_checkpoint(args["run_id"], self.actor)
-            return {"digest": snapshot["digest"]}
+            return s.start_run(payload)
+        if name == "continue_run":
+            return s.legacy.operator_control(args["run_id"], self.actor, pause=False)
         if name == "resume":
-            return self.summary(s.workbench.resume_checkpoint(args["run_id"], args, self.actor))
-        if name == "schedule":
-            data = {k: v for k, v in args.items() if k not in {"name", "id"}}
-            return s.catalog.save(
-                "schedules",
-                {
-                    "name": args["name"],
-                    "id": identity,
-                    "requester_nexus_id": "ghabs",
-                    "data": {**data, "enabled": False},
-                },
-            )
-        if name == "set_schedule":
-            return StudioSchedules(s).enabled(identity, args)
-        if name == "archive_schedule":
-            return s.catalog.archive("schedules", identity, args)
+            snapshot = s.workbench.capture_checkpoint(args["run_id"], self.actor)
+            return s.workbench.resume_checkpoint(args["run_id"], snapshot, self.actor)
         raise PermissionError
 
 
-def scheduled_context(studio, item):
-    """Recheck approval and dependency revisions before every recurring dispatch."""
-    if not item["id"].startswith("ghabs-"):
-        return {}
-    path = studio._path("ghabs-schedules", item["id"])
-    if not path.exists() and item.get("owner_id") != "ghabs":
-        return {}
-    try:
-        if item.get("owner_id") != "ghabs":
-            raise PermissionError
-        team = studio.team
-        if (
-            not os.getenv(PREFIX + "TOKEN_SHA256")
-            or team.project_key != os.getenv(PREFIX + "PROJECT")
-            or team.bindings["ghabs"]
-            not in {
-                "operator",
-                "builder",
-            }
-        ):
-            raise PermissionError
-        team.assert_execution("ghabs")
-        profile = Management(studio, {"role": team.bindings["ghabs"]})
-        if "set_schedule" not in profile.tools:
-            raise PermissionError
-        pin = studio._read(path)
-        data = item["data"]
-        revisions = profile.target(data["target_kind"] + "s", data["target_id"])[1]
-        revisions["schedule"] = item["revision"] - 1
-        revisions["content_digest"] = schedule_revision(studio, data)
-        if pin["args"] != {"id": item["id"], "revision": item["revision"] - 1, "enabled": True}:
-            raise PermissionError
-        key = review_key(team.project_key, "set_schedule", pin["args"], revisions)
-        if key != pin["key"] or not approved(key):
-            raise PermissionError
-        return {
-            "_api_token": token_id(team.project_key),
-            **({"worker_tools": "none"} if data["target_kind"] == "agent" else {}),
-        }
-    except Exception:
-        raise PermissionError("Schedule requires renewed review") from None
+def own_profile(studio):
+    """What Ghabs may do now, checked again when the owner approves a request."""
+    team = studio.team
+    role = team.bindings.get("ghabs") if team else None
+    if (
+        role not in {"operator", "builder"}
+        or not os.getenv(PREFIX + "TOKEN_SHA256")
+        or team.project_key != os.getenv(PREFIX + "PROJECT")
+    ):
+        raise PermissionError
+    team.assert_execution("ghabs")
+    return Management(
+        studio, {"nexus_id": "ghabs", "role": role, "token_id": token_id(team.project_key)}
+    )

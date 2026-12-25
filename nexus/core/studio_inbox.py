@@ -10,9 +10,17 @@ from datetime import UTC, datetime
 
 class StudioInbox:
     def __init__(self, studio):
+        from nexus.core.studio_ghabs_requests import GhabsRequests
+
         self.studio = studio
+        self.requests = GhabsRequests(studio)
 
     def items(self, actor):
+        """Everything that waits, newest first. Requests of Ghabs have their own rule."""
+        items = self._items(actor) + self.requests.items(actor)
+        return sorted(items, key=lambda item: item["updated_at"], reverse=True)
+
+    def _items(self, actor):
         workbench = self.studio.workbench
         workbench.owner(actor)
         items = []
@@ -124,11 +132,13 @@ class StudioInbox:
                 "#workbench/controls",
                 {"spend_limits": status, "scope": scope},
             )
-        return sorted(items, key=lambda item: item["updated_at"], reverse=True)
+        return items
 
     def review(self, identity, payload, actor):
+        if identity.startswith("ghabs-"):
+            return self.requests.decide(identity, payload, actor)
         with self.studio.lock:
-            item = next((item for item in self.items(actor) if item["id"] == identity), None)
+            item = next((item for item in self._items(actor) if item["id"] == identity), None)
             if item is None:
                 raise FileNotFoundError("Review item was resolved or is not visible")
             if payload.get("digest") != item["digest"]:

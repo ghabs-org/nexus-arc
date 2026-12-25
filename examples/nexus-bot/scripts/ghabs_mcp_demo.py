@@ -1,4 +1,8 @@
-"""Use the loopback test client's tool calls. No bot startup or provider credentials."""
+"""Use the loopback test client's tool calls. No bot startup or provider credentials.
+
+Each change and run is a request that the owner approves in Studio's Approval inbox.
+``call`` waits for that and returns the result.
+"""
 
 from secrets import token_hex
 

@@ -26,21 +26,14 @@ BOTH = pytest.mark.parametrize("storage", ["files", "sql"], indirect=True)
 
 
 @pytest.fixture
-def client(team, monkeypatch, tmp_path):  # noqa: F811
+def client(team, monkeypatch):  # noqa: F811
     service, policy, manager, request, calls = team
     policy.bindings["ghabs"] = "builder"
-    for role in ("OWNER", "ATLAS"):
-        (tmp_path / role).mkdir()
-        monkeypatch.setenv(PREFIX + role + "_DIR", str(tmp_path / role))
-
-    def simulated_review(key):
-        return all((tmp_path / role / key).is_file() for role in ("OWNER", "ATLAS"))
-
-    monkeypatch.setattr("nexus.core.studio_ghabs.approved", simulated_review)
     token = "ghabs_" + secrets.token_hex(32)
     monkeypatch.setenv(PREFIX + "TOKEN_SHA256", hashlib.sha256(token.encode()).hexdigest())
     monkeypatch.setenv(PREFIX + "PROJECT", "sample")
     monkeypatch.setenv(PREFIX + "SCOPES", "read write execute destroy")
+    monkeypatch.setenv(PREFIX + "CHANGES", "on")
 
     def rpc(method, params=None, bearer=token, **kwargs):
         return request(
@@ -56,11 +49,18 @@ def client(team, monkeypatch, tmp_path):  # noqa: F811
         result = body["result"]
         assert not result["isError"], result
         data = result["structuredContent"]
-        if "pending_review" in data:
-            for role in ("OWNER", "ATLAS"):
-                (tmp_path / role / data["pending_review"]).touch()
-            return call(name, **args)
-        return data
+        if data.get("status") != "pending" or "request_id" not in data:
+            # A repeated launch answers with the finished request.
+            return call("get_run", run_id=data["run_id"]) if "request_id" in data else data
+        # The owner approves it in the Approval inbox.
+        item = "/api/workbench/inbox/ghabs-" + data["request_id"]
+        shown = request(item, user="owner")[1]
+        decision = {"digest": shown["digest"], "decision": "approve", "confirm": True}
+        status, done = request(item + "/review", decision, user="owner")
+        assert (status, done.get("status")) == (200, "done"), (done, shown["detail"]["problem"])
+        if "run_id" in done:
+            return call("get_run", run_id=done["run_id"])
+        return {"id": args["id"], **done}
 
     return rpc, call
 
@@ -103,7 +103,7 @@ def test_lifecycle(client, team):  # noqa: F811
     call("delete", **W, revision=w["revision"])
 
 
-def test_denials(client, team, monkeypatch, tmp_path):  # noqa: F811
+def test_denials(client, team, monkeypatch):  # noqa: F811
     rpc, call = client
     service, policy, manager, _, _ = team
     assert rpc("initialize", bearer="bad")[0] == 401
@@ -117,9 +117,8 @@ def test_denials(client, team, monkeypatch, tmp_path):  # noqa: F811
     ]:
         assert rpc("tools/call", {"name": name, "arguments": args})[1]["result"]["isError"]
     params = {"name": "create", "arguments": dict(**A, name="X", instructions="x")}
-    key = rpc("tools/call", params)[1]["result"]["structuredContent"]["pending_review"]
-    (tmp_path / "OWNER" / key).touch()
-    assert not rpc("tools/call", params)[1]["result"]["structuredContent"]["executed"]
+    asked = rpc("tools/call", params)[1]["result"]["structuredContent"]
+    assert asked["status"] == "pending"
     assert [i["id"] for i in call("studio_status")["agents"]] == ["reviewer"]
     monkeypatch.setenv(PREFIX + "SCOPES", "read")
     assert "error" in rpc("tools/call", params)[1]
@@ -135,7 +134,7 @@ def test_denials(client, team, monkeypatch, tmp_path):  # noqa: F811
     assert rpc("tools/list")[0] == 401
 
 
-def test_schedules_and_waiting_gate(client, team):  # noqa: F811
+def test_waiting_gate(client, team):  # noqa: F811
     rpc, call = client
     service, _, _, _, calls = team
     call("create", **A, name="Writer", instructions="Write fiction")
@@ -147,28 +146,12 @@ def test_schedules_and_waiting_gate(client, team):  # noqa: F811
     )
     run = call("launch", **W, task="Fable", idempotency_key=secrets.token_hex(12))
     assert wait(service, run)["status"] == "waiting"
-    assert rpc(
-        "tools/call", {"name": "resume", "arguments": {"run_id": run["id"], "digest": "fake"}}
-    )[1]["result"]["isError"]
+    assert rpc("tools/call", {"name": "resume", "arguments": {"run_id": run["id"]}})[1]["result"][
+        "isError"
+    ]
     call("cancel", run_id=run["id"])
     assert wait(service, run)["status"] == "cancelled"
     assert not calls
-    item = call(
-        "schedule",
-        id="ghabs-weekly",
-        name="Weekly",
-        target_kind="workflow",
-        target_id=W["id"],
-        task="Fable",
-        run_at="2099-12-01T10:00:00Z",
-        interval_seconds=604800,
-    )
-    assert not item["data"]["enabled"]
-    for enabled in (True, False):
-        item = call("set_schedule", id=item["id"], revision=item["revision"], enabled=enabled)
-        assert item["data"]["enabled"] == enabled
-    call("archive_schedule", id=item["id"], revision=item["revision"])
-    assert not call("studio_status")["schedules"]
 
 
 def test_private_failure_retry(client, team, monkeypatch):  # noqa: F811
@@ -198,9 +181,8 @@ def test_private_failure_retry(client, team, monkeypatch):  # noqa: F811
     assert wait(service, run)["status"] == "failed"
     status = call("get_run", run_id=run["id"])
     assert status["error"] and "fictional-value" not in json.dumps(status)
-    checkpoint = call("checkpoint", run_id=run["id"])
     monkeypatch.setattr(policy, "provider", provider)
-    call("resume", run_id=run["id"], **checkpoint)
+    call("resume", run_id=run["id"])
     assert wait(service, run)["status"] == "completed"
 
 
@@ -289,40 +271,6 @@ def test_pause_does_not_decide_next_gate(client, team, monkeypatch):  # noqa: F8
     assert len(calls) == 1
 
 
-@BOTH
-def test_scheduled_dispatch_pins_agent_revision(client, team):  # noqa: F811
-    from datetime import UTC, datetime, timedelta
-
-    from nexus.core.studio_schedules import StudioSchedules
-
-    _, call = client
-    service, _, _, _, calls = team
-    a = call("create", **A, name="Writer", instructions="Write fiction")
-    when = datetime.now(UTC) + timedelta(days=10)
-    item = call(
-        "schedule",
-        id="ghabs-weekly",
-        name="Weekly",
-        target_kind="agent",
-        target_id=A["id"],
-        task="Fable",
-        run_at=when.isoformat(),
-        interval_seconds=604800,
-    )
-    call("set_schedule", id=item["id"], revision=item["revision"], enabled=True)
-    scheduler = StudioSchedules(service)
-    scheduler.tick(when)
-    scheduler.tick(when)
-    jobs = call("studio_status")["runs"]
-    assert len(jobs) == 1
-    assert wait(service, jobs[0])["status"] == "completed"
-    call("edit", **A, name="Writer", instructions="Edit fiction", revision=a["revision"])
-    scheduler.tick(when + timedelta(days=8))
-    assert len(calls) == 1
-    occurrences = sorted(service.records("schedule-occurrences"), key=lambda row: row["due_at"])
-    assert [row["status"] for row in occurrences] == ["queued", "dispatch-failed"]
-
-
 def test_bot_demo(client, team):  # noqa: F811
     import runpy
     from pathlib import Path
@@ -332,20 +280,6 @@ def test_bot_demo(client, team):  # noqa: F811
     run = demo["story"](client[1])
     assert wait(team[0], run)["status"] == "completed"
     assert [c.agent_name for c in team[4]] == ["ghabs-author", "ghabs-author"]
-
-
-def test_concurrent_launch_and_redaction(client, team):  # noqa: F811
-    from concurrent.futures import ThreadPoolExecutor
-
-    _, call = client
-    call("create", **A, name="Writer", instructions="password=fictional-value")
-    assert "fictional-value" not in json.dumps(call("inspect", **A))
-    args = {**A, "task": "Fable", "idempotency_key": secrets.token_hex(12)}
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        jobs = list(pool.map(lambda _: call("launch", **args), range(3)))
-    assert len({job["id"] for job in jobs}) == 1
-    assert wait(team[0], jobs[0])["status"] == "completed"
-    assert len(team[4]) == 1
 
 
 @BOTH
@@ -361,7 +295,7 @@ def test_private_jobs_are_isolated_between_projects(client, team, monkeypatch): 
     monkeypatch.setattr(manager, "has_project_access", lambda identity, project: True)
     monkeypatch.setenv(PREFIX + "PROJECT", "different")
     assert not call("studio_status")["runs"]
-    for tool in ("get_run", "cancel", "pause", "checkpoint"):
+    for tool in ("get_run", "cancel", "pause", "resume", "continue_run"):
         assert rpc("tools/call", {"name": tool, "arguments": {"run_id": job["id"]}})[1]["result"][
             "isError"
         ]
@@ -371,12 +305,13 @@ def test_read_only_start_offers_five_tools(client, team, monkeypatch):  # noqa: 
     rpc, _ = client
     monkeypatch.setenv(PREFIX + "SCOPES", "read")
     team[1].bindings["ghabs"] = "viewer"
-    for role in ("OWNER", "ATLAS"):
-        monkeypatch.delenv(PREFIX + role + "_DIR")
     offered = {"studio_status", "inspect", "versions", "validate", "get_run"}
     assert {tool["name"] for tool in rpc("tools/list")[1]["result"]["tools"]} == offered
-    # The viewer role alone also keeps it read-only.
+    # So does the viewer role alone, and the separate switch alone.
     monkeypatch.setenv(PREFIX + "SCOPES", "read write execute destroy")
+    assert {tool["name"] for tool in rpc("tools/list")[1]["result"]["tools"]} == offered
+    team[1].bindings["ghabs"] = "builder"
+    monkeypatch.delenv(PREFIX + "CHANGES")
     assert {tool["name"] for tool in rpc("tools/list")[1]["result"]["tools"]} == offered
     team[2].revoked.add("ghabs")
     assert rpc("tools/list")[0] == 401
@@ -385,8 +320,8 @@ def test_read_only_start_offers_five_tools(client, team, monkeypatch):  # noqa: 
 @pytest.mark.parametrize(
     "identity", ["ghabs-token-counter", "ghabs-secret-santa", "ghabs-desk-review-assistant"]
 )
-def test_ids_with_credential_words_stay_readable(client, identity):
-    rpc, call = client
+def test_ids_with_credential_words_stay_readable(client, team, identity):  # noqa: F811
+    _, call = client
     agent = {"kind": "agents", "id": identity}
     story = {"kind": "workflows", "id": identity}
     created = call("create", **agent, name="Desk-Review-Assistant", instructions="Run")
@@ -403,10 +338,11 @@ def test_ids_with_credential_words_stay_readable(client, identity):
     version = call("versions", **agent)["items"][0]
     assert version["document"]["spec"]["agent_type"] == identity
     assert call("validate", **agent)["valid"] and call("validate", **story)["valid"]
-    args = {**story, "task": "x", "idempotency_key": secrets.token_hex(12)}
-    pending = rpc("tools/call", {"name": "launch", "arguments": args})[1]["result"]
-    revisions = pending["structuredContent"]["revisions"]
-    assert revisions["agents/" + identity] == created["revision"]
+    run = call("launch", **story, task="x", idempotency_key=secrets.token_hex(12))
+    assert wait(team[0], run)["status"] == "completed"
+    targets = [item["target"] for item in call("studio_status")["requests"]]
+    assert sorted(targets) == ["agent " + identity] + ["workflow " + identity] * 2
+    assert created["revision"] == call("inspect", **agent)["revision"]
 
 
 def test_api_keys_are_hidden_next_to_ids():
@@ -434,25 +370,6 @@ def test_api_keys_are_hidden_next_to_ids():
     assert "ab12" not in json.dumps(clean(settings)).lower()
 
 
-@BOTH
-def test_failed_change_is_audited(client, team, monkeypatch):  # noqa: F811
-    rpc, call = client
-    service = team[0]
-
-    def broken(*args, **kwargs):
-        raise OSError("password=fictional-value")
-
-    monkeypatch.setattr(service.workspace_git, "commit", broken)
-    with pytest.raises(AssertionError):
-        call("create", **A, name="Writer", instructions="Run")
-    assert (service.root / "agents" / (A["id"] + ".yaml")).is_file()
-    (audit,) = service.records("ghabs-audit")
-    assert (audit["status"], audit["action"]) == ("failed", "create")
-    assert (audit["resource_id"], audit["project"]) == (A["id"], "sample")
-    assert "fictional-value" not in json.dumps(audit)
-    monkeypatch.undo()
-
-
 def test_referenced_agent_and_missing_dependency(client, team):  # noqa: F811
     rpc, call = client
     service = team[0]
@@ -477,7 +394,7 @@ def test_referenced_agent_and_missing_dependency(client, team):  # noqa: F811
     )
     assert call("validate", **W)["valid"]
     service.delete_definition("agents", replacement["id"])
-    assert call("delete", **W, revision=edited["revision"])["deleted"]
+    assert call("delete", **W, revision=edited["revision"])["status"] == "done"
 
 
 @BOTH
@@ -490,8 +407,16 @@ def test_header_redaction_and_audit_ids(client, team):  # noqa: F811
     text = f"Authorization: Bearer {secret}\nBearer {secret}\nAuthorization: Basic {secret}\npassword={secret}"
     assert secret not in _label(text)
     assert secret not in _label(f'{{"AUTHORIZATION": "Bearer {secret}"}}')
-    item = call("create", **A, name="Writer", instructions=text)
-    run = call("launch", **A, task=text, idempotency_key=secrets.token_hex(12))
+    saved = {"id": A["id"], "name": "Writer", "instructions": text}
+    service.save_definition("agents", saved)
+    call("create", kind="agents", id="ghabs-safe", name="Safe", instructions="Run")
+    run = call(
+        "launch",
+        kind="agents",
+        id="ghabs-safe",
+        task="Fable",
+        idempotency_key=secrets.token_hex(12),
+    )
     wait(service, run)
     service._update_run(run["id"], output=text, error=text)
     for name, args in [
@@ -500,13 +425,15 @@ def test_header_redaction_and_audit_ids(client, team):  # noqa: F811
         ("studio_status", {}),
         ("get_run", {"run_id": run["id"]}),
         ("create", {**A, "name": "X", "bad": text}),
+        ("launch", {**A, "task": text, "idempotency_key": secrets.token_hex(12)}),
     ]:
         body = rpc("tools/call", {"name": name, "arguments": args})[1]
         assert secret not in json.dumps(body)
     audit = service.records("ghabs-audit")
-    assert secret not in json.dumps([audit, item])
+    assert secret not in json.dumps([audit, service.records("ghabs-requests")])
     assert any(
-        event.get("run_id") == run["id"] and event["resource_id"] == A["id"] for event in audit
+        event.get("run_id") == run["id"] and event["resource"] == "agent ghabs-safe"
+        for event in audit
     )
 
 
@@ -542,160 +469,6 @@ def test_credential_forms_are_redacted(text):
         assert secret[:4] not in _label(text, limit)
     assert secret[:4] not in json.dumps(clean({"error": [text]}))
     assert _label("Authorization: Basic abc\nnext line").endswith("next line")
-
-
-@BOTH
-def test_resume_review_is_used_once(client, team, monkeypatch):  # noqa: F811
-    from nexus.core.models import AgentResult
-
-    rpc, call = client
-    service, policy, _, _, _ = team
-
-    class Broken:
-        async def check_availability(self):
-            return True
-
-        async def execute_agent(self, context):
-            return AgentResult(success=False, output="", error="same failure")
-
-    monkeypatch.setattr(policy, "provider", lambda *a, **kw: Broken())
-    call("create", **A, name="Writer", instructions="Run")
-    call("create", **W, name="Story", steps=[{"id": "draft", "agent_type": A["id"]}])
-    run = call("launch", **W, task="Fable", idempotency_key=secrets.token_hex(12))
-    assert wait(service, run)["status"] == "failed"
-    first = call("checkpoint", run_id=run["id"])
-    call("resume", run_id=run["id"], **first)
-    assert wait(service, run)["status"] == "failed"
-    # The same failure gives the same checkpoint, but the old approval is spent.
-    second = call("checkpoint", run_id=run["id"])
-    assert second == first
-    args = {"run_id": run["id"], **second}
-    result = rpc("tools/call", {"name": "resume", "arguments": args})[1]["result"]
-    assert result["structuredContent"]["executed"] is False
-    assert result["structuredContent"]["context"]["steps"][0]["id"] == "draft"
-
-
-def test_schedule_reference_and_broken_target(client, team):  # noqa: F811
-    from nexus.core.studio_ghabs import scheduled_context
-
-    rpc, call = client
-    service = team[0]
-    agent = call("create", **A, name="Writer", instructions="Run")
-    story = call("create", **W, name="Story", steps=[{"id": "a", "agent_type": A["id"]}])
-    item = call(
-        "schedule",
-        id="ghabs-daily",
-        name="Daily",
-        target_kind="workflow",
-        target_id=W["id"],
-        task="Fable",
-        run_at="2099-12-01T10:00:00Z",
-        interval_seconds=86400,
-    )
-
-    def refused(name, **args):
-        return rpc("tools/call", {"name": name, "arguments": args})[1]["result"]["isError"]
-
-    assert refused("delete", **W, revision=story["revision"])
-    item = call("set_schedule", id=item["id"], revision=item["revision"], enabled=True)
-    assert scheduled_context(service, item)
-    service.delete_definition("agents", agent["id"])
-    with pytest.raises(PermissionError):
-        scheduled_context(service, item)
-    # A schedule with a broken target can still be paused and retired, not enabled.
-    item = call("set_schedule", id=item["id"], revision=item["revision"], enabled=False)
-    assert refused("set_schedule", id=item["id"], revision=item["revision"], enabled=True)
-    call("archive_schedule", id=item["id"], revision=item["revision"])
-    assert call("delete", **W, revision=story["revision"])["deleted"]
-
-
-@pytest.mark.parametrize(
-    "field,value",
-    [("task", "changed"), ("interval_seconds", 120), ("run_at", "2099-12-03T10:00:00Z")],
-)
-def test_schedule_content_tampering(client, team, field, value):  # noqa: F811
-    from nexus.core.studio_ghabs import scheduled_context
-
-    _, call = client
-    service = team[0]
-    call("create", **A, name="Writer", instructions="Run")
-    item = call(
-        "schedule",
-        id="ghabs-daily",
-        name="Daily",
-        target_kind="agent",
-        target_id=A["id"],
-        task="Fable",
-        run_at="2099-12-01T10:00:00Z",
-        interval_seconds=86400,
-    )
-    item = call("set_schedule", id=item["id"], revision=item["revision"], enabled=True)
-    assert scheduled_context(service, item)
-    item["data"][field] = value
-    with pytest.raises(PermissionError):
-        scheduled_context(service, item)
-
-
-@BOTH
-def test_two_pause_cycles_require_new_reviews(client, team, monkeypatch):  # noqa: F811
-    import asyncio
-    import threading
-
-    rpc, call = client
-    service, policy, _, _, calls = team
-    starts = [threading.Event() for _ in range(2)]
-    releases = [threading.Event() for _ in range(2)]
-    fake = policy.provider("codex", {})
-    original = fake.execute_agent
-
-    async def blocked(context):
-        i = len(calls)
-        if i < 2:
-            starts[i].set()
-            await asyncio.to_thread(releases[i].wait, 8)
-        return await original(context)
-
-    fake.execute_agent = blocked
-    monkeypatch.setattr(policy, "provider", lambda *a, **kw: fake)
-    call("create", **A, name="Writer", instructions="Run")
-    call(
-        "create",
-        **W,
-        name="Story",
-        steps=[{"id": i, "agent_type": A["id"]} for i in ("one", "two", "three")],
-    )
-    run = call("launch", **W, task="Fable", idempotency_key=secrets.token_hex(12))
-    args = {"run_id": run["id"]}
-
-    def proposal(name):
-        return rpc("tools/call", {"name": name, "arguments": args})[1]["result"][
-            "structuredContent"
-        ]
-
-    for i in range(2):
-        try:
-            assert starts[i].wait(5)
-            pending = proposal("pause")
-            assert pending["revisions"]["pause"]["generation"] == i
-            assert not pending["executed"]
-            call("pause", **args)
-        finally:
-            releases[i].set()
-        assert wait(service, run)["operator_paused"]
-        pending = proposal("continue_run")
-        assert pending["revisions"]["pause"]["generation"] == i + 1
-        assert pending["context"]["task"] == "Fable"
-        assert [step["id"] for step in pending["context"]["steps"]] == ["one", "two", "three"]
-        assert not pending["executed"]
-        path = service._path("yaml-runs", run["id"])
-        state = service._read(path)
-        service._write(path, {**state, "outputs": {"step-1": "sensitive-fake-output"}})
-        changed = proposal("continue_run")
-        assert changed["pending_review"] != pending["pending_review"]
-        assert "sensitive-fake-output" not in json.dumps(changed)
-        service._write(path, state)
-        call("continue_run", **args)
-    assert wait(service, run)["status"] == "completed"
 
 
 @BOTH
@@ -761,8 +534,8 @@ def test_read_scope_covers_the_project_and_nothing_else(client, team, monkeypatc
         return "error" in body or body["result"]["isError"]
 
     status = call("studio_status")
-    assert set(status) == {"agents", "workflows", "runs", "schedules"}
-    assert status["runs"] == status["schedules"] == []
+    assert set(status) == {"agents", "workflows", "runs", "requests"}
+    assert status["runs"] == status["requests"] == []
     revisions = {i["id"]: i["revision"] for i in status["agents"]}
     assert set(revisions) == {"broken", "desk-editor", "legacy", "linked", "reviewer"}
     assert revisions["desk-editor"] == agent["revision"]
