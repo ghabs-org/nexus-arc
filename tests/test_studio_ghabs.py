@@ -73,7 +73,7 @@ def test_lifecycle(client, team):  # noqa: F811
     rpc, call = client
     service, _, _, _, calls = team
     assert rpc("initialize")[1]["result"]["capabilities"] == {"tools": {}}
-    assert call("studio_status")["agents"] == []
+    assert [i["id"] for i in call("studio_status")["agents"]] == ["reviewer"]
     a = call("create", **A, name="Writer", instructions="Write fiction")
     assert call("validate", **A)["valid"]
     assert call("inspect", **A)["revision"] == a["revision"]
@@ -111,7 +111,7 @@ def test_denials(client, team, monkeypatch, tmp_path):  # noqa: F811
     assert "error" in rpc("resources/list")[1]
     assert "error" in rpc("tools/call", {"name": "start_run"})[1]
     for name, args in [
-        ("inspect", {"kind": "agents", "id": "reviewer"}),
+        ("edit", {**A, "id": "reviewer", "name": "X", "instructions": "x", "revision": "1"}),
         ("create", dict(**A, name="X", instructions="x", role="owner")),
         ("create", dict(**W, name="Y", steps=[{"id": "loop", "agent_type": "reviewer"}])),
     ]:
@@ -120,7 +120,7 @@ def test_denials(client, team, monkeypatch, tmp_path):  # noqa: F811
     key = rpc("tools/call", params)[1]["result"]["structuredContent"]["pending_review"]
     (tmp_path / "OWNER" / key).touch()
     assert not rpc("tools/call", params)[1]["result"]["structuredContent"]["executed"]
-    assert not call("studio_status")["agents"]
+    assert [i["id"] for i in call("studio_status")["agents"]] == ["reviewer"]
     monkeypatch.setenv(PREFIX + "SCOPES", "read")
     assert "error" in rpc("tools/call", params)[1]
     monkeypatch.setenv(PREFIX + "SCOPES", "read write")
@@ -232,7 +232,8 @@ def test_sdk_transport(client, team, monkeypatch):  # noqa: F811
                     tools = await sdk.list_tools()
                     assert "launch" in {t.name for t in tools.tools}
                     status = await sdk.call_tool("studio_status", {})
-                    assert json.loads(status.content[0].text)["agents"] == []
+                    agents = json.loads(status.content[0].text)["agents"]
+                    assert [agent["id"] for agent in agents] == ["reviewer"]
 
     with ThreadingHTTPServer(("127.0.0.1", 0), make_studio_handler(team[0], "test")) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -392,7 +393,8 @@ def test_ids_with_credential_words_stay_readable(client, identity):
     steps = [{"id": "desk-review-2026", "agent_type": identity}]
     call("create", **story, name="Story", steps=steps)
     status = call("studio_status")
-    assert [i["id"] for i in status["agents"] + status["workflows"]] == [identity] * 2
+    assert [i["id"] for i in status["agents"]] == [identity, "reviewer"]
+    assert [i["id"] for i in status["workflows"]] == [identity]
     shown = call("inspect", **agent)
     assert shown["id"] == identity and shown["document"]["spec"]["agent_type"] == identity
     assert shown["document"]["metadata"]["name"] == "Desk-Review-Assistant"
@@ -421,7 +423,15 @@ def test_api_keys_are_hidden_next_to_ids():
         shown = clean({"ghabs-token-counter": f"ghabs-desk-review-2026-assistant {text}"})
         assert text[-6:] not in json.dumps(shown)
         assert "ghabs-desk-review-2026-assistant" in shown["ghabs-token-counter"]
-    assert clean({"api_token": "x", "password": "y"}) == {}
+    assert clean({"api_token": "x", "password": 1}) == dict.fromkeys(
+        ("api_token", "password"), "[redacted]"
+    )
+    settings = [
+        {"name": "X-Api-Key", "value": "ab12"},
+        {"env": {"DB": "ab12"}},
+        {"sk-Ab12Cd34Ef56Gh78": 1},
+    ]
+    assert "ab12" not in json.dumps(clean(settings)).lower()
 
 
 @BOTH
@@ -686,3 +696,102 @@ def test_two_pause_cycles_require_new_reviews(client, team, monkeypatch):  # noq
         service._write(path, state)
         call("continue_run", **args)
     assert wait(service, run)["status"] == "completed"
+
+
+@BOTH
+def test_read_scope_covers_the_project_and_nothing_else(client, team, monkeypatch):  # noqa: F811
+    rpc, call = client
+    service, policy, manager, _, _ = team
+    monkeypatch.setenv(PREFIX + "SCOPES", "read")
+    policy.bindings["ghabs"] = "viewer"
+    # Definitions have no owner in Studio. Saved by alice, read by every project member.
+    agent = service.save_definition(
+        "agents",
+        {
+            "name": "Desk Editor",
+            "instructions": "Edit text. password=fictional-value",
+            "requester_nexus_id": "alice",
+        },
+    )
+    graph = {
+        "nodes": [
+            {
+                "id": "a",
+                "name": "Edit",
+                "agent_id": "desk-editor",
+                "prompt": "Bearer fictional-value",
+            }
+        ],
+        "edges": [{"source": "START", "target": "a"}],
+    }
+    service.save_definition("workflows", {"name": "Graph", "graph": graph})
+    legacy = service.root / "agents" / "legacy.yaml"
+    legacy.write_text(
+        "metadata: {name: Legacy}\nspec: {agent_type: legacy, purpose: Old}\n"
+        "env: {DB: fictional-value}\nheaders: [{name: X-Api-Key, value: fictional-value}]\n"
+    )
+    (service.root / "agents" / "broken.yaml").write_text("password: fictional-value: x")
+    run = service.start_run(
+        {"kind": "chat", "agent_id": "desk-editor", "task": "x", "requester_nexus_id": "alice"}
+    )
+    wait(service, run)
+    service.catalog.save(
+        "schedules",
+        {
+            "name": "Alice daily",
+            "requester_nexus_id": "alice",
+            "data": {
+                "target_kind": "agent",
+                "target_id": "desk-editor",
+                "task": "private",
+                "run_at": "2099-12-01T10:00:00Z",
+                "interval_seconds": 0,
+                "enabled": False,
+            },
+        },
+    )
+
+    outside = service.root / "settings.yaml"
+    outside.write_text("database: fictional-value\n")
+    (service.root / "agents" / "linked.yaml").symlink_to(outside)
+
+    def refused(name, /, **args):
+        body = rpc("tools/call", {"name": name, "arguments": args})[1]
+        assert "fictional-value" not in json.dumps(body)
+        return "error" in body or body["result"]["isError"]
+
+    status = call("studio_status")
+    assert set(status) == {"agents", "workflows", "runs", "schedules"}
+    assert status["runs"] == status["schedules"] == []
+    revisions = {i["id"]: i["revision"] for i in status["agents"]}
+    assert set(revisions) == {"broken", "desk-editor", "legacy", "linked", "reviewer"}
+    assert revisions["desk-editor"] == agent["revision"]
+    assert revisions["broken"] is None and revisions["linked"] is None
+    assert [i["id"] for i in status["workflows"]] == ["graph"]
+    for kind, identity in (("agents", "desk-editor"), ("agents", "legacy"), ("workflows", "graph")):
+        target = {"kind": kind, "id": identity}
+        assert set(call("inspect", **target)) == {"id", "revision", "document"}
+        assert len(call("versions", **target)["items"]) == 1
+        for tool in ("inspect", "versions", "validate"):
+            assert "fictional-value" not in json.dumps(call(tool, **target))
+    assert call("validate", kind="agents", id="desk-editor")["valid"]
+    assert call("validate", kind="workflows", id="graph")["valid"]
+    for identity in ("broken", "linked", "missing", "../settings", "settings"):
+        assert refused("inspect", kind="agents", id=identity)
+        assert refused("versions", kind="agents", id=identity)
+    assert refused("get_run", run_id=run["id"])
+    # Changes keep to the ghabs- names, whatever the scopes.
+    monkeypatch.setenv(PREFIX + "SCOPES", "read write execute destroy")
+    policy.bindings["ghabs"] = "builder"
+    other = {"kind": "agents", "id": "desk-editor"}
+    assert refused("edit", **other, name="X", instructions="x", revision=agent["revision"])
+    assert refused("delete", **other, revision=agent["revision"])
+    assert refused("activate", **other, version=agent["revision"], revision=agent["revision"])
+    assert refused("launch", **other, task="x", idempotency_key=secrets.token_hex(12))
+    assert refused("cancel", run_id=run["id"])
+    # Another project or revoked access closes everything.
+    monkeypatch.setenv(PREFIX + "PROJECT", "other")
+    assert rpc("tools/call", {"name": "studio_status", "arguments": {}})[0] == 401
+    monkeypatch.setenv(PREFIX + "PROJECT", "sample")
+    manager.revoked.add("ghabs")
+    assert rpc("tools/call", {"name": "inspect", "arguments": other})[0] == 401

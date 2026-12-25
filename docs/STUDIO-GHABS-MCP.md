@@ -4,8 +4,7 @@ This optional profile uses the team Studio Streamable HTTP endpoint `/api/mcp`.
 It is disabled by default. It requires a dedicated Nexus identity named `ghabs`,
 one project per Studio root and private state directory, and the Studio OpenAPI
 validator (`jsonschema`). Reserve the `ghabs-` definition and schedule namespace
-for this identity. Existing objects and version history with that prefix are in
-scope. Check them before enabling access. Never share a state directory across
+for this identity: only those can ever be changed or run through it. Never share a state directory across
 projects or reuse the shared MCP secret, a member session or an owner API token.
 
 **Only the read-only start below is ready to use. Changes and runs are not
@@ -32,10 +31,25 @@ What it needs:
 4. The four reviewer variables (`..._OWNER_DIR`, `..._OWNER_UID`, `..._ATLAS_DIR`,
    `..._ATLAS_UID`) stay unset. Nothing can then be approved.
 
+What Ghabs can see with the scope `read`:
+
+- **Every agent and workflow of this project, with all saved versions.** That
+  includes their instructions, prompts and settings. Studio has no private or
+  restricted definitions: every member of the project can already see all of them.
+- Its own runs and schedules. Runs, conversations, files and schedules of other
+  people stay hidden. A definition shows only the IDs of the connections, skills
+  and models it uses, not their content.
+- Only the project named in `NEXUS_STUDIO_GHABS_PROJECT`. If the team
+  configuration has another project, every request is refused.
+
 Check the existing definitions first:
 
-- Ghabs can read every agent and workflow whose ID starts with `ghabs-`, with all
-  saved versions. Look through them and rename any that Ghabs should not see.
+- Values that look like credentials are shown as `[redacted]`. Everything under
+  `env` or `headers` is hidden too. A bare secret in an instruction, without a word
+  such as "password" before it, can't be recognized. Look for these, also in older
+  versions, and replace the secret itself if you find one.
+- A definition file that can't be parsed, or that is a link to another file, is
+  listed by its ID only.
 - A definition file with an empty `steps:` or `spec:`, whatever its ID, makes
   `studio_status` fail. Fill in or remove that file.
 

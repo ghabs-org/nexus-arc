@@ -39,6 +39,8 @@ STEP = schema(
     ["id", "agent_type"],
 )
 TARGET = {"kind": KIND, "id": ID}
+# Reading covers the whole project. Everything else stays with this profile's own IDs.
+READ_TARGET = {"kind": KIND, "id": {**TEXT, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$"}}
 BODY = {
     **TARGET,
     "name": TEXT,
@@ -54,12 +56,25 @@ SCHEDULE = {"id": ID, "revision": REV}
 TOOLS = {
     "studio_status": (
         "read",
-        "Discover managed definitions, schedules and recent private jobs.",
+        "List all agents and workflows of this project, and your own recent jobs and schedules. "
+        "You can change only IDs that start with ghabs-. One without a revision cannot be read.",
         schema({}),
     ),
-    "inspect": ("read", "Read a managed definition.", schema(TARGET)),
-    "versions": ("read", "Inspect immutable versions.", schema(TARGET)),
-    "validate": ("read", "Validate a saved definition and its agent assignments.", schema(TARGET)),
+    "inspect": (
+        "read",
+        "Read any agent or workflow of this project. Credentials show as [redacted].",
+        schema(READ_TARGET),
+    ),
+    "versions": (
+        "read",
+        "Read the saved versions of any agent or workflow of this project.",
+        schema(READ_TARGET),
+    ),
+    "validate": (
+        "read",
+        "Check any saved agent or workflow of this project. Nothing runs.",
+        schema(READ_TARGET),
+    ),
     "create": (
         "write",
         "Create an agent with instructions or ordered workflow steps. agent_type is the agent ID. Use {result} for the previous output.",
@@ -91,7 +106,7 @@ TOOLS = {
             }
         ),
     ),
-    "get_run": ("read", "Read job status, output and failure.", schema(RUN)),
+    "get_run": ("read", "Read status, output and failure of your own job.", schema(RUN)),
     "pause": ("execute", "Request a pause before the next YAML step.", schema(RUN)),
     "continue_run": ("execute", "Continue an operator pause only.", schema(RUN)),
     "cancel": ("execute", "Request cancellation of a private job.", schema(RUN)),
@@ -178,23 +193,40 @@ API_KEY = re.compile(
     r"|sk-(?=[\w-]{0,200}(?=[A-Za-z]{0,200}[0-9])[A-Za-z0-9]{12})[\w-]{12,}"
 )
 OWN_ID = re.compile(r"(?:(?:agents|workflows|schedules)[/:])?" + ID["pattern"].strip("^$"))
+HIDDEN = "[redacted]"
+CREDENTIAL = re.compile(
+    "secret|passw|passphrase|token|authorization|credential|cookie|bearer"
+    "|(?:api|access|private)[_-]?key",
+    re.I,
+)
+# Any value in here can be a credential, whatever its name.
+SETTINGS = re.compile("env|env_?vars|environment|headers", re.I)
 
 
 def clean(value):
     """Hide credentials. IDs of this profile are names, whatever words they contain."""
     if isinstance(value, dict):
-        return {
-            key: clean(item)
-            for key, item in value.items()
-            if OWN_ID.fullmatch(key)
-            or not re.search("secret|password|token|authorization|api_key", key, re.I)
-        }
+        # A list of settings names the credential beside its value.
+        named = any(
+            isinstance(value.get(field), str) and CREDENTIAL.search(value[field])
+            for field in ("name", "key", "header")
+        )
+        result = {}
+        for key, item in value.items():
+            key = str(key)
+            hide = (
+                (CREDENTIAL.search(key) and not OWN_ID.fullmatch(key))
+                or (SETTINGS.fullmatch(key) and isinstance(item, (dict, list)))
+                or (named and key == "value")
+            )
+            result[API_KEY.sub(HIDDEN, key)] = HIDDEN if hide else clean(item)
+        return result
     if isinstance(value, list):
         return [clean(item) for item in value]
     if isinstance(value, str):
         if OWN_ID.fullmatch(value):
             return value
-        return _label(API_KEY.sub("[redacted]", value), 32000)
+        return _label(API_KEY.sub(HIDDEN, value), 32000)
     return value
 
 
@@ -250,6 +282,46 @@ class Management:
                     }
                 ],
             }
+
+    def readable(self, kind):
+        """All definitions of the project. Studio has no private ones: every member sees them.
+
+        One that cannot be parsed, or that links to another file, is listed by ID only.
+        """
+        folder = self.studio.root / kind
+        return [
+            item
+            if "document" in item and not (folder / f"{item['id']}.yaml").is_symlink()
+            else {"id": item["id"]}
+            for item in self.studio.definitions(kind)
+        ]
+
+    def read(self, name, kind, identity):
+        s = self.studio
+        item = next(i for i in self.readable(kind) if i["id"] == identity and "document" in i)
+        if name == "inspect":
+            return {k: item[k] for k in ("id", "revision", "document")}
+        if name == "versions":
+            return s.versions.list(kind, identity)
+        if re.fullmatch(ID["pattern"], identity):
+            self.target(kind, identity)
+        try:
+            if kind == "workflows":
+                return s.validate_workflow(identity)
+            doc = item["document"]
+            s._definition_document(
+                kind,
+                {
+                    **doc["spec"],
+                    "name": doc["metadata"]["name"],
+                    "id": identity,
+                    "instructions": doc["spec"].get("purpose", ""),
+                },
+            )
+            return {"valid": True}
+        except (ValueError, KeyError, TypeError, AttributeError, FileNotFoundError):
+            # The message can quote the definition.
+            return {"valid": False, "errors": ["Not valid. Open it in Studio for the reason."]}
 
     def target(self, kind, identity, *, allow_broken=False):
         if not re.fullmatch(ID["pattern"], identity):
@@ -377,11 +449,7 @@ class Management:
         if name == "studio_status":
             return {
                 **{
-                    k: [
-                        {"id": i["id"], "revision": i.get("revision")}
-                        for i in s.definitions(k)
-                        if re.fullmatch(ID["pattern"], i["id"])
-                    ]
+                    k: [{"id": i["id"], "revision": i.get("revision")} for i in self.readable(k)]
                     for k in ("agents", "workflows")
                 },
                 "runs": [self.summary(r) for r in s.records("runs", limit=100, keep=self.owned)],
@@ -408,32 +476,16 @@ class Management:
             if name == "resume":
                 # The checkpoint digest is the same when a retry fails at the same step.
                 revisions["run_state"] = self.pause_context(run)
+        if name in {"inspect", "versions", "validate"}:
+            return self.read(name, kind, identity)
         if kind and name != "create":
             item, revisions = self.target(
                 kind,
                 identity,
-                allow_broken=name in {"inspect", "versions", "edit", "delete", "activate"},
+                allow_broken=name in {"edit", "delete", "activate"},
             )
             if name == "delete":
                 self.assert_unreferenced(kind, identity)
-            if name == "inspect":
-                return {k: item[k] for k in ("id", "revision", "document")}
-            if name == "versions":
-                return s.versions.list(kind, identity)
-            if name == "validate":
-                if kind == "workflows":
-                    return s.validate_workflow(identity)
-                doc = item["document"]
-                s._definition_document(
-                    kind,
-                    {
-                        **doc["spec"],
-                        "name": doc["metadata"]["name"],
-                        "id": identity,
-                        "instructions": doc["spec"].get("purpose", ""),
-                    },
-                )
-                return {"valid": True}
             if name in {"edit", "delete", "activate"} and args["revision"] != item["revision"]:
                 raise PermissionError
         if name == "activate":
