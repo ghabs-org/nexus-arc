@@ -25,6 +25,9 @@ KINDS = (
     "decisionmodels",
 )
 
+PROMPT_TOKEN = re.compile(r"(?<!\S)/([A-Za-z0-9][\w-]{0,95})(?=\s|$)")
+AGENT_TOKEN = re.compile(r"(?<!\S)@([A-Za-z0-9][\w-]{0,95})(?=\s|$)")
+
 
 def _text(value, label, maximum=131072):
     if not isinstance(value, str) or not value.strip() or len(value.encode("utf-8")) > maximum:
@@ -298,17 +301,30 @@ class StudioCatalog:
             raise ValueError("Combined resource context must be at most 128 KiB")
         return joined
 
+    def _referable(self):
+        """Prompts by ID and shortcut, and agents by ID."""
+        prompts = {r["id"]: r for r in self.list("prompts")}
+        prompts.update(
+            {r["data"]["shortcut"]: r for r in list(prompts.values()) if r["data"].get("shortcut")}
+        )
+        return prompts, {r["id"]: r for r in self.studio.definitions("agents") if r.get("document")}
+
+    def references(self, text):
+        """The /prompt and @agent tokens that ``expand`` would replace in this text."""
+        return [
+            match[0]
+            for pattern, known in zip((PROMPT_TOKEN, AGENT_TOKEN), self._referable(), strict=True)
+            for match in pattern.finditer(text)
+            if match[1] in known
+        ]
+
     def expand(self, payload):
         """Resolve known /prompt and @agent tokens once; never execute their content."""
         payload = dict(payload)
         task = payload.get("task") or ""
         if not isinstance(task, str):
             raise ValueError("Task must be text")
-        prompts = {r["id"]: r for r in self.list("prompts")}
-        prompts.update(
-            {r["data"]["shortcut"]: r for r in list(prompts.values()) if r["data"].get("shortcut")}
-        )
-        agents = {r["id"]: r for r in self.studio.definitions("agents") if r.get("document")}
+        prompts, agents = self._referable()
         references = []
 
         def prompt(match):
@@ -330,8 +346,8 @@ class StudioCatalog:
             references.append(resource)
             return resource["document"].get("metadata", {}).get("name", match[1])
 
-        expanded = re.sub(r"(?<!\S)/([A-Za-z0-9][\w-]{0,95})(?=\s|$)", prompt, task)
-        expanded = re.sub(r"(?<!\S)@([A-Za-z0-9][\w-]{0,95})(?=\s|$)", agent, expanded)
+        expanded = PROMPT_TOKEN.sub(prompt, task)
+        expanded = AGENT_TOKEN.sub(agent, expanded)
         identities = payload.get("artifact_ids", [])
         if (
             not isinstance(identities, list)

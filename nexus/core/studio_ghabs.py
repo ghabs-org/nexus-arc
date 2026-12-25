@@ -215,6 +215,10 @@ def review_key(project, name, args, revisions):
     ).hexdigest()
 
 
+class RefusedError(ValueError):
+    """A refusal whose text Ghabs may read."""
+
+
 class Management:
     def __init__(self, studio, actor):
         self.studio, self.actor = studio, actor
@@ -254,14 +258,16 @@ class Management:
                 "structuredContent": result,
                 "content": [{"type": "text", "text": json.dumps(result)}],
             }
-        except Exception:
+        except Exception as exc:
             # Provider and schema errors can contain arbitrary input or credentials.
             return {
                 "isError": True,
                 "content": [
                     {
                         "type": "text",
-                        "text": "Refused. Check scope, inputs, ownership, revision, job state "
+                        "text": clean(str(exc))
+                        if isinstance(exc, RefusedError)
+                        else "Refused. Check scope, inputs, ownership, revision, job state "
                         "and how many requests are still open.",
                     }
                 ],
@@ -494,6 +500,9 @@ class Management:
             kind, identity = "workflows", run["workflow_definition_id"]
             revisions = {"run": self.pause_context(run), **self.target(kind, identity)[1]}
             context = self.frozen(run)
+            if context.get("expanded_task", context["task"]) != context["task"]:
+                raise RefusedError("This run used saved prompts or agents. Start a new one.")
+            self.refuse_references("task", context["task"])
         elif name == "create":
             if any(
                 identity in (i["id"], i.get("document", {}).get("spec", {}).get("agent_type"))
@@ -517,6 +526,7 @@ class Management:
             elif name == "edit":
                 after = self.draft(name, args, revisions, before)
             else:
+                self.refuse_references("task", args["task"])
                 steps = before["steps"] if kind == "workflows" else [{"agent_type": identity}]
                 agents = {step["agent_type"] for step in steps}
                 context = {
@@ -528,6 +538,9 @@ class Management:
                 if kind == "workflows":
                     context["workflow"] = before
                 before = None
+        if after and kind == "workflows":
+            for step in after["steps"]:
+                self.refuse_references(f"step {step['id']}", step.get("prompt_template") or "")
         plan = {
             "target": f"{kind[:-1]} {identity}",
             "revisions": revisions,
@@ -537,6 +550,14 @@ class Management:
         }
         # As it is saved and shown. Anything that JSON cannot hold is refused here.
         return json.loads(json.dumps(plan))
+
+    def refuse_references(self, where, text):
+        """Studio fills these in at the start, so the owner would not see what runs."""
+        if found := self.studio.catalog.references(text):
+            raise RefusedError(
+                f"The {where} refers to a saved prompt or agent: {', '.join(sorted(set(found)))}. "
+                "Write out what you mean instead."
+            )
 
     def draft(self, name, args, revisions, before=None):
         """The definition that create or edit will save."""

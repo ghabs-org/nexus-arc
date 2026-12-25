@@ -420,3 +420,73 @@ def test_continue_and_retry_need_a_new_request(studio, monkeypatch):
         assert studio.decide(entry, digest="0" * 64)[0] == 400
     assert studio.ask("cancel", **args)["isError"]
     assert len(studio.calls) == 5
+
+
+@BOTH
+def test_references_that_studio_would_fill_in(studio):
+    def prompt(identity, text, **data):
+        return studio.service.catalog.save(
+            "prompts",
+            {"id": identity, "name": identity, "data": {"content": text, **data}},
+        )
+
+    prompt("plan", "Reviewed text", shortcut="p")
+    studio.call("create", **A, name="Writer", instructions="Write")
+    steps = [{"id": "draft", "agent_type": A["id"]}]
+    story = studio.call("create", **W, name="Story", steps=steps)
+    key = {"idempotency_key": secrets.token_hex(12)}
+    for text, token in (
+        ("/plan now", "/plan"),
+        ("Please\n/p", "/p"),
+        ("Ask @reviewer to help", "@reviewer"),
+    ):
+        steps = [{"id": "draft", "agent_type": A["id"], "prompt": text}]
+        for name, args in (
+            ("launch", {**A, **key, "task": text}),
+            ("launch", {**W, **key, "task": text}),
+            ("create", {**W, "id": "ghabs-other", "name": "Other", "steps": steps}),
+            ("edit", {**W, "name": "Story", "steps": steps, "revision": story["revision"]}),
+        ):
+            result = studio.ask(name, **args)
+            assert result["isError"] and token in result["content"][0]["text"]
+    # Ordinary slashes and addresses are not replaced, so they pass and run as shown.
+    text = "Read /srv/plan and docs/plan, write to a@reviewer.test, not /unknown or @nobody. /plan."
+    entry = studio.asked("launch", **A, **key, task=text)
+    run = studio.decide(entry)[1]["run_id"]
+    assert wait(studio.service, {"id": run})["status"] == "completed"
+    assert "Reviewed text" not in str(studio.calls[-1]) and "/srv/plan" in str(studio.calls[-1])
+    # A prompt saved or changed after the request cannot change what runs.
+    entry = studio.asked("launch", **A, task="/later", idempotency_key=secrets.token_hex(12))
+    digest = studio.item(entry)[1]["digest"]
+    prompt("later", "Other text")
+    assert studio.item(entry)[1]["actions"] == ["reject"]
+    assert studio.decide(entry, digest=digest)[1]["status"] == "changed"
+    assert len(studio.calls) == 1
+
+
+@BOTH
+def test_retry_refuses_references(studio, monkeypatch):
+    class Broken:
+        async def check_availability(self):
+            return True
+
+        async def execute_agent(self, context):
+            return AgentResult(success=False, output="", error="failure")
+
+    monkeypatch.setattr(studio.policy, "provider", lambda *a, **kw: Broken())
+    studio.call("create", **A, name="Writer", instructions="Write")
+    studio.call("create", **W, name="Story", steps=[{"id": "draft", "agent_type": A["id"]}])
+    run = studio.call("launch", **W, task="Do /plan", idempotency_key=secrets.token_hex(12))
+    wait(studio.service, run)
+    entry = studio.asked("resume", run_id=run["id"])
+    data = {"content": "Other text"}
+    studio.service.catalog.save("prompts", {"id": "plan", "name": "Plan", "data": data})
+    assert "/plan" in studio.ask("resume", run_id=run["id"])["content"][0]["text"]
+    assert studio.decide(entry)[1]["status"] == "changed"
+    # A run from an earlier version that was filled in already.
+    studio.service.catalog.archive("prompts", "plan", {"revision": 1})
+    path = studio.service._path("yaml-runs", run["id"])
+    state = studio.service._read(path)
+    state["payload"]["expanded_task"] = "Other text"
+    studio.service._write(path, state)
+    assert "saved prompts" in studio.ask("resume", run_id=run["id"])["content"][0]["text"]
