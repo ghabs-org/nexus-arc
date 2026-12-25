@@ -171,17 +171,30 @@ def authenticate(team, token, actor):
     }
 
 
+# Known key formats. "sk-" also occurs inside words, as in ghabs-desk-review-assistant:
+# after a letter or digit it only counts when a long part with a digit in it follows.
+API_KEY = re.compile(
+    r"(?:ghabs_|nxs_)[\w-]{12,}|(?<![A-Za-z0-9])sk-[\w-]{12,}"
+    r"|sk-(?=[\w-]{0,200}(?=[A-Za-z]{0,200}[0-9])[A-Za-z0-9]{12})[\w-]{12,}"
+)
+OWN_ID = re.compile(r"(?:(?:agents|workflows|schedules)[/:])?" + ID["pattern"].strip("^$"))
+
+
 def clean(value):
+    """Hide credentials. IDs of this profile are names, whatever words they contain."""
     if isinstance(value, dict):
         return {
             key: clean(item)
             for key, item in value.items()
-            if not re.search("secret|password|token|authorization|api_key", key, re.I)
+            if OWN_ID.fullmatch(key)
+            or not re.search("secret|password|token|authorization|api_key", key, re.I)
         }
     if isinstance(value, list):
         return [clean(item) for item in value]
     if isinstance(value, str):
-        return _label(re.sub(r"(?:ghabs_|nxs_|sk-)[\w-]{12,}", "[redacted]", value), 32000)
+        if OWN_ID.fullmatch(value):
+            return value
+        return _label(API_KEY.sub("[redacted]", value), 32000)
     return value
 
 
@@ -484,6 +497,12 @@ class Management:
             "status": "started",
         }
         s._write(path, audit)
+        if s.sql_state:
+            # A failure also rolls back the records above, but not the definition files.
+            s.lock.on_transaction_end(
+                committed=lambda: None,
+                rolled_back=lambda: s._write(path, {**audit, "status": "failed"}),
+            )
         try:
             if name == "set_schedule" and args["enabled"]:
                 s._write(s._path("ghabs-schedules", identity), {"key": key, "args": args})

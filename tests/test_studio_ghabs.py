@@ -366,6 +366,83 @@ def test_private_jobs_are_isolated_between_projects(client, team, monkeypatch): 
         ]
 
 
+def test_read_only_start_offers_five_tools(client, team, monkeypatch):  # noqa: F811
+    rpc, _ = client
+    monkeypatch.setenv(PREFIX + "SCOPES", "read")
+    team[1].bindings["ghabs"] = "viewer"
+    for role in ("OWNER", "ATLAS"):
+        monkeypatch.delenv(PREFIX + role + "_DIR")
+    offered = {"studio_status", "inspect", "versions", "validate", "get_run"}
+    assert {tool["name"] for tool in rpc("tools/list")[1]["result"]["tools"]} == offered
+    # The viewer role alone also keeps it read-only.
+    monkeypatch.setenv(PREFIX + "SCOPES", "read write execute destroy")
+    assert {tool["name"] for tool in rpc("tools/list")[1]["result"]["tools"]} == offered
+    team[2].revoked.add("ghabs")
+    assert rpc("tools/list")[0] == 401
+
+
+@pytest.mark.parametrize(
+    "identity", ["ghabs-token-counter", "ghabs-secret-santa", "ghabs-desk-review-assistant"]
+)
+def test_ids_with_credential_words_stay_readable(client, identity):
+    rpc, call = client
+    agent = {"kind": "agents", "id": identity}
+    story = {"kind": "workflows", "id": identity}
+    created = call("create", **agent, name="Desk-Review-Assistant", instructions="Run")
+    steps = [{"id": "desk-review-2026", "agent_type": identity}]
+    call("create", **story, name="Story", steps=steps)
+    status = call("studio_status")
+    assert [i["id"] for i in status["agents"] + status["workflows"]] == [identity] * 2
+    shown = call("inspect", **agent)
+    assert shown["id"] == identity and shown["document"]["spec"]["agent_type"] == identity
+    assert shown["document"]["metadata"]["name"] == "Desk-Review-Assistant"
+    step = call("inspect", **story)["document"]["steps"][0]
+    assert (step["id"], step["agent_type"]) == ("desk-review-2026", identity)
+    version = call("versions", **agent)["items"][0]
+    assert version["document"]["spec"]["agent_type"] == identity
+    assert call("validate", **agent)["valid"] and call("validate", **story)["valid"]
+    args = {**story, "task": "x", "idempotency_key": secrets.token_hex(12)}
+    pending = rpc("tools/call", {"name": "launch", "arguments": args})[1]["result"]
+    revisions = pending["structuredContent"]["revisions"]
+    assert revisions["agents/" + identity] == created["revision"]
+
+
+def test_api_keys_are_hidden_next_to_ids():
+    from nexus.core.studio_ghabs import clean
+
+    for text in (
+        "sk-abcdefghijklmnop",
+        "sk-proj-AbCd1234EfGh5678",
+        "%20sk-Ab12Cd34Ef56Gh78",
+        "\\nsk-ant-api03-AbCd1234EfGh5678",
+        "ghabs_" + "ab12" * 16,
+        "nxs_0123456789ab_" + "x" * 43,
+    ):
+        shown = clean({"ghabs-token-counter": f"ghabs-desk-review-2026-assistant {text}"})
+        assert text[-6:] not in json.dumps(shown)
+        assert "ghabs-desk-review-2026-assistant" in shown["ghabs-token-counter"]
+    assert clean({"api_token": "x", "password": "y"}) == {}
+
+
+@BOTH
+def test_failed_change_is_audited(client, team, monkeypatch):  # noqa: F811
+    rpc, call = client
+    service = team[0]
+
+    def broken(*args, **kwargs):
+        raise OSError("password=fictional-value")
+
+    monkeypatch.setattr(service.workspace_git, "commit", broken)
+    with pytest.raises(AssertionError):
+        call("create", **A, name="Writer", instructions="Run")
+    assert (service.root / "agents" / (A["id"] + ".yaml")).is_file()
+    (audit,) = service.records("ghabs-audit")
+    assert (audit["status"], audit["action"]) == ("failed", "create")
+    assert (audit["resource_id"], audit["project"]) == (A["id"], "sample")
+    assert "fictional-value" not in json.dumps(audit)
+    monkeypatch.undo()
+
+
 def test_referenced_agent_and_missing_dependency(client, team):  # noqa: F811
     rpc, call = client
     service = team[0]

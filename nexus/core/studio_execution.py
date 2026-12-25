@@ -11,6 +11,8 @@ import math
 import re
 from datetime import UTC, datetime
 
+from nexus.core.studio_redaction import redact
+
 _TEXT_FIELDS = {
     "status",
     "previous_status",
@@ -28,24 +30,11 @@ _TEXT_FIELDS = {
     "phase",
     "node_status",
 }
-# A whole header, whatever its scheme, including quoted, escaped and folded forms.
-_HEADER = re.compile(
-    r"""(?i)authorization(?:[\\"']*\s*[:=]|[\\"']+\s*,)\s*[^\r\n]*(?:\r?\n[ \t]+[^\r\n]*)*"""
-)
-_BEARER = re.compile(r"""(?i)bearer(?:[\s:="'\\+]|%20)+[^\s,;"'\\]+""")
-_SECRET = re.compile(
-    r"""(?i)((?:api[_-]?key|token|password|secret)[\\"']*\s*[=:]\s*[\\"']*)[^\s,;&"'\\]+"""
-)
-_URL_AUTH = re.compile(r"(https?://)[^\s/@:]+:[^\s/@]+@", re.I)
 
 
 def _label(value, limit=240):
-    text = _HEADER.sub("Authorization: [redacted]", str(value))
-    text = _BEARER.sub("Bearer [redacted]", text)
-    text = _URL_AUTH.sub(r"\1[redacted]@", text)
-    text = _SECRET.sub(r"\1[redacted]", text)
     # Shorten last: a cut value may no longer look like a credential.
-    return re.sub(r"[\x00-\x1f\x7f]", " ", text)[:limit]
+    return re.sub(r"[\x00-\x1f\x7f]", " ", redact(value))[:limit]
 
 
 def _fields(values):

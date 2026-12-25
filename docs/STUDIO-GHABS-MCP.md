@@ -8,13 +8,53 @@ for this identity. Existing objects and version history with that prefix are in
 scope. Check them before enabling access. Never share a state directory across
 projects or reuse the shared MCP secret, a member session or an owner API token.
 
+**Only the read-only start below is ready to use. Changes and runs are not
+ready:** their approval step does not protect anything on a server where the bots
+share one account. Do not enable `write`, `execute` or `destroy`.
+
+## Read-only start
+
+What it needs:
+
+1. A Nexus identity `ghabs` with access to one project, and the role `viewer` for
+   it in this Studio's team configuration. Studio refuses the owner role.
+2. A new token used for nothing else: `ghabs_` followed by 64 random hex
+   characters. The client keeps the token. Studio gets only the SHA-256 hex digest
+   of the whole token, without a newline.
+3. Three variables in the environment of the Studio service:
+
+   | Variable | Value |
+   |---|---|
+   | `NEXUS_STUDIO_GHABS_TOKEN_SHA256` | The digest |
+   | `NEXUS_STUDIO_GHABS_PROJECT` | The project key of this Studio's team configuration |
+   | `NEXUS_STUDIO_GHABS_SCOPES` | `read` |
+
+4. The four reviewer variables (`..._OWNER_DIR`, `..._OWNER_UID`, `..._ATLAS_DIR`,
+   `..._ATLAS_UID`) stay unset. Nothing can then be approved.
+
+Check the existing definitions first:
+
+- Ghabs can read every agent and workflow whose ID starts with `ghabs-`, with all
+  saved versions. Look through them and rename any that Ghabs should not see.
+- A definition file with an empty `steps:` or `spec:`, whatever its ID, makes
+  `studio_status` fail. Fill in or remove that file.
+
+Studio reads the variables and roles when it starts, so the owner restarts it
+afterwards. For the first test, list the tools. Exactly these five must be
+offered: `studio_status`, `inspect`, `versions`, `validate` and `get_run`. If any
+other tool appears, switch the connection off. Then call `studio_status`.
+
+To switch it off, remove the project access of `ghabs` in Nexus; every request
+checks it. Then remove `NEXUS_STUDIO_GHABS_TOKEN_SHA256` and restart Studio, and
+delete the token from the client.
+
 ## Run the local example
 
 From a clean source checkout with test dependencies, jsonschema and the optional
 MCP SDK installed, run
 
 ```sh
-python -m pytest -o addopts= -q tests/test_studio_ghabs.py tests/test_studio_ghabs_reviews.py
+python -m pytest -o addopts= -q tests/test_studio_ghabs.py tests/test_studio_ghabs_reviews.py tests/test_studio_redaction.py
 ```
 
 The example in `examples/nexus-bot/scripts/ghabs_mcp_demo.py` runs through
@@ -25,7 +65,9 @@ in disposable directories. Never use that automatic review fixture for real work
 The SDK test exercises initialization, discovery, status and session cleanup.
 No bot, existing Studio instance or external provider is needed.
 
-## Owner setup after Atlas review
+## Owner setup for changes and runs (not ready)
+
+This describes the current code for reviewers. Do not follow it on a live Studio.
 
 1. Bind `ghabs` in the team's Nexus ACL and Studio role map. Use viewer for
    discovery, operator for jobs and schedules, builder for authoring and deletion.
@@ -104,7 +146,9 @@ matching requests until removed. Remove them after use, retaining schedule
 enablement files only for the desired lifetime. Capturing a private failed
 checkpoint also requires execute scope and both reviews. Studio audits attempted
 mutations under `ghabs-audit` with action, digest, actor, project, time, outcome and applicable resource and job IDs.
-Review proposals and failed access checks do not create audit records.
+A failed change stays in the audit as `failed`, also with SQL state, where the
+other records are rolled back. Its definition file may still have changed, so
+inspect it. Review proposals and failed access checks do not create audit records.
 
 Use `inspect` and `versions` before `edit`, `activate` or `delete`. These require
 the current revision. Activation restores the selected definition while Studio
@@ -160,9 +204,10 @@ branches, arbitrary tools, connectors, generic grants or self-approval are expos
 Agent calls cannot be suspended mid-provider request. Agent retries need a new
 reviewed launch. Definitions have Studio deletion and version history, without
 a separate archive flag. Schedules support one-time and interval dispatch.
-Run summaries include bounded, best-effort redacted text. Redaction covers whole
-`Authorization` headers of any scheme, bearer values, passwords in URLs and
-common key, token, password and secret assignments. It cannot recognize a bare
-secret without such a marker. Do not include
+Run summaries include bounded, best-effort redacted text. Redaction covers the
+values of `Authorization` and `Cookie` headers, bearer values, passwords in URLs
+and common key, token, password and secret assignments. Other fields on the same
+line stay readable. It cannot recognize a bare secret without such a marker. Do
+not include
 credentials in prompts, definitions or results. The latest 100 matching jobs
 are listed. Other member and operator connections retain their existing policies.
