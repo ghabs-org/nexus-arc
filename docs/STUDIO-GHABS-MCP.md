@@ -45,14 +45,14 @@ What Ghabs can see with the scope `read`:
 
 Check the existing definitions first:
 
-- Values that look like credentials are shown as `[redacted]`. Everything under
-  `env` or `headers` is hidden too. A bare secret in an instruction, without a word
-  such as "password" before it, can't be recognized. Look for these, also in older
-  versions, and replace the secret itself if you find one.
-- A definition file that can't be parsed, or that is a link to another file, is
-  listed by its ID only.
-- A definition file with an empty `steps:` or `spec:`, whatever its ID, makes
-  `studio_status` fail. Fill in or remove that file.
+- **Look for secrets in all definitions and their older versions.** Values after a word
+  such as "password", and everything under `env` or `headers`, are shown as
+  `[redacted]`. So are the usual tokens of GitHub, GitLab, Slack, AWS, Google and
+  Telegram, JWTs and private keys. Any other bare secret can't be recognized. If you
+  find one, replace the secret itself, because older versions keep it.
+- A definition file that can't be read, for example with an empty `steps:` or `spec:`,
+  or that is a link to another file, is listed by its ID as `unreadable`. The other
+  definitions still work.
 
 Studio reads the variables and roles when it starts, so the owner restarts it
 afterwards.
@@ -121,14 +121,17 @@ Rules:
   Ghabs has to ask again.
 - If a part looks like a credential, it is hidden, and the request can only be
   rejected. The same goes for characters that can't be seen.
+- A task or workflow step can't refer to a saved prompt (`/name`) or agent (`@name`),
+  because Studio would only fill in their text at the start. Ghabs is told to write
+  the text out. Paths and addresses are fine.
 - If Studio stops halfway, or can't tell whether something happened, the request
   becomes `uncertain`. It is never repeated. Check the result in Studio and then
   close it in the inbox.
 - Ghabs can cancel and pause its own runs without approval. A pause starts before the
   next step. `continue_run` and `resume` (retry a failed workflow) each need a new
   request.
-- Schedules are not available. One that Ghabs created with an earlier version does
-  not start anymore.
+- Schedules are not available. One that Ghabs created with an earlier version, with a
+  `ghabs-` ID, does not start while the connection is set up.
 - An agent that a workflow, schedule or another resource uses can't be deleted.
 
 Studio keeps every request in `ghabs-requests`. Each request, decision, expiry and
@@ -175,3 +178,5 @@ Studio or external provider is needed.
   and secret fields. It can't recognize a bare secret without such a marker. Don't put
   credentials in instructions, tasks or results.
 - `studio_status` lists the latest 100 runs and 20 requests.
+- Requests are never deleted, also when they are closed. Each can take up to about
+  128 KB, so the stored data grows over time.

@@ -11,6 +11,7 @@
       "changes": [
         "Team administrators can give Ghabs its own read-only MCP connection. Ghabs can read every agent and workflow of its project, but no runs, files or schedules of other people. Studio's execution details and Ghabs results hide sign-in headers, cookies and passwords, and keep the other fields of the same line readable.",
         "Ghabs can ask for changes to its own agents and workflows and for runs. Each one waits in the Approval inbox, where a signed-in owner sees all of it, with before and after for edits, and decides within an hour. Studio carries out an approved request once. API tokens can't approve. This is off by default and must stay off until the bots have their own server account.",
+        "One broken agent or workflow file, for example with an empty steps or spec field, no longer hides all the others. Studio shows it with an error and lists the rest as usual.",
         "Other AI tools can ask Studio for a Quick Build draft through its MCP address. The draft waits in Quick Build for a person to review; nothing is saved or activated. Repeating the same request ID returns the same draft instead of paying for a second one.",
         "Tools that cannot use MCP can ask for a Quick Build draft with a plain web request, and a separate MCP address offers only that. A request ID starts one draft, whichever address it comes in on. Review and activation stay in Studio.",
         "Shared workers record the tokens of every Codex, Claude Code and OpenCode reply again. They had been missing since shared workers took over these calls, so spending and token use looked lower than they were, and monthly limits could not count those calls. Earlier calls stay without a count.",
@@ -28,6 +29,7 @@
         "Changes listed here are not evidence that an existing desktop build or hosted Studio includes them."
       ],
       "evidence": [
+        "nexus/core/studio.py",
         "nexus/core/studio_ghabs_requests.py",
         "tests/test_studio_ghabs_requests.py",
         "tests/studio_ghabs_requests.test.cjs",

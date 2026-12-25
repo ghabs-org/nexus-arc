@@ -159,7 +159,7 @@ class StudioService:
 
         self.model_discovery = ModelDiscovery(self)
         self.closing = False
-        self._parsed_definitions: dict[str, dict] = {}  # by the checksum of the file
+        self._parsed_definitions: dict[tuple, dict] = {}  # by kind and checksum of the file
         self._updated: dict[Path, dict] = {}  # when each record file was updated, by directory
         self.sql_state = None
         state_options = state_options or {}
@@ -534,16 +534,33 @@ class StudioService:
         """One saved definition. A file with known content is not parsed again."""
         content = path.read_bytes()
         revision = hashlib.sha256(content).hexdigest()
-        doc = self._parsed_definitions.get(revision)
+        key = (path.parent.name, revision)
+        doc = self._parsed_definitions.get(key)
         if doc is None:
             doc = yaml.safe_load(content.decode("utf-8"))
             if not isinstance(doc, dict):
                 raise ValueError("Definition must be a mapping")
+            self._check_structure(path.parent.name, doc)
             if len(self._parsed_definitions) >= 1000:
                 self._parsed_definitions.clear()
-            self._parsed_definitions[revision] = doc
+            self._parsed_definitions[key] = doc
         # Callers change what they get
         return {"id": path.stem, "document": copy.deepcopy(doc), "revision": revision}
+
+    @staticmethod
+    def _check_structure(kind: str, doc: dict) -> None:
+        """Refuse a file that would break every list of definitions, such as an empty `spec:`."""
+        from nexus.core.studio_resource_lifecycle import dependencies
+
+        try:
+            if kind == "agents":
+                doc["spec"].keys()
+            dependencies(kind, doc)
+        except (KeyError, TypeError, AttributeError):
+            part = "spec" if kind == "agents" else "steps or graph"
+            raise ValueError(f"This file has an empty or malformed {part}. Correct it") from None
+        except ValueError:
+            pass  # A reference with an invalid ID is reported where it is used
 
     def definitions(self, kind: str) -> list[dict]:
         if kind not in {"agents", "workflows"}:

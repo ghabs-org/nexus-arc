@@ -60,7 +60,7 @@ TOOLS = {
     "studio_status": (
         "read",
         "List all agents and workflows of this project, and your own recent jobs and requests. "
-        "You can change only IDs that start with ghabs-. One without a revision cannot be read.",
+        "You can change only IDs that start with ghabs-.",
         schema({}),
     ),
     "inspect": (
@@ -296,7 +296,7 @@ class Management:
         return [
             item
             if "document" in item and not (folder / f"{item['id']}.yaml").is_symlink()
-            else {"id": item["id"]}
+            else {"id": item["id"], "unreadable": True}
             for item in self.studio.definitions(kind)
         ]
 
@@ -307,7 +307,11 @@ class Management:
 
     def read(self, name, kind, identity):
         s = self.studio
-        item = next(i for i in self.readable(kind) if i["id"] == identity and "document" in i)
+        item = next(i for i in self.readable(kind) if i["id"] == identity)
+        if "document" not in item:
+            if name == "inspect":
+                return item
+            raise RefusedError("This definition cannot be read. Its file has to be corrected.")
         if name == "inspect":
             return {k: item[k] for k in ("id", "revision", "document")}
         if name == "versions":
@@ -464,7 +468,10 @@ class Management:
         if name == "studio_status":
             return {
                 **{
-                    k: [{"id": i["id"], "revision": i.get("revision")} for i in self.readable(k)]
+                    k: [
+                        {key: i[key] for key in ("id", "revision", "unreadable") if key in i}
+                        for i in self.readable(k)
+                    ]
                     for k in ("agents", "workflows")
                 },
                 "runs": [self.summary(r) for r in s.records("runs", limit=100, keep=self.owned)],

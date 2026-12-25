@@ -548,7 +548,7 @@ def test_read_scope_covers_the_project_and_nothing_else(client, team, monkeypatc
     )
 
     outside = service.root / "settings.yaml"
-    outside.write_text("database: fictional-value\n")
+    outside.write_text("spec: {agent_type: linked, purpose: fictional-value}\n")
     (service.root / "agents" / "linked.yaml").symlink_to(outside)
 
     def refused(name, /, **args):
@@ -559,7 +559,7 @@ def test_read_scope_covers_the_project_and_nothing_else(client, team, monkeypatc
     status = call("studio_status")
     assert set(status) == {"agents", "workflows", "runs", "requests"}
     assert status["runs"] == status["requests"] == []
-    revisions = {i["id"]: i["revision"] for i in status["agents"]}
+    revisions = {i["id"]: i.get("revision") for i in status["agents"]}
     assert set(revisions) == {"broken", "desk-editor", "legacy", "linked", "reviewer"}
     assert revisions["desk-editor"] == agent["revision"]
     assert revisions["broken"] is None and revisions["linked"] is None
@@ -572,8 +572,13 @@ def test_read_scope_covers_the_project_and_nothing_else(client, team, monkeypatc
             assert "fictional-value" not in json.dumps(call(tool, **target))
     assert call("validate", kind="agents", id="desk-editor")["valid"]
     assert call("validate", kind="workflows", id="graph")["valid"]
-    for identity in ("broken", "linked", "missing", "../settings", "settings"):
+    for identity in ("broken", "linked"):
+        entry = {"id": identity, "unreadable": True}
+        assert entry in status["agents"]
+        assert call("inspect", kind="agents", id=identity) == entry
+    for identity in ("missing", "../settings", "settings"):
         assert refused("inspect", kind="agents", id=identity)
+    for identity in ("broken", "linked", "missing", "../settings", "settings"):
         assert refused("versions", kind="agents", id=identity)
     assert refused("get_run", run_id=run["id"])
     # A member opened the versions while it was a link, which then became a real file.
@@ -621,3 +626,37 @@ def test_long_text_with_key_starts_is_quick(piece):
     started = time.process_time()
     clean(piece * (100_000 // len(piece)), shorten=False)
     assert time.process_time() - started < 5
+
+
+@pytest.mark.parametrize(
+    "kind,content",
+    [("agents", "spec:"), ("agents", "metadata: {name: X}"), ("agents", "spec: text")]
+    + [("agents", "spec: {agent_type: x, " + f + ": }") for f in ("skill_ids", "tools", "tool_ids")]
+    + [("agents", ""), ("agents", "[1"), ("agents", "spec: {tool_ids: [1]}")]
+    + [
+        ("workflows", f"metadata: {{name: X}}\nsteps: {v}")
+        for v in ("", "text", "[text]", "[{id: a}]")
+    ]
+    + [("workflows", f"graph: {{nodes: {v}}}") for v in ("", "text", "[text]")],
+)
+def test_a_broken_definition_does_not_block_others(client, team, kind, content):  # noqa: F811
+    _, call = client
+    service, request = team[0], team[3]
+    call("create", **A, name="Writer", instructions="Write")
+    call("create", **W, name="Story", steps=[{"id": "draft", "agent_type": A["id"]}])
+    # One that others refer to, and one that nobody uses.
+    steps = [{"id": "a", "agent_type": "broken"}]
+    service.save_definition("workflows", {"name": "Uses it", "steps": steps})
+    (service.root / kind / "broken.yaml").write_text(content)
+    status = call("studio_status")
+    assert {"id": "broken", "unreadable": True} in status[kind]
+    good = [i["id"] for i in status["agents"] + status["workflows"] if "revision" in i]
+    assert good == ["ghabs-writer", "reviewer", "ghabs-story", "uses-it"]
+    assert call("inspect", kind=kind, id="broken") == {"id": "broken", "unreadable": True}
+    assert call("inspect", **A)["document"] and call("inspect", **W)["document"]
+    # The same request of the Studio page.
+    code, body = request("/api/" + kind, user="alice")
+    assert code == 200 and len(body["items"]) == 3
+    assert "error" in next(i for i in body["items"] if i["id"] == "broken")
+    run = call("launch", **W, task="x", idempotency_key=secrets.token_hex(12))
+    assert wait(service, run)["status"] == "completed"

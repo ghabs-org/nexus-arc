@@ -42,6 +42,8 @@ class StudioVersions:
         )
         if not current:
             raise FileNotFoundError("Definition not found")
+        if "error" in current:
+            raise ValueError(current["error"])
         with self.studio.lock:
             self.remember(kind, current)
             return {
