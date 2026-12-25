@@ -38,7 +38,7 @@ def refusal_reason(*accounts: str | None) -> str | None:
         if not allowed:
             return f"{setting} lists no account IDs"
         if identity not in allowed:
-            return f"account {account} is not in {setting}"
+            return f"the account is not in {setting}"
     return None
 
 

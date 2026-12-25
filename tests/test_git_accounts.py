@@ -149,6 +149,7 @@ def test_comment_from_another_account_is_ignored(payload):
     line = str(delivery.logger.mock_calls)
     assert "Implementation Complete" not in line
     assert "Text of the issue" not in line
+    assert f"github:{OTHER}" not in line
 
 
 @pytest.mark.parametrize("author", [ALLOWED, OTHER])
