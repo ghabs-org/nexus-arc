@@ -232,6 +232,10 @@ class StudioSchedules:
                 event_path = self.studio._path("schedule-occurrences", occurrence["id"])
                 self.studio._write(event_path, occurrence)
                 try:
+                    from nexus.core.studio_ghabs import own_schedule
+
+                    if own_schedule(self.studio.team, item):
+                        raise PermissionError("Ghabs cannot use schedules")
                     run = self.studio.operations.launch_target(
                         data, data["task"], item.get("owner_id")
                     )
