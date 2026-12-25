@@ -6,6 +6,7 @@ shown with. If Studio stops halfway, it becomes "uncertain" and is never repeate
 """
 
 import json
+import re
 import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -58,11 +59,37 @@ def _texts(value):
         yield value
 
 
+# The Unicode names say which other characters draw nothing. Python's unicodedata has no
+# table for the property Default_Ignorable_Code_Point, which means the same.
+_BLANK = re.compile("VARIATION SELECTOR|FILLER|JOINER|INHERENT|BLANK")
+_EMOJI = {"So", "Sm", "Sk"}
+
+
+def _in_emoji(text, at):
+    """One emoji selector after a symbol, or one joiner between two symbols."""
+    before, after = text[at - 1 : at], text[at + 1 : at + 2]
+    if text[at] == "\ufe0f":
+        if before and before in "0123456789#*":
+            return after == "\u20e3"
+        return before > "\x7f" and unicodedata.category(before) in _EMOJI
+    if text[at] != "\u200d" or not after or unicodedata.category(after) != "So":
+        return False
+    if before == "\ufe0f":
+        return _in_emoji(text, at - 1)
+    return before > "\x7f" and unicodedata.category(before) in _EMOJI
+
+
 def _unseen(text):
-    """Control and direction characters can make a text look different from what it is."""
+    """Characters that show nothing, or make a text look different from what it is."""
     return any(
-        unicodedata.category(c) in {"Cc", "Cf", "Co", "Cs", "Cn"} and c not in "\n\r\t\u200d"
-        for c in text
+        (
+            unicodedata.category(c) in {"Cc", "Cf", "Co", "Cs", "Cn", "Zl", "Zp"}
+            and c not in "\n\r\t"
+            or _BLANK.search(unicodedata.name(c, ""))
+        )
+        and not _in_emoji(text, at)
+        for at, c in enumerate(text)
+        if c > "\x7e" or c < " "
     )
 
 

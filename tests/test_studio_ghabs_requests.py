@@ -312,6 +312,35 @@ def test_hidden_content_cannot_be_approved(studio, text):
     assert studio.decide(entry, "reject")[1]["status"] == "rejected"
 
 
+def test_every_invisible_character_is_found():
+    # Default_Ignorable_Code_Point in Unicode, and others that show nothing.
+    ranges = "ad 34f 61c 115f-1160 17b4-17b5 180b-180f 200b-200f 202a-202e 2060-206f 3164 "
+    ranges += "fe00-fe0f feff ffa0 fff0-fff8 1bca0-1bca3 1d173-1d17a e0000-e0fff "
+    ranges += "2028 2029 2800 0-8 b c e-1f 7f-9f"
+    for part in ranges.split():
+        first, _, last = part.partition("-")
+        for number in range(int(first, 16), int(last or first, 16) + 1):
+            assert requests._unseen(f"a{chr(number)}b"), hex(number)
+            assert requests._unseen(f"\u2764{chr(number) * 2}b"), hex(number)
+    for text in (
+        "\ufe0f",
+        "\u200d",
+        "1\ufe0f",
+        "=\ufe0f",
+        "\u2764\ufe0f\ufe0f",
+        "\u2764\u200d\u200d\U0001f525",
+    ):
+        assert requests._unseen(text), ascii(text)
+    for text in (
+        "Plain text\r\n\twith tabs, 1 < 2 = ok",
+        "caf\u00e9 cafe\u0301 \u00a0 \u4f60\u597d \u0645\u0631\u062d\u0628\u0627 \u0928\u092e\u0938\u094d\u0924\u0947",
+        "\u2764\ufe0f \u2600\ufe0f 1\ufe0f\u20e3 \u2194\ufe0f \U0001f44d\U0001f3fd",
+        "\u2764\ufe0f\u200d\U0001f525",
+        "\U0001f468\u200d\U0001f469\u200d\U0001f467 \U0001f937\U0001f3fd\u200d\u2640\ufe0f",
+    ):
+        assert not requests._unseen(text), ascii(text)
+
+
 @BOTH
 def test_limits_on_open_and_large_requests(studio):
     assert studio.ask("create", **A, name="Writer", instructions="x" * 140_000)["isError"]
