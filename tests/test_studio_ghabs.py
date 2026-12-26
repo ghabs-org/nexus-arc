@@ -31,6 +31,7 @@ def client(team, monkeypatch):  # noqa: F811
     policy.bindings["ghabs"] = "builder"
     token = "ghabs_" + secrets.token_hex(32)
     monkeypatch.setenv(PREFIX + "TOKEN_SHA256", hashlib.sha256(token.encode()).hexdigest())
+    monkeypatch.setenv(PREFIX + "GAB_NEXUS_ID", "owner")
     monkeypatch.setenv(PREFIX + "PROJECT", "sample")
     monkeypatch.setenv(PREFIX + "SCOPES", "read write execute destroy")
     monkeypatch.setenv(PREFIX + "CHANGES", "on")
@@ -59,7 +60,7 @@ def client(team, monkeypatch):  # noqa: F811
         status, done = request(item + "/review", decision, user="owner")
         assert (status, done.get("status")) == (200, "done"), (done, shown["detail"]["problem"])
         if "run_id" in done:
-            return call("get_run", run_id=done["run_id"])
+            return call("get_run", run_id=done["run_id"], project=policy.project_key)
         return {"id": args["id"], **done}
 
     return rpc, call
@@ -271,13 +272,14 @@ def test_pause_does_not_decide_next_gate(client, team, monkeypatch):  # noqa: F8
     assert len(calls) == 1
 
 
-def test_bot_demo(client, team):  # noqa: F811
+def test_bot_demo(client, team, monkeypatch):  # noqa: F811
     import runpy
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
     demo = runpy.run_path(str(root / "examples/nexus-bot/scripts/ghabs_mcp_demo.py"))
-    run = demo["story"](client[1])
+    monkeypatch.setenv(PREFIX + "PROJECT_ACCESS", "on")
+    run = demo["story"](client[1], "sample")
     assert wait(team[0], run)["status"] == "completed"
     assert [c.agent_name for c in team[4]] == ["ghabs-author", "ghabs-author"]
 
@@ -557,7 +559,8 @@ def test_read_scope_covers_the_project_and_nothing_else(client, team, monkeypatc
         return "error" in body or body["result"]["isError"]
 
     status = call("studio_status")
-    assert set(status) == {"agents", "workflows", "runs", "requests"}
+    assert set(status) == {"agents", "workflows", "runs", "requests", "project", "project_access"}
+    assert status["project"] == "sample" and not status["project_access"]
     assert status["runs"] == status["requests"] == []
     revisions = {i["id"]: i.get("revision") for i in status["agents"]}
     assert set(revisions) == {"broken", "desk-editor", "legacy", "linked", "reviewer"}

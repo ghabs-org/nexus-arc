@@ -425,7 +425,8 @@ def test_no_schedules(studio, monkeypatch):
 
 
 @BOTH
-def test_continue_and_retry_need_a_new_request(studio, monkeypatch):
+@pytest.mark.parametrize("project_access", [False, True])
+def test_continue_and_retry_need_a_new_request(studio, monkeypatch, project_access):
     import asyncio
     import threading
 
@@ -444,27 +445,51 @@ def test_continue_and_retry_need_a_new_request(studio, monkeypatch):
 
     fake.execute_agent = blocked
     monkeypatch.setattr(studio.policy, "provider", lambda *a, **kw: fake)
-    studio.call("create", **A, name="Writer", instructions="Run")
-    steps = [{"id": i, "agent_type": A["id"], "prompt": f"Do {i}"} for i in ("one", "two", "three")]
-    studio.call("create", **W, name="Story", steps=steps)
-    run = studio.call("launch", **W, task="Fable", idempotency_key=secrets.token_hex(12))
-    args = {"run_id": run["id"]}
+    agent, workflow, project = A, W, {}
+    if project_access:
+        monkeypatch.setenv(PREFIX + "PROJECT_ACCESS", "on")
+        project = {"project": "sample"}
+        agent = {**A, **project, "id": "Desk_writer"}
+        workflow = {**W, **project, "id": "Story_1"}
+    studio.call("create", **agent, name="Writer", instructions="Run")
+    steps = [
+        {"id": i, "agent_type": agent["id"], "prompt": f"Do {i}"} for i in ("one", "two", "three")
+    ]
+    studio.call("create", **workflow, name="Story", steps=steps)
+    run = studio.call("launch", **workflow, task="Fable", idempotency_key=secrets.token_hex(12))
+    args = {"run_id": run["id"], **project}
+
+    def request_control(action):
+        if project_access:
+            assert studio.ask(action, **{**args, "project": "other"})["isError"]
+            with monkeypatch.context() as legacy:
+                legacy.delenv(PREFIX + "PROJECT_ACCESS")
+                assert studio.ask(action, run_id=run["id"])["isError"]
+                # Check the snapshot independently of the current definition's ID.
+                with pytest.raises(PermissionError):
+                    requests.own_profile(studio.service).pause_context(
+                        studio.service.run(run["id"])
+                    )
+        return studio.asked(action, **args)
+
     path = studio.service._path("yaml-runs", run["id"])
     for i in range(2):
         try:
             assert starts[i].wait(5)
-            # Pausing happens at once.
-            assert studio.call("pause", **args)["pause_requested"]
+            pause = studio.asked("pause", **args)
+            assert not studio.service.run(run["id"]).get("pause_requested")
+            assert studio.decide(pause)[1]["status"] == "done"
+            assert studio.events(pause) == ["approved", "done", "requested"]
         finally:
             releases[i].set()
         assert wait(studio.service, run)["operator_paused"]
-        entry = studio.asked("continue_run", **args)
+        entry = request_control("continue_run")
         context = studio.item(entry)[1]["detail"]["request"]["context"]
         assert context["task"] == "Fable" and len(context["results_so_far"]) == i + 1
         assert [s["prompt_template"] for s in context["workflow"]["steps"]] == [
             *("Do one", "Do two", "Do three")
         ]
-        assert context["agents"][A["id"]]["purpose"] == "Run"
+        assert context["agents"][agent["id"]]["purpose"] == "Run"
         # The approval covers the state that was shown.
         state = studio.service._read(path)
         studio.service._write(path, {**state, "outputs": {"step-1": "changed"}})
@@ -473,7 +498,7 @@ def test_continue_and_retry_need_a_new_request(studio, monkeypatch):
         assert studio.decide(entry)[1]["status"] == "done"
     assert wait(studio.service, run)["status"] == "failed"
     for _ in range(2):
-        entry = studio.asked("resume", **args)
+        entry = request_control("resume")
         assert studio.decide(entry)[1]["run_id"] == run["id"]
         assert wait(studio.service, run)["status"] == "failed"
         # The same failure again needs another approval.
@@ -550,3 +575,216 @@ def test_retry_refuses_references(studio, monkeypatch):
     state["payload"]["expanded_task"] = "Other text"
     studio.service._write(path, state)
     assert "saved prompts" in studio.ask("resume", run_id=run["id"])["content"][0]["text"]
+
+
+@BOTH
+def test_explicit_project_and_pinned_reviewer(studio, monkeypatch):
+    monkeypatch.setenv(PREFIX + "PROJECT_ACCESS", "on")
+    target = {"kind": "agents", "id": "reviewer", "project": "sample"}
+    for project in ({}, {"project": "other"}):
+        assert studio.ask("studio_status", **project)["isError"]
+        assert studio.ask("inspect", kind="agents", id="reviewer", **project)["isError"]
+    status = studio.call("studio_status", project="sample")
+    assert status["project"] == "sample" and status["project_access"]
+    first = studio.call("inspect", **target)
+    edit = dict(**target, name="Reviewer", revision=first["revision"], instructions="Check")
+    assert studio.ask("edit", **{**edit, "project": "other"})["isError"]
+    pending = studio.asked("edit", **edit)
+    assert studio.asked("edit", **edit) == pending
+    digest = studio.item(pending)[1]["digest"]
+    studio.policy.bindings["alice"] = "owner"
+    assert studio.item(pending, user="alice")[0] == 404
+    assert studio.decide(pending, user="alice", digest=digest)[0] == 403
+    monkeypatch.delenv(PREFIX + "GAB_NEXUS_ID")
+    assert studio.decide(pending, digest=digest)[0] == 403
+    monkeypatch.setenv(PREFIX + "GAB_NEXUS_ID", "owner")
+    monkeypatch.setattr(studio.policy, "project_key", "other")
+    monkeypatch.setattr(studio.manager, "has_project_access", lambda *args: True)
+    monkeypatch.setenv(PREFIX + "PROJECT", "other")
+    assert studio.call("studio_status", project="other")["requests"] == []
+    assert studio.item(pending)[0] == 404
+    assert studio.decide(pending, digest=digest)[0] == 403
+    monkeypatch.setattr(studio.policy, "project_key", "sample")
+    monkeypatch.setenv(PREFIX + "PROJECT", "sample")
+    done = studio.decide(pending, digest=digest)[1]
+    assert done["status"] == "done"
+    assert studio.decide(pending, digest=digest)[0] == 400
+    assert studio.events(pending) == ["approved", "done", "requested"]
+    assert studio.call("versions", **target)["items"]
+    studio.call("activate", **target, revision=done["revision"], version=first["revision"])
+    assert studio.call("inspect", **target)["document"] == first["document"]
+
+
+@BOTH
+def test_project_graph_launch_and_cancel(studio, monkeypatch):
+    monkeypatch.setenv(PREFIX + "PROJECT_ACCESS", "on")
+    target = {"project": "sample", "kind": "workflows", "id": "review-flow"}
+    graph = {
+        "nodes": [
+            {"id": "review", "name": "Review", "agent_id": "reviewer", "prompt": "{task}"},
+            {"id": "gate", "name": "Gate", "kind": "approval"},
+        ],
+        "edges": [{"source": "START", "target": "review"}, {"source": "review", "target": "gate"}],
+    }
+    studio.call("create", **target, name="Review", graph=graph)
+    assert studio.call("validate", **target)["valid"]
+    launch = dict(**target, task="Read", idempotency_key=secrets.token_hex(12))
+    entry = studio.asked("launch", **launch)
+    assert "reviewer" in studio.item(entry)[1]["detail"]["request"]["context"]["agents"]
+    agent = studio.call("inspect", project="sample", kind="agents", id="reviewer")
+    studio.call(
+        "edit",
+        project="sample",
+        kind="agents",
+        id="reviewer",
+        name="Reviewer",
+        instructions="Different",
+        revision=agent["revision"],
+    )
+    assert studio.decide(entry)[1]["status"] == "changed"
+    assert not studio.calls
+    launch["idempotency_key"] = secrets.token_hex(12)
+    run = studio.call("launch", **launch)
+    assert wait(studio.service, run)["status"] == "waiting"
+    assert studio.calls[0].metadata["worker_tools"] == "none"
+    args = {"project": "sample", "run_id": run["id"]}
+    for action in ("resume", "pause", "continue_run"):
+        assert studio.ask(action, **args)["isError"]
+    assert studio.ask("cancel", **{**args, "project": "other"})["isError"]
+    entry = studio.asked("cancel", **args)
+    assert studio.asked("cancel", **args) == entry
+    assert studio.service.run(run["id"])["status"] == "waiting"
+    studio.service._update_run(run["id"], pause_generation=1)
+    assert studio.decide(entry)[1]["status"] == "changed"
+    assert studio.service.run(run["id"])["status"] == "waiting"
+    entry = studio.asked("cancel", **args)
+    assert studio.decide(entry)[1]["status"] == "done"
+    assert studio.events(entry) == ["approved", "done", "requested"]
+    assert wait(studio.service, run)["status"] == "cancelled"
+
+
+def test_structured_workflow_and_scheduled_dependency(studio, monkeypatch):
+    monkeypatch.setenv(PREFIX + "PROJECT_ACCESS", "on")
+    target = {"project": "sample", "kind": "workflows", "id": "structured"}
+    node = {"id": "check", "name": "Check", "kind": "agent", "agent_id": "reviewer"}
+    graph = {"version": 2, "nodes": [node], "edges": []}
+    first = studio.call("create", **target, name="Check", graph=graph)
+    assert studio.call("validate", **target)["valid"]
+    edit = dict(**target, name="Again", revision=first["revision"])
+    for extra in ({"retries": 1}, {"kind": "tool"}, {"external_agent_id": "remote"}):
+        assert studio.ask("edit", **edit, graph={**graph, "nodes": [{**node, **extra}]})["isError"]
+    studio.call("edit", **edit, graph=graph)
+    agent = {"project": "sample", "kind": "agents", "id": "reviewer"}
+    revision = studio.call("inspect", **agent)["revision"]
+    pending = studio.asked("edit", **agent, revision=revision, name="Check", instructions="Review")
+    studio.service.catalog.save(
+        "schedules",
+        {
+            "name": "Future",
+            "requester_nexus_id": "alice",
+            "data": {
+                "target_kind": "workflow",
+                "target_id": "structured",
+                "task": "Check",
+                "run_at": "2099-12-01T10:00:00Z",
+                "interval_seconds": 0,
+                "enabled": False,
+            },
+        },
+    )
+    assert studio.decide(pending)[1]["status"] == "changed"
+    assert studio.call("inspect", **agent)["revision"] == revision
+
+
+@BOTH
+@pytest.mark.parametrize("version", [1, 2])
+def test_review_graph_retry(studio, monkeypatch, version):
+    monkeypatch.setenv(PREFIX + "PROJECT_ACCESS", "on")
+    target = {"project": "sample", "kind": "workflows", "id": "local"}
+    first = {"id": "wait", "name": "Wait", "kind": "delay", "delay_seconds": 0}
+    last = {
+        "id": "review",
+        "name": "Review",
+        "kind": "agent",
+        "agent_id": "reviewer",
+        "prompt": "{task}",
+    }
+    graph = {"nodes": [first, last]}
+    if version == 2:
+        graph["version"] = 2
+        last["depends_on"] = ["wait"]
+    else:
+        graph["edges"] = [
+            {"source": "START", "target": "wait"},
+            {"source": "wait", "target": "review"},
+        ]
+    studio.call("create", **target, name="Local", graph=graph)
+    provider = studio.policy.provider("codex", {})
+
+    async def fail(context):
+        return AgentResult(success=False, output="", error="Synthetic failure")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(provider, "execute_agent", fail)
+        broken.setattr(studio.policy, "provider", lambda *a, **kw: provider)
+        run = studio.call("launch", **target, task="Read", idempotency_key=secrets.token_hex(12))
+        assert wait(studio.service, run)["status"] == "failed"
+    args = {"project": "sample", "run_id": run["id"]}
+    path = studio.service._path("graph-runs", run["id"])
+    if version == 2:
+        assert studio.ask("resume", **args)["isError"]
+        # Simulate interruption before the runtime records its terminal outcome.
+        interrupted = studio.service._read(path)
+        assert interrupted.pop("outcome")["status"] == "failed"
+        studio.service._write(path, interrupted)
+        studio.service._update_run(run["id"], status="interrupted")
+    assert studio.ask("resume", **{**args, "project": "other"})["isError"]
+    with monkeypatch.context() as legacy:
+        legacy.delenv(PREFIX + "PROJECT_ACCESS")
+        assert studio.ask("resume", **args)["isError"]
+    state = studio.service._read(path)
+    changed = json.loads(json.dumps(state))
+    changed["payload"]["agent_snapshots"]["reviewer"]["purpose"] = "Unreviewed"
+    studio.service._write(path, changed)
+    assert studio.ask("resume", **args)["isError"]
+    studio.service._write(path, {**state, "outputs": {"wait": "password=fictional-value"}})
+    blocked = studio.asked("resume", **args)
+    assert studio.item(blocked)[1]["actions"] == ["reject"]
+    assert "fictional-value" not in json.dumps(studio.item(blocked)[1])
+    assert studio.decide(blocked, "reject")[1]["status"] == "rejected"
+    studio.service._write(path, state)
+    entry = studio.asked("resume", **args)
+    assert studio.asked("resume", **args) == entry
+    shown = studio.item(entry)[1]["detail"]["request"]["context"]
+    assert set(shown["agents"]) == {"reviewer"}
+    state = studio.service._read(path)
+    studio.service._write(path, {**state, "outputs": {"wait": "changed"}})
+    assert studio.decide(entry)[1]["status"] == "changed"
+    assert not studio.calls
+    studio.service._write(path, state)
+    entry = studio.asked("resume", **args)
+    assert studio.decide(entry)[1]["status"] == "done"
+    assert wait(studio.service, run)["status"] == "completed", studio.service.run(run["id"]).get(
+        "error"
+    )
+    assert studio.events(entry) == ["approved", "done", "requested"]
+    assert studio.decide(entry, digest="0" * 64)[0] == 400
+    assert len(studio.calls) == 1
+
+
+def test_project_ordered_step_fields(studio, monkeypatch):
+    monkeypatch.setenv(PREFIX + "PROJECT_ACCESS", "on")
+    target = {"project": "sample", "kind": "workflows", "id": "ordered"}
+    step = {
+        "id": "check",
+        "agent_type": "reviewer",
+        "name": "Check",
+        "description": "Review",
+        "prompt_template": "Read {task}",
+    }
+    for extra in ({"tools": ["shell"]}, {"retry": 1}, {"prompt": "Other"}):
+        assert studio.ask("create", **target, name="Review", steps=[{**step, **extra}])["isError"]
+    studio.call("create", **target, name="Review", steps=[step])
+    assert studio.call("inspect", **target)["document"]["steps"] == [step]
+    run = studio.call("launch", **target, task="Sample", idempotency_key=secrets.token_hex(12))
+    assert wait(studio.service, run)["status"] == "completed"

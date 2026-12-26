@@ -1,6 +1,6 @@
 """Opt-in team MCP profile. No delegation, generic catalog writes or approval tools.
 
-Reading, cancelling and pausing happen at once. Everything else becomes a request that
+Only reads happen at once. Everything else becomes a request that
 the workspace owner decides in Studio, see studio_ghabs_requests.
 """
 
@@ -9,8 +9,6 @@ import hmac
 import json
 import os
 import re
-import uuid
-from datetime import UTC, datetime
 
 from nexus.core.studio_a2a_server import A2AError
 from nexus.core.studio_agent_settings import default_agent_card
@@ -42,7 +40,7 @@ STEP = schema(
     ["id", "agent_type"],
 )
 TARGET = {"kind": KIND, "id": ID}
-# Reading covers the whole project. Everything else stays with this profile's own IDs.
+# The default profile can read all IDs. Project access also expands reviewed targets.
 READ_TARGET = {"kind": KIND, "id": {**TEXT, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}$"}}
 BODY = {
     **TARGET,
@@ -60,7 +58,7 @@ TOOLS = {
     "studio_status": (
         "read",
         "List all agents and workflows of this project, and your own recent jobs and requests. "
-        "You can change only IDs that start with ghabs-.",
+        "Check project and project_access before requesting changes.",
         schema({}),
     ),
     "inspect": (
@@ -80,7 +78,7 @@ TOOLS = {
     ),
     "create": (
         "write",
-        "Create an agent with instructions or ordered workflow steps. agent_type is the agent ID. Use {result} for the previous output."
+        "Create an agent or workflow. Use agent_type for ordered steps, or graph when offered."
         + ASKS,
         schema(BODY, ["kind", "id", "name"]),
     ),
@@ -114,11 +112,11 @@ TOOLS = {
     "get_run": ("read", "Read status, output and failure of your own job.", schema(RUN)),
     "pause": (
         "execute",
-        "Pause your own workflow run before its next step. Happens at once.",
+        "Pause your own workflow run before its next step. " + ASKS,
         schema(RUN),
     ),
     "continue_run": ("execute", "Continue your own run after your pause." + ASKS, schema(RUN)),
-    "cancel": ("execute", "Cancel your own job. Happens at once.", schema(RUN)),
+    "cancel": ("execute", "Cancel your own job. " + ASKS, schema(RUN)),
     "resume": (
         "execute",
         "Retry the unfinished steps of your own failed workflow run." + ASKS,
@@ -233,10 +231,39 @@ class RefusedError(ValueError):
     """A refusal whose text Ghabs may read."""
 
 
+def tool_schema(spec, project_access):
+    fields = {**spec["properties"], "project": TEXT}
+    required = list(spec["required"])
+    if project_access:
+        required.append("project")
+        if "kind" in fields:
+            fields.update(READ_TARGET)
+        if "steps" in fields:
+            step = {
+                **STEP,
+                "properties": {
+                    **STEP["properties"],
+                    "agent_type": READ_TARGET["id"],
+                    "name": TEXT,
+                    "description": {"type": "string"},
+                    "prompt_template": TEXT,
+                },
+            }
+            fields.update(
+                steps={**fields["steps"], "items": step},
+                graph={"type": "object"},
+                effort=TEXT,
+                timeout_seconds={"type": "integer", "minimum": 1, "maximum": 3600},
+            )
+    return schema(fields, required)
+
+
 class Management:
     def __init__(self, studio, actor):
         self.studio, self.actor = studio, actor
         self.project = studio.team.project_key
+        self.project_access = os.getenv(PREFIX + "PROJECT_ACCESS") == "on"
+        self.identity = READ_TARGET["id"] if self.project_access else ID
         scopes = os.getenv(PREFIX + "SCOPES", "read").split()
         minimum = {
             "read": "viewer",
@@ -245,10 +272,17 @@ class Management:
             "execute": "operator",
         }
         self.tools = {
-            name: {"name": name, "description": description, "inputSchema": spec}
+            name: {
+                "name": name,
+                "description": description,
+                "inputSchema": tool_schema(spec, self.project_access),
+            }
             for name, (scope, description, spec) in TOOLS.items()
             if scope in scopes
-            and (scope == "read" or os.getenv(PREFIX + "CHANGES") == "on")
+            and (
+                scope == "read"
+                or (os.getenv(PREFIX + "CHANGES") == "on" and os.getenv(PREFIX + "GAB_NEXUS_ID"))
+            )
             and ROLES[actor["role"]] >= ROLES[minimum[scope]]
         }
 
@@ -263,6 +297,7 @@ class Management:
             raise A2AError(-32602, "Tool not available")
         try:
             _validate({}, self.tools[name]["inputSchema"], args)
+            self.check_project(args)
             with self.studio.lock:
                 # Line breaks and long texts stay, or an edit based on this would lose them.
                 exact = name in {"inspect", "versions"}
@@ -286,6 +321,12 @@ class Management:
                     }
                 ],
             }
+
+    def check_project(self, args):
+        if args.get("project", self.project) != self.project or (
+            self.project_access and "project" not in args
+        ):
+            raise PermissionError
 
     def readable(self, kind):
         """All definitions of the project. Studio has no private ones: every member sees them.
@@ -316,7 +357,7 @@ class Management:
             return {k: item[k] for k in ("id", "revision", "document")}
         if name == "versions":
             return self.versions(kind, identity)
-        if re.fullmatch(ID["pattern"], identity):
+        if not self.project_access and re.fullmatch(ID["pattern"], identity):
             self.target(kind, identity)
         try:
             if kind == "workflows":
@@ -337,9 +378,9 @@ class Management:
             return {"valid": False, "errors": ["Not valid. Open it in Studio for the reason."]}
 
     def target(self, kind, identity, *, allow_broken=False):
-        if not re.fullmatch(ID["pattern"], identity):
+        if not re.fullmatch(self.identity["pattern"], identity):
             raise PermissionError
-        item = next(i for i in self.studio.definitions(kind) if i["id"] == identity)
+        item = next(i for i in self.readable(kind) if i["id"] == identity)
         doc = item["document"]
         revisions = {kind + "/" + identity: item["revision"]}
         self.check_document(kind, identity, doc, revisions, allow_broken=allow_broken)
@@ -348,6 +389,8 @@ class Management:
     def check_document(self, kind, identity, doc, revisions, *, allow_broken=False):
         if kind == "agents":
             spec = doc["spec"]
+            if spec.get("max_retries", 0):
+                raise PermissionError
             if spec["agent_type"] != identity or set(spec) - {
                 "agent_type",
                 "purpose",
@@ -356,6 +399,8 @@ class Management:
                 "max_retries",
                 "timeout_seconds",
                 "agent_card",
+                "effort",
+                "guardrails",
             }:
                 raise PermissionError
             if (
@@ -367,15 +412,80 @@ class Management:
             ):
                 raise PermissionError
         else:
-            if "graph" in doc or not doc["steps"]:
-                raise PermissionError
-            for step in doc["steps"]:
-                if set(step) - {"id", "agent_type", "prompt_template", "require_human_approval"}:
+            if "graph" in doc:
+                if not self.project_access:
                     raise PermissionError
-                if not re.fullmatch(ID["pattern"], step["agent_type"]):
+                self.check_graph(doc["graph"], revisions, allow_broken)
+                return
+            if not doc["steps"]:
+                raise PermissionError
+            allowed = {"id", "agent_type", "prompt_template", "require_human_approval"}
+            if self.project_access:
+                allowed.update({"name", "description"})
+            for step in doc["steps"]:
+                if set(step) - allowed:
+                    raise PermissionError
+                if not re.fullmatch(self.identity["pattern"], step["agent_type"]):
                     raise PermissionError
                 if not allow_broken:
+                    self.refuse_references("step", step.get("prompt_template") or "")
                     revisions.update(self.target("agents", step["agent_type"])[1])
+
+    def check_graph(self, graph, revisions, allow_broken=False):
+        # Only local agents, delays and human gates have reviewable dependencies.
+        if graph.get("on_success") or graph.get("on_error") or graph.get("interop_exit_handlers"):
+            raise PermissionError
+        for node in graph["nodes"]:
+            if set(node) - {
+                "id",
+                "kind",
+                "name",
+                "agent_id",
+                "prompt",
+                "depends_on",
+                "delay_seconds",
+                "input",
+                "input_schema",
+                "output_schema",
+                "timeout_seconds",
+                "position",
+                "invocation_instruction",
+                "task_type",
+                "retries",
+            }:
+                raise PermissionError
+            if node.get("kind", "agent") not in {"agent", "approval", "delay"}:
+                raise PermissionError
+            if node.get("retries"):
+                raise PermissionError
+            if node.get("kind", "agent") == "agent" and not allow_broken:
+                self.refuse_references("node", node.get("prompt", ""))
+                self.refuse_references("node", node.get("invocation_instruction", ""))
+                revisions.update(self.target("agents", node["agent_id"])[1])
+        if not allow_broken:
+            self.studio.graph.validate(graph)
+
+    def check_automation(self, kind, identity):
+        """A reviewed save must not update a scheduled or externally triggered job."""
+        pending = set()
+        for collection in ("schedules", "entrypoints"):
+            for record in self.studio.catalog.list(collection):
+                pending.update(dependencies(collection, record))
+        workflows = {}
+        for item in self.readable("workflows"):
+            key = component_key("workflows", item["id"])
+            workflows[key] = item
+            if item.get("document", {}).get("metadata", {}).get("a2a_exposed"):
+                pending.add(key)
+        target = component_key(kind, identity)
+        seen = set()
+        while pending:
+            key = pending.pop()
+            if key == target:
+                raise PermissionError
+            if key.startswith("workflows:") and key not in seen:
+                seen.add(key)
+                pending.update(dependencies("workflows", workflows[key]["document"]))
 
     def assert_unreferenced(self, kind, identity):
         key = component_key(kind, identity)
@@ -389,6 +499,55 @@ class Management:
             ):
                 raise PermissionError
 
+    def graph_retry(self, run, path):
+        """Review only the frozen local graph and its referenced agents, never other snapshots."""
+        from nexus.core.studio_agent_settings import resolve_agent
+
+        state = self.studio._read(path)
+        payload = state["payload"]
+        identity = state["workflow_id"]
+        if (
+            not self.project_access
+            or run["kind"] != "workflow"
+            or state["id"] != run["id"]
+            or run["workflow_id"] != identity
+            or payload["workflow_id"] != identity
+            or payload["requester_nexus_id"] != "ghabs"
+            or payload["task"] != run["task"]
+            or state.get("format") == "yaml"
+            # Structured workflows replay a persisted outcome instead of retrying.
+            or state.get("outcome") is not None
+            or (state["graph"].get("version") == 2 and run["status"] != "interrupted")
+            or run.get("awaiting_input")
+            or run.get("cancellation_cleanup")
+        ):
+            raise PermissionError
+        item, revisions = self.target("workflows", identity)
+        if self.studio.graph.validate(item["document"]["graph"]) != state["graph"]:
+            raise PermissionError
+        agents = {}
+        for node in state["graph"]["nodes"]:
+            if node["kind"] == "agent":
+                agent = node["agent_id"]
+                spec = self.target("agents", agent)[0]["document"]["spec"]
+                frozen = payload["agent_snapshots"][agent]
+                if frozen != resolve_agent(self.studio, spec):
+                    raise PermissionError
+                agents[agent] = frozen
+        revisions["run"] = fingerprint([run, state])
+        context = {
+            **{
+                k: payload[k]
+                for k in ("task", "expanded_task", "reference_context")
+                if k in payload
+            },
+            "workflow": state["graph"],
+            "agents": agents,
+            "nodes": state["nodes"],
+            "results_so_far": state["outputs"],
+        }
+        return identity, revisions, context
+
     def pause_context(self, run):
         """Hash complete frozen records. Only return bounded decision context."""
         s = self.studio
@@ -400,7 +559,7 @@ class Management:
         payload = state["payload"]
         workflow = payload["workflow_snapshot"]
         agents = {step["agent_type"] for step in workflow["steps"]}
-        if not all(re.fullmatch(ID["pattern"], agent) for agent in agents):
+        if not all(re.fullmatch(self.identity["pattern"], agent) for agent in agents):
             raise PermissionError
         return {
             "workflow_digest": fingerprint(workflow),
@@ -474,32 +633,15 @@ class Management:
                     ]
                     for k in ("agents", "workflows")
                 },
+                "project": self.project,
+                "project_access": self.project_access,
                 "runs": [self.summary(r) for r in s.records("runs", limit=100, keep=self.owned)],
                 "requests": GhabsRequests(s).recent(self.project),
             }
         if name in {"inspect", "versions", "validate"}:
             return self.read(name, args["kind"], args["id"])
-        if name in {"get_run", "cancel", "pause"}:
-            run = self.own_run(args["run_id"])
-            if name == "get_run":
-                return self.summary(run)
-            if name == "cancel":
-                run = s.cancel_run(run["id"], self.actor)
-            else:
-                if run.get("pause_requested") or run["status"] != "running":
-                    raise PermissionError
-                run = s.legacy.operator_control(run["id"], self.actor, pause=True)
-            entry = {
-                "id": uuid.uuid4().hex,
-                "event": name,
-                "actor": "ghabs",
-                "action": name,
-                "run_id": run["id"],
-                "project": self.project,
-                "updated_at": datetime.now(UTC).isoformat(),
-            }
-            s._write(s._path("ghabs-audit", entry["id"]), entry)
-            return self.summary(run)
+        if name == "get_run":
+            return self.summary(self.own_run(args["run_id"]))
         return GhabsRequests(s).create(self, name, args)
 
     def own_run(self, identity):
@@ -513,7 +655,30 @@ class Management:
         s = self.studio
         kind, identity = args.get("kind"), args.get("id")
         revisions, before, after, context = {}, None, None, {}
-        if name in {"continue_run", "resume"}:
+        self.check_project(args)
+        if self.project_access and name in {"create", "edit", "activate", "delete"}:
+            self.check_automation(kind, identity)
+        if name in {"pause", "cancel"}:
+            run = self.own_run(args["run_id"])
+            if run.get("cancel_requested") or run["status"] not in {"running", "queued", "waiting"}:
+                raise PermissionError
+            if name == "pause" and (
+                run["status"] != "running"
+                or run.get("pause_requested")
+                or run["kind"] != "workflow"
+                or not s._path("yaml-runs", run["id"]).exists()
+            ):
+                raise PermissionError
+            kind, identity = "runs", run["id"]
+            revisions = {"run": fingerprint(run)}
+            context = {
+                "run": {
+                    key: value
+                    for key, value in self.summary(run).items()
+                    if key not in {"output", "error"}
+                }
+            }
+        elif name in {"continue_run", "resume"}:
             run = self.own_run(args["run_id"])
             if run.get("cancel_requested") or run.get("awaiting_approval"):
                 raise PermissionError
@@ -523,9 +688,16 @@ class Management:
                 possible = run["status"] == "waiting" and run.get("operator_paused")
             if not possible:
                 raise PermissionError
-            kind, identity = "workflows", run["workflow_definition_id"]
-            revisions = {"run": self.pause_context(run), **self.target(kind, identity)[1]}
-            context = self.frozen(run)
+            kind = "workflows"
+            graph_path = s._path("graph-runs", run["id"])
+            if graph_path.exists():
+                if name != "resume":
+                    raise PermissionError
+                identity, revisions, context = self.graph_retry(run, graph_path)
+            else:
+                identity = run["workflow_definition_id"]
+                revisions = {"run": self.pause_context(run), **self.target(kind, identity)[1]}
+                context = self.frozen(run)
             if context.get("expanded_task", context["task"]) != context["task"]:
                 raise RefusedError("This run used saved prompts or agents. Start a new one.")
             self.refuse_references("task", context["task"])
@@ -553,8 +725,7 @@ class Management:
                 after = self.draft(name, args, revisions, before)
             else:
                 self.refuse_references("task", args["task"])
-                steps = before["steps"] if kind == "workflows" else [{"agent_type": identity}]
-                agents = {step["agent_type"] for step in steps}
+                agents = {key.split("/", 1)[1] for key in revisions if key.startswith("agents/")}
                 context = {
                     "agents": {
                         agent: self.target("agents", agent)[0]["document"]
@@ -564,8 +735,10 @@ class Management:
                 if kind == "workflows":
                     context["workflow"] = before
                 before = None
+        if after and after.get("metadata", {}).get("a2a_exposed"):
+            raise PermissionError
         if after and kind == "workflows":
-            for step in after["steps"]:
+            for step in after.get("steps", []):
                 self.refuse_references(f"step {step['id']}", step.get("prompt_template") or "")
         plan = {
             "target": f"{kind[:-1]} {identity}",
@@ -589,14 +762,20 @@ class Management:
         """The definition that create or edit will save."""
         kind, identity = args["kind"], args["id"]
         if kind == "agents":
-            if "steps" in args or not args.get("instructions"):
+            if "steps" in args or "graph" in args or not args.get("instructions"):
                 raise ValueError
         else:
-            if set(args) & {"provider", "model", "instructions"}:
+            if set(args) & {"provider", "model", "instructions", "timeout_seconds", "effort"}:
                 raise ValueError
-            if len({step["id"] for step in args["steps"]}) != len(args["steps"]):
+            if "graph" in args:
+                if "steps" in args:
+                    raise ValueError
+                self.check_graph(args["graph"], revisions)
+            elif len({step["id"] for step in args["steps"]}) != len(args["steps"]):
                 raise ValueError
-            for step in args["steps"]:
+            for step in args.get("steps", []):
+                if "prompt" in step and "prompt_template" in step:
+                    raise ValueError
                 revisions.update(self.target("agents", step["agent_type"])[1])
         doc = self.studio._definition_document(kind, args)[1]
         if kind == "workflows":
@@ -647,6 +826,10 @@ class Management:
             if kind == "agents":
                 payload["worker_tools"] = "none"
             return s.start_run(payload)
+        if name == "cancel":
+            return s.cancel_run(args["run_id"], self.actor)
+        if name == "pause":
+            return s.legacy.operator_control(args["run_id"], self.actor, pause=True)
         if name == "continue_run":
             return s.legacy.operator_control(args["run_id"], self.actor, pause=False)
         if name == "resume":

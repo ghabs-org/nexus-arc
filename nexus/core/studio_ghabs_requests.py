@@ -6,12 +6,14 @@ shown with. If Studio stops halfway, it becomes "uncertain" and is never repeate
 """
 
 import json
+import os
 import re
 import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from nexus.core.studio_ghabs import clean, fingerprint, own_profile, review_key
+from nexus.core.studio_ghabs import PREFIX, clean, fingerprint, own_profile, review_key
+from nexus.core.studio_openapi import _validate
 
 COLLECTION = "ghabs-requests"
 LIFETIME = timedelta(hours=1)
@@ -38,6 +40,8 @@ TITLES = {
     "activate": "Restore a version of",
     "delete": "Delete",
     "launch": "Run",
+    "pause": "Pause",
+    "cancel": "Cancel",
     "continue_run": "Continue a paused run of",
     "resume": "Retry a failed run of",
 }
@@ -124,7 +128,9 @@ class GhabsRequests:
 
     def _refresh(self):
         """Close what nobody decided in time and what was interrupted. Needs the lock."""
-        for record in self._records(status=("pending", "running")):
+        for record in self._records(
+            project=self.studio.team.project_key, status=("pending", "running")
+        ):
             if record["status"] == "pending":
                 if datetime.fromisoformat(record["expires_at"]) <= _now():
                     self._save(record, "expired", status="expired")
@@ -161,7 +167,7 @@ class GhabsRequests:
                 if record["intent"] != fingerprint(args):
                     raise ValueError("Submission key already used with different inputs")
                 return self.public(record)
-        if len(self._records(status=("pending", "running"))) >= MAX_OPEN:
+        if len(self._records(project=profile.project, status=("pending", "running"))) >= MAX_OPEN:
             raise ValueError("Too many open requests")
         content = {"args": args, **{key: plan[key] for key in CONTENT[1:]}}
         if len(json.dumps(content).encode()) > MAX_BYTES:
@@ -208,6 +214,8 @@ class GhabsRequests:
             and actor.get("session_id")
             and not actor.get("token_id")
             and not actor.get("ghabs_profile")
+            and actor.get("nexus_id")
+            and actor["nexus_id"] == os.getenv(PREFIX + "GAB_NEXUS_ID")
             and actor["nexus_id"] != "ghabs"
             and team.bindings.get(actor["nexus_id"]) == "owner"
         )
@@ -217,6 +225,7 @@ class GhabsRequests:
         profile = own_profile(self.studio)
         if record["project"] != profile.project or record["action"] not in profile.tools:
             raise PermissionError
+        _validate({}, profile.tools[record["action"]]["inputSchema"], record["args"])
         plan = profile.prepare(record["action"], record["args"])
         key = review_key(profile.project, record["action"], record["args"], plan["revisions"])
         if key != record["digest"] or any(plan[k] != record[k] for k in CONTENT[1:]):
@@ -238,7 +247,9 @@ class GhabsRequests:
             return []
         with self.studio.lock:
             self._refresh()
-            records = self._records(status=("pending", "uncertain"))
+            records = self._records(
+                project=self.studio.team.project_key, status=("pending", "uncertain")
+            )
         items = []
         for record in records:
             if record.get("checked_at"):
@@ -302,6 +313,8 @@ class GhabsRequests:
         stale = action == "approve" and not record["blocked"] and not self._current(record)
         with self.studio.lock:
             record = self.studio._read(path)
+            if record["project"] != self.studio.team.project_key:
+                raise PermissionError
             decision = {"decided_by": actor["nexus_id"], "decided_at": _now().isoformat()}
             if action == "checked":
                 if record["status"] != "uncertain" or record.get("checked_at"):
@@ -346,11 +359,18 @@ class GhabsRequests:
                     or datetime.fromisoformat(record["claimed_at"]) + CLAIM <= _now()
                 ):
                     return record
+                if (
+                    record["decided_by"] != os.getenv(PREFIX + "GAB_NEXUS_ID")
+                    or self.studio.team.bindings.get(record["decided_by"]) != "owner"
+                    or datetime.fromisoformat(record["expires_at"]) <= _now()
+                ):
+                    raise PermissionError
+                self.studio.team.assert_execution(record["decided_by"])
                 profile = self._verify(record)
                 started = True
                 result = profile.mutate(record["action"], record["args"], record["id"])
                 finished = True
-                run = record["action"] in {"launch", "continue_run", "resume"}
+                run = record["action"] in {"launch", "continue_run", "resume", "pause", "cancel"}
                 return self._save(
                     record,
                     "done",

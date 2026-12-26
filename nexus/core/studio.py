@@ -1989,6 +1989,11 @@ class StudioService:
             if budget:
                 self._update_run(run_id, prompt_budget=budget)
             worker_tools = payload.get("worker_tools")
+            # Graph nodes build new payloads. Keep the approved Ghabs run tool-free.
+            if payload.get("requester_nexus_id") == "ghabs" and str(
+                self.run(run_id).get("api_token_id", "")
+            ).startswith("ghabs-mcp-"):
+                worker_tools = "none"
             if self.team and agent.get("tool_ids") and worker_tools != "none":
                 remaining, native = self.research.native_web(provider_name, agent["tool_ids"])
                 if native:
