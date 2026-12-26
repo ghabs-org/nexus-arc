@@ -7,8 +7,14 @@ Each change and run is a request that the owner approves in Studio's Approval in
 from secrets import token_hex
 
 
-def story(call):
+def story(invoke, project):
     """Create a writer, reference it twice and submit the workflow once."""
+
+    def call(tool, **args):
+        return invoke(tool, project=project, **args)
+
+    if call("studio_status")["project"] != project:
+        raise ValueError("Unexpected Studio project")
     writer = call(
         "create", kind="agents", id="ghabs-author", name="Author", instructions="Write fiction"
     )

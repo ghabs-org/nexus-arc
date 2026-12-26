@@ -3,8 +3,8 @@
 This optional profile uses the team Studio Streamable HTTP endpoint `/api/mcp`.
 It is disabled by default. It requires a dedicated Nexus identity named `ghabs`,
 one project per Studio root and private state directory, and the Studio OpenAPI
-validator (`jsonschema`). Reserve the `ghabs-` definition and schedule namespace
-for this identity: only those can ever be changed or run through it. Never share a state directory across
+validator (`jsonschema`). By default only `ghabs-` definitions can be changed or run.
+Project access below expands this only for the selected project. Never share a state directory across
 projects or reuse the shared MCP secret, a member session or an owner API token.
 
 **Start with read-only access.** Changes and runs exist too: Ghabs asks, and the
@@ -78,11 +78,32 @@ Then the owner connects one client:
 For the first test, start a new session and list the tools. Exactly these five
 must be offered: `studio_status`, `inspect`, `versions`, `validate` and `get_run`.
 If any other tool appears, such as `start_run`, switch the connection off. Then
-call `studio_status`.
+call `studio_status` with the expected `project` key.
 
 To switch it off, remove the project access of `ghabs` in Nexus; every request
 checks it. Then remove `NEXUS_STUDIO_GHABS_TOKEN_SHA256` and restart Studio, and
 delete the token and the connection from the client.
+
+## Selecting projects
+
+Use one named MCP connection per authorized Studio project. Each connection has its
+own HTTPS endpoint, token and digest, team configuration, root and private state.
+Never repoint an existing root or private state directory at a different project.
+Repeat the membership, isolation and current and historical definition checks above
+for **each** project before granting access. There is no global credential or project
+enumeration. Grant and revoke each project independently. Verify a different
+project key is refused on each connection. Check that the bot account cannot
+read the Studio private state, other project roots, or the owner’s session.
+Do not place the MCP connection in any runtime agent profile.
+
+Set `NEXUS_STUDIO_GHABS_PROJECT_ACCESS=on` on each participating Studio. This works
+with read-only scopes first. Every tool now requires a `project` argument equal to
+that server's configured team project key. For example, on a connection named
+`studio-fiction`, call `studio_status` with `{"project":"fiction"}`. Verify
+`project` equals `fiction` and `project_access` is true before proceeding. Choose
+another named connection to switch projects. A wrong or missing target is refused.
+With the flag unset the original namespace restriction remains and the project
+argument is optional. A supplied mismatch is always refused.
 
 ## Changes and runs
 
@@ -91,6 +112,7 @@ the top.
 
 | Variable | Value |
 |---|---|
+| `NEXUS_STUDIO_GHABS_GAB_NEXUS_ID` | Gab’s verified Nexus ID, bound as owner of this project. Missing means read-only. |
 | `NEXUS_STUDIO_GHABS_CHANGES` | `on`. Any other value, or none, keeps changes and runs off |
 | `NEXUS_STUDIO_GHABS_SCOPES` | `read`, plus `write` (create, edit, restore), `destroy` (delete) and `execute` (runs) as needed |
 
@@ -111,8 +133,8 @@ How it works:
 
 Rules:
 
-- Only a person with the owner role in this Studio, signed in through Nexus, sees
-  and decides these requests. API tokens, the MCP connections and `ghabs` itself are
+- Only Gab, signed in through Nexus with the configured ID and owner role, sees
+  and decides these requests. Other owners cannot decide them. API tokens, the MCP connections and `ghabs` itself are
   refused. The rules for all other items in the inbox stay as they were.
 - A request expires after one hour. Studio records that the next time someone opens
   the inbox or Ghabs asks for something.
@@ -127,9 +149,16 @@ Rules:
 - If Studio stops halfway, or can't tell whether something happened, the request
   becomes `uncertain`. It is never repeated. Check the result in Studio and then
   close it in the inbox.
-- Ghabs can cancel and pause its own runs without approval. A pause starts before the
-  next step. `continue_run` and `resume` (retry a failed workflow) each need a new
-  request.
+- Each `pause`, `cancel`, `continue_run` and `resume` (retry) needs its own approval.
+  Poll the request before assuming a run has stopped. A changed run invalidates the
+  pending control. Only runs started through this project connection are eligible.
+  Pause takes effect before the next ordered step. Pause and continue require an
+  ordered workflow. Graphs support cancellation and, with project access, retry
+  of failed or interrupted version 1 runs and interrupted version 2 runs without
+  a saved outcome. Studio replays a saved version 2 failure, so those retries are
+  refused. A graph retry requires matching local agents and graph, and binds the
+  full checkpoint and run to the review. Review the completed outputs and node
+  states before approving. A retry never decides a pending approval gate.
 - Schedules are not available. One that Ghabs created with an earlier version, with a
   `ghabs-` ID, does not start while the connection is set up.
 - An agent that a workflow, schedule or another resource uses can't be deleted.
@@ -166,9 +195,17 @@ Studio or external provider is needed.
 
 ## Limits
 
-- Ghabs can create and change agents with instructions, and workflows with ordered
-  steps and one agent per step. A step can use the previous result with `{result}`.
-  It can read all other workflows, but not change them.
+- Project access covers existing IDs, instruction agents, ordered steps and Studio
+  graphs (including version 2) with local agents, delays and human gates.
+  Ordered steps can include `name`, `description` and either `prompt` or
+  `prompt_template`. Delay limits follow Studio validation (60 seconds in version 1,
+  300 in version 2). For a graph,
+  supply `graph` instead of `steps` to `create` or `edit`. Use `versions` and
+  `activate` to restore. Edits replace the definition, so review the full diff.
+  External agents, tool nodes, automatic retries, nested workflows and agents with
+  attached tools or skills remain outside this reviewed subset. Inspect them in
+  read-only mode. Project access refuses changes to scheduled or entrypoint targets
+  and their workflow dependencies, including disabled schedules.
 - Ghabs can't create a definition whose ID is taken. An unreadable workflow file
   blocks every deletion, because its references can't be checked.
 - A step that needs a person's approval waits in Studio. Ghabs can't approve it.
