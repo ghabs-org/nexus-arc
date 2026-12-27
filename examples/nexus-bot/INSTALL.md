@@ -297,6 +297,16 @@ docker compose up -d
 This starts six services (`telegram`, `discord`, `processor`, `webhook`, `bridge`, `health`) as containers.
 Set `NEXUS_COMMAND_BRIDGE_AUTH_TOKEN` in `.env` before starting the bridge container or systemd unit.
 
+The image contains no AI CLIs. If the `processor` container should start agents itself, add the ones you use
+in your own image and set `NEXUS_BOT_RUNTIME_IMAGE` to it:
+
+```dockerfile
+FROM nexus-bot-runtime:local
+RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && npm install -g @openai/codex
+```
+
 ### Run with systemd (Production)
 
 ```bash

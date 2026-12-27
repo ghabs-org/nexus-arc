@@ -22,11 +22,7 @@ jobs:
     with:
       image: nexus-bot
       dockerfile: examples/nexus-bot/Dockerfile
-      # Claude Code comes with no permission to redistribute it, so it must not be in this image.
+      # The AI CLIs stay out: Claude Code comes with no permission to redistribute it.
       smoke: python -c "import nexus, telegram, shutil; assert not any(map(shutil.which, ('claude', 'copilot', 'codex')))"
       # Without nexus-bot the image lacks the Telegram library that its own start command needs.
-      build-args: |
-        NEXUS_ARC_EXTRAS=nexus-bot
-        COPILOT_NPM_PACKAGE=
-        CODEX_NPM_PACKAGE=
-        CLAUDE_NPM_PACKAGE=
+      build-args: NEXUS_ARC_EXTRAS=nexus-bot
