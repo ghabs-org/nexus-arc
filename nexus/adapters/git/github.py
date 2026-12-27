@@ -13,6 +13,7 @@ from typing import Any
 
 from nexus.adapters.git.base import Comment, GitPlatform, Issue, PullRequest
 from nexus.adapters.git.local_checkout_guard import ensure_safe_local_checkout
+from nexus.core.git_accounts import account_key
 
 logger = logging.getLogger(__name__)
 
@@ -456,6 +457,7 @@ class GitHubPlatform(GitPlatform):
             created_at=self._parse_dt(data.get("created_at")),
             updated_at=self._parse_dt(data.get("updated_at")),
             url=str(data.get("html_url") or data.get("url") or ""),
+            author_account=account_key("github", data.get("user")),
         )
 
     @staticmethod
@@ -467,6 +469,7 @@ class GitHubPlatform(GitPlatform):
             body=str(data.get("body") or ""),
             created_at=GitHubPlatform._parse_dt(data.get("created_at")),
             url=str(data.get("html_url") or ""),
+            author_account=account_key("github", data.get("user")),
         )
 
     @staticmethod
@@ -480,4 +483,5 @@ class GitHubPlatform(GitPlatform):
             base_branch=str(data.get("base", {}).get("ref", "main")),
             url=str(data.get("html_url") or ""),
             linked_issues=list(linked_issues or []),
+            author_account=account_key("github", data.get("user")),
         )

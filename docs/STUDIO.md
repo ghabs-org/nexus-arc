@@ -412,6 +412,8 @@ server access policy and do not open a LAN or public listener.
 external effects, interrupted workflows and remote input requests. List responses
 contain summaries; details load on review. Team visibility follows existing owner
 rules; an owner can inspect another user's item but cannot decide it from the inbox.
+Requests of [Ghabs](STUDIO-GHABS-MCP.md) are the exception: only a signed-in owner sees
+and decides them, and approval carries them out once.
 Decisions bind to a digest of the reviewed state and require confirmation. Changed
 or resolved items cannot reuse an old decision. Campaign approval never publishes;
 external-action retry permission never automatically replays the action.

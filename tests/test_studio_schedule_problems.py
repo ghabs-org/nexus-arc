@@ -258,3 +258,16 @@ def test_a_run_that_is_not_due_is_not_checked_every_second(studio, monkeypatch):
     assert len(calls) == 2
     studio.operations.tick(due)  # At its time it starts without waiting
     assert len(studio.launched) == 1
+
+
+def test_unscoped_dispatch_keeps_three_argument_launcher(studio, monkeypatch):
+    calls = []
+
+    def launch(data, task, requester):
+        calls.append((data["target_id"], task, requester))
+        return {"id": "test-run"}
+
+    monkeypatch.setattr(studio.operations, "launch_target", launch)
+    add_schedule(studio, NOW - timedelta(minutes=1))
+    StudioSchedules(studio).tick(NOW)
+    assert calls == [("digest", "secret task", "ada")]

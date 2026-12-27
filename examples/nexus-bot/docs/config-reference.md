@@ -32,6 +32,8 @@ All configuration lives in environment variables (loaded from `.env`) and `confi
 |---------------------------------|----------|---------|-----------------------------------------------------------------------------------------------|
 | `WEBHOOK_PORT`                  | ❌        | `8081`  | Port for the webhook server                                                                   |
 | `WEBHOOK_SECRET`                | ❌        | —       | Secret shared with GitHub or GitLab. Without it every webhook event is refused                |
+| `NEXUS_ALLOWED_GITHUB_IDS`      | 🟡       | —       | Numeric IDs of the GitHub accounts Nexus acts on, separated by commas. Empty means none. See [INSTALL.md](../INSTALL.md#allowed-git-accounts) |
+| `NEXUS_ALLOWED_GITLAB_IDS`      | 🟡       | —       | The same for GitLab accounts                                                                  |
 | `NEXUS_WEBHOOK_ALLOW_UNSIGNED`  | ❌        | `false` | Accept events without a secret, from anyone who can reach the port. For local tests only      |
 | `NEXUS_STARTUP_TOOL_CHECK`      | ❌        | `true`  | Check the AI CLIs when the Telegram bot starts. Turn off where agents run on another host     |
 | `NEXUS_VISUALIZER_ENABLED`      | ❌        | `true`  | Enable/disable visualizer endpoints (`/visualizer`, `/visualizer/snapshot`, socket namespace) |

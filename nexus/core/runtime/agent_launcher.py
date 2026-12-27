@@ -53,6 +53,7 @@ from nexus.core.execution_mode import (
     normalize_execution_mode,
     parse_execution_mode_from_text,
 )
+from nexus.core.git_accounts import allowed_only, refusal_reason
 
 # Nexus Core framework imports
 from nexus.core.guards import LaunchGuard
@@ -71,6 +72,7 @@ from nexus.core.project.repo_utils import (
 from nexus.core.project.repo_utils import (
     project_repos_from_config as _project_repos,
 )
+from nexus.core.prompt_budget import truncate_text
 from nexus.core.runtime_mode import is_postgres_backend
 from nexus.core.state_manager import HostStateManager
 from nexus.plugins.builtin.ai_runtime_plugin import ToolUnavailableError
@@ -81,6 +83,8 @@ _launch_policy_plugin = None
 
 
 APPROVAL_REQUIRED = "approval-required"  # Launch result: a person must approve the step first
+_PROMPT_COMMENT_LIMIT = 5
+_PROMPT_COMMENT_MAX_CHARS = 1500
 
 
 def _run_coro_sync(coro_factory):
@@ -370,6 +374,58 @@ def _load_issue_body_from_project_repo(issue_number: str, preferred_repo: str | 
         return body, repo_name, task_file
 
     return "", "", ""
+
+
+def _load_issue_for_launch(
+    issue_url: str, project_name: str | None, *, with_comments: bool
+) -> tuple[str | None, str]:
+    """Check who opened the issue and collect the comments an agent may read.
+
+    Returns:
+        ``(refusal, prompt_block)``: the reason not to launch, or None, and the text that
+        gives the agent the latest comments from allowed accounts.
+    """
+    repo = _extract_repo_from_issue_url(str(issue_url or ""))
+    match = re.search(r"/issues/(\d+)(?:$|[/?#])", str(issue_url or ""))
+    if not repo or not match:
+        return "the issue address is not readable", ""
+
+    issue_number = match.group(1)
+    project = str(project_name or "") or _resolve_project_from_repo(repo)
+    try:
+        platform = _get_git_platform_client(
+            repo,
+            project_name=project,
+            token_override=_resolve_requester_token_for_issue(issue_number, repo, project),
+        )
+        issue = _run_coro_sync(lambda: platform.get_issue(issue_number))
+    except Exception as exc:
+        return f"the issue author could not be checked ({type(exc).__name__})", ""
+    if not issue:
+        return "the issue could not be loaded", ""
+    refusal = refusal_reason(getattr(issue, "author_account", ""))
+    if refusal:
+        return refusal, ""
+
+    comments = []
+    if with_comments:
+        try:
+            comments = _run_coro_sync(lambda: platform.get_comments(issue_number))
+        except Exception as exc:
+            logger.warning(
+                "Could not load the comments on %s#%s: %s", repo, issue_number, type(exc).__name__
+            )
+    comments = allowed_only(
+        comments, logger=logger, context=f"a comment on {repo}#{issue_number}"
+    )[-_PROMPT_COMMENT_LIMIT:]
+    block = (
+        "**Issue comments:** Work only with the comments in this prompt. Do not read other "
+        "comments or reviews on the issue or its pull requests."
+    )
+    for comment in comments:
+        body = truncate_text(str(comment.body or ""), max_chars=_PROMPT_COMMENT_MAX_CHARS)
+        block += f"\n\n--- Comment by {comment.author} ---\n{body}"
+    return None, block
 
 
 def _get_launch_policy_plugin():
@@ -746,6 +802,9 @@ def _recover_completion_from_agent_log(
             re.IGNORECASE,
         )
 
+        comments = allowed_only(
+            comments, logger=logger, context=f"a comment on issue #{issue_num}"
+        )
         for comment in reversed(comments):
             if isinstance(comment, dict):
                 body = str(comment.get("body") or "")
@@ -2010,6 +2069,12 @@ def invoke_ai_agent(
             waiting.get("step_name"),
         )
         return None, APPROVAL_REQUIRED
+    refusal, comments_block = _load_issue_for_launch(
+        issue_url, project_name, with_comments=bool(continuation)
+    )
+    if refusal:
+        logger.warning("🚫 Not launching %s for %s: %s", agent_type, issue_url, refusal)
+        return None, None
     pid = None
     tool_name: str | None = None
     resolved_execution_mode = normalize_execution_mode(execution_mode) or parse_execution_mode_from_text(
@@ -2058,6 +2123,7 @@ def invoke_ai_agent(
             f"Workflow: /{workflow_name}\n\n"
             f"Task details:\n{task_content}"
         )
+    prompt = f"{prompt}\n\n{comments_block}"
 
     mode = "continuation" if continuation else "initial"
     logger.info(
@@ -2738,7 +2804,7 @@ def launch_next_agent(
             "Read canonical workflow context via GET /api/v1/workflow-context/<issue_number> "
             "(do not guess endpoints).\n"
             f"{audit_instruction}"
-            "Use Git comments only as supplemental human context.\n"
+            "Use the issue comments in this prompt only as supplemental human context.\n"
             "Then perform your assigned work and post a status update.\n"
             "End with a completion marker like: 'Ready for `@NextAgent`'"
         )
@@ -2749,7 +2815,7 @@ def launch_next_agent(
             "Read /api/v1/workflow-context/<issue_number> for canonical context "
             "(do not guess endpoints), "
             f"{audit_instruction}"
-            "use issue comments as supplemental context, "
+            "use the issue comments in this prompt as supplemental context, "
             "perform your task, and post a concise status update ending with: 'Ready for `@NextAgent`'"
         )
 

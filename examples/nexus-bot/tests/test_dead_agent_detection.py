@@ -15,6 +15,8 @@ import time
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 # ---------------------------------------------------------------------------
 # NexusAgentRuntime hook tests
 # ---------------------------------------------------------------------------
@@ -395,6 +397,11 @@ class TestNexusAgentRuntimeSendAlert:
 
 
 class TestNexusAgentRuntimePostCompletionComment:
+
+    @pytest.fixture(autouse=True)
+    def _allowed_accounts(self, monkeypatch):
+        monkeypatch.setenv("NEXUS_ALLOWED_GITHUB_IDS", "1001")
+
     def test_uses_requester_scoped_token_override(self):
         from nexus.core.runtime.nexus_agent_runtime import NexusAgentRuntime
 
@@ -509,6 +516,7 @@ class TestNexusAgentRuntimePostCompletionComment:
             id="1",
             issue_id="44",
             author="bot-user",
+            author_account="github:1001",
             body=(
                 "## 🔨 Implement Change Complete — developer\n\n"
                 "**Step ID:** `new_feature_workflow__implementation`\n"
@@ -547,6 +555,7 @@ class TestNexusAgentRuntimePostCompletionComment:
             id="2",
             issue_id="44",
             author="bot-user",
+            author_account="github:1001",
             body="Ready for **@Reviewer**",
             created_at=datetime.now(UTC) - timedelta(minutes=2),
             url="https://example.com/comment/2",
@@ -573,6 +582,7 @@ class TestNexusAgentRuntimePostCompletionComment:
             id="3",
             issue_id="44",
             author="bot-user",
+            author_account="github:1001",
             body=(
                 "## 🔨 Implement Change Complete — developer\n\n"
                 "**Step ID:** `new_feature_workflow__implementation`\n"
@@ -613,6 +623,7 @@ class TestNexusAgentRuntimePostCompletionComment:
             id="4",
             issue_id="44",
             author="bot-user",
+            author_account="github:1001",
             body=(
                 "## 🔨 Implement Change Complete — developer\n\n"
                 "**Step ID:** `new_feature_workflow__implementation`\n"
@@ -651,6 +662,7 @@ class TestNexusAgentRuntimePostCompletionComment:
             id="5",
             issue_id="44",
             author="bot-user",
+            author_account="github:1001",
             body=(
                 "## 🔨 UX Design Complete — designer\n\n"
                 "**Step ID:** `new_feature_workflow__ux_design`\n"

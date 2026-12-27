@@ -32,18 +32,17 @@ async def handle_report_bug(
             await ctx.edit_message_text(f"❌ Could not initialize issue plugin for {repo_key}")
             return
 
-        issue = plugin.get_issue(issue_num, ["title", "body"])
+        issue = plugin.get_issue(issue_num, ["number"])
         if not issue:
             await ctx.edit_message_text(f"❌ Could not find issue #{issue_num}")
             return
 
-        title = issue.get("title", f"Issue #{issue_num}")
-
-        # 3. Create bug report issue
-        bug_title = f"[BUG REPORT] Issue #{issue_num}: {title}"
+        # 3. Create bug report issue. It leaves out the original title, because the report
+        # is written by Nexus's own account and may start an agent.
+        bug_title = f"[BUG REPORT] Issue #{issue_num}"
         bug_body = (
             f"User reported a bug while interacting with issue #{issue_num}.\n\n"
-            f"**Original Issue:** {title}\n"
+            f"**Original Issue:** #{issue_num}\n"
             f"**Reporter ID:** {ctx.user_id}\n\n"
             "**Context:**\n"
             "Automated bug report triggered via Nexus Bot 'Report Bug' button."

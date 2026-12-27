@@ -104,8 +104,8 @@ class StudioMCPServer:
         self._sessions: dict[str, threading.Event] = {}
         self._sessions_lock = threading.Lock()
 
-    def create_session(self) -> str:
-        session_id = uuid.uuid4().hex
+    def create_session(self, *, scoped=False) -> str:
+        session_id = ("ghabs-" if scoped else "") + uuid.uuid4().hex
         with self._sessions_lock:
             self._sessions[session_id] = threading.Event()
         return session_id
@@ -147,6 +147,11 @@ class StudioMCPServer:
         return record
 
     def authorize_unified(self, bearer, *, actor=None):
+        from nexus.core.studio_ghabs import authenticate
+
+        profile = authenticate(self.studio.team, str(bearer or "").strip(), actor)
+        if profile:
+            return {"principal_id": "ghabs", "actor": profile, "operator_token": False}
         expected = os.getenv(UNIFIED_MCP_TOKEN_ENV, "").strip()
         token = str(bearer or "").strip()
         if expected and token and hmac.compare_digest(token, expected):
@@ -1034,7 +1039,7 @@ class StudioMCPServer:
                     "agents": len(self.studio.definitions("agents")),
                     "workflows": len(self.studio.definitions("workflows")),
                     "entrypoints": len(self.studio.catalog.list("entrypoints")),
-                    "runs": len(self.studio.records("runs", limit=100)),
+                    "runs": len(self._visible_records("runs", 100, actor)),
                     "linked_agents": len(linked),
                     "linked_agents_connected": sum(1 for item in linked if item.get("connected")),
                 },
@@ -1579,6 +1584,18 @@ class StudioMCPServer:
             return None
         if type(request.get("id")) not in {str, int}:
             raise A2AError(-32600, "Request ID must be a string or integer")
+        if actor and actor.get("ghabs_profile"):
+            from nexus.core.studio_ghabs import Management
+
+            if method == "initialize":
+                return {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "studio-ghabs", "version": "1.0.0"},
+                }
+            if method == "ping":
+                return {}
+            return Management(self.studio, actor).dispatch(method, params)
         if method == "initialize":
             return {
                 "protocolVersion": "2025-11-25",

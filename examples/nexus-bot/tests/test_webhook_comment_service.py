@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock
 
+import pytest
+
 from nexus.core.webhook.comment_service import handle_issue_comment_event
 
 
@@ -32,7 +34,10 @@ def test_comment_service_marks_workflow_completed_and_dedups():
         event={
             "action": "created",
             "comment_id": 2,
-            "comment_body": "Workflow complete. All steps completed.",
+            "comment_body": (
+                "## Review Complete — reviewer\n\n**Step ID:** `review`\n**Step Num:** 5\n\n"
+                "All steps completed."
+            ),
             "issue_number": "42",
             "comment_author": "copilot",
             "issue": {},
@@ -54,7 +59,10 @@ def test_comment_service_chains_next_agent():
         event={
             "action": "created",
             "comment_id": 3,
-            "comment_body": "Ready for @reviewer",
+            "comment_body": (
+                "## Implementation Complete — developer\n\n**Step ID:** `develop`\n**Step Num:** 4\n\n"
+                "Ready for @reviewer"
+            ),
             "issue_number": "77",
             "comment_author": "copilot",
             "issue": {},
@@ -82,6 +90,8 @@ def test_manual_override_resets_workflow_before_launch():
             "comment_body": "Please continue with @Designer",
             "issue_number": "88",
             "comment_author": "Ghabs95",
+            "comment_account": "github:1001",
+            "issue_account": "github:1001",
             "issue": {"user": {"login": "Ghabs95"}},
         },
         logger=MagicMock(),
@@ -108,6 +118,8 @@ def test_manual_override_launches_even_when_reset_fails():
             "comment_body": "handoff @Developer",
             "issue_number": "88",
             "comment_author": "Ghabs95",
+            "comment_account": "github:1001",
+            "issue_account": "github:1001",
             "issue": {"user": {"login": "Ghabs95"}},
         },
         logger=MagicMock(),
@@ -132,6 +144,8 @@ def test_issue_author_ready_for_comment_without_command_does_not_chain():
             "comment_body": "Ready for @Writer",
             "issue_number": "91",
             "comment_author": "Ghabs95",
+            "comment_account": "github:1001",
+            "issue_account": "github:1001",
             "issue": {"user": {"login": "Ghabs95"}},
         },
         logger=MagicMock(),
@@ -147,7 +161,7 @@ def test_issue_author_ready_for_comment_without_command_does_not_chain():
     assert "comment_6" not in processed
 
 
-def test_structured_completion_from_role_author_chains_next_agent():
+def test_structured_completion_chains_next_agent():
     processed = set()
     result = handle_issue_comment_event(
         event={
@@ -163,7 +177,7 @@ def test_structured_completion_from_role_author_chains_next_agent():
                 "Ready for **@Cto**"
             ),
             "issue_number": "102",
-            "comment_author": "ceo",
+            "comment_author": "nexus-account",
             "issue": {"user": {"login": "Ghabs95"}},
         },
         logger=MagicMock(),
@@ -178,31 +192,29 @@ def test_structured_completion_from_role_author_chains_next_agent():
     assert "comment_7" in processed
 
 
-def test_structured_completion_author_mismatch_is_ignored():
-    processed = set()
+@pytest.mark.parametrize("author", ["claude", "my-nexus-bot", "copilot-helper"])
+def test_account_name_alone_does_not_chain(author):
+    launches = []
     result = handle_issue_comment_event(
         event={
             "action": "created",
             "comment_id": 8,
-            "comment_body": (
-                "## 🔍 Vision & Scope Complete — ceo\n\n"
-                "**Step ID:** `new_feature_workflow__vision`\n"
-                "**Step Num:** 3\n\n"
-                "Ready for **@Cto**"
-            ),
+            "comment_body": "Ready for @reviewer",
             "issue_number": "103",
-            "comment_author": "random-user",
-            "issue": {"user": {"login": "someone-else"}},
+            "comment_author": author,
+            "comment_account": "github:1002",
+            "issue_account": "github:1001",
+            "issue": {},
         },
         logger=MagicMock(),
         policy=_Policy(),
-        processed_events=processed,
-        launch_next_agent=lambda **kwargs: (5555, "codex"),
+        processed_events=set(),
+        launch_next_agent=lambda **kwargs: launches.append(kwargs) or (5555, "codex"),
         check_and_notify_pr=lambda issue, project: None,
     )
 
     assert result["status"] == "ignored"
-    assert "not from supported AI agent" in result["reason"]
+    assert launches == []
 
 
 def test_structured_cto_completion_with_long_checklist_chains_architect():
@@ -230,7 +242,7 @@ def test_structured_cto_completion_with_long_checklist_chains_architect():
                 "Ready for **@Architect**"
             ),
             "issue_number": "104",
-            "comment_author": "cto",
+            "comment_author": "nexus-account",
             "issue": {"user": {"login": "Ghabs95"}},
         },
         logger=MagicMock(),

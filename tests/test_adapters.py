@@ -560,12 +560,15 @@ class TestGitHubCLIPlatform:
                         }
                     ]
                 )
+            if args[:2] == ["api", "/repos/owner/repo/issues/77"]:
+                return "1001"
             raise AssertionError(f"Unexpected gh command: {args}")
 
         with patch.object(platform, "_run_gh_command", side_effect=_run):
             prs = asyncio.run(platform.search_linked_prs("113"))
 
         assert len(prs) == 1
+        assert prs[0].author_account == "github:1001"
         assert prs[0].number == 77
         assert prs[0].state == "closed"
         assert seen_commands[1][:4] == ["pr", "list", "--state", "all"]

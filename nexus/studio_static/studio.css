@@ -1150,3 +1150,7 @@ button.quiet:hover{background:var(--raised);color:var(--ink)}
 #mission-body details, #run-rerun-controls details { margin-block:.65rem }
 #mission-body summary, #run-rerun-controls summary { cursor:pointer; padding-block:.45rem }
 #run-retry-controls ~ h3 small, #run-execution h3 small { overflow-wrap:anywhere }
+/* Requests in the Approval inbox: everything is shown, nothing scrolls out of sight. */
+.request-fields{display:grid;gap:16px;margin:12px 0 20px}.request-fields>div,.request-compare>div{min-width:0}.request-fields dt{font-weight:500;overflow-wrap:anywhere}.request-fields dd{margin:6px 0 0}
+.request-text{max-height:none;margin:4px 0 0}.request-compare{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+@media(max-width:700px){.request-compare{grid-template-columns:minmax(0,1fr)}}

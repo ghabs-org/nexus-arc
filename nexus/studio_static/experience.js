@@ -1,14 +1,39 @@
 "use strict";
 const inbox={items:[],selected:null};
-const reviewNames={gate:"Workflow approval",campaign:"Publishing review",effect:"External action recovery",remote:"Remote input",recovery:"Workflow recovery",spend:"Spending limit",schedule:"Scheduled run"};
+const reviewNames={gate:"Workflow approval",campaign:"Publishing review",effect:"External action recovery",remote:"Remote input",recovery:"Workflow recovery",spend:"Spending limit",schedule:"Scheduled run",ghabs:"Ghabs request"};
 function renderInbox(){
   const selected=$("inbox-filter").value,items=inbox.items.filter(item=>!selected||item.kind===selected);
+  const focused=document.activeElement?.dataset?.inboxReview;
   $("inbox-count").textContent=inbox.items.length;
   $("inbox-content").innerHTML=items.length?items.map(item=>`<article class="library-row"><div><span class="eyebrow">${escapeHtml(reviewNames[item.kind])}</span><h2>${escapeHtml(item.title)}</h2><p>${escapeHtml(item.status)}${item.owner_id?` · ${escapeHtml(item.owner_id)}`:""}</p></div><button class="secondary" data-inbox-review="${escapeHtml(item.id)}">Review details</button></article>`).join(""):empty("Nothing waiting for review","New approvals and recovery requests will appear here.");
+  // A refresh replaces the list; keep the keyboard where it was.
+  if(focused)[...$("inbox-content").querySelectorAll("[data-inbox-review]")].find(button=>button.dataset.inboxReview===focused)?.focus();
+}
+function requestFields(value,path="",fields=new Map()){
+  if(value&&typeof value==="object"&&Object.keys(value).length)for(const [key,item] of Object.entries(value))requestFields(item,path?`${path} › ${Array.isArray(value)?Number(key)+1:key}`:key,fields);
+  else if(value!==undefined&&path)fields.set(path,typeof value==="string"?value:JSON.stringify(value));
+  return fields;
+}
+function requestText(text){return `<pre class="review-copy request-text">${escapeHtml(text)}</pre>`;}
+function requestSection(title,value){
+  const fields=[...requestFields(value)];
+  return fields.length?`<h3>${escapeHtml(title)}</h3><dl class="request-fields">${fields.map(([name,text])=>`<div><dt>${escapeHtml(name)}</dt><dd>${requestText(text)}</dd></div>`).join("")}</dl>`:"";
+}
+function requestSide(label,fields,name){return `<div><span class="eyebrow">${escapeHtml(label)}</span>${fields.has(name)?requestText(fields.get(name)):"<p>Not set</p>"}</div>`;}
+function requestChanges(before,after){
+  const old=requestFields(before),next=requestFields(after),names=[...new Set([...old.keys(),...next.keys()])];
+  const state=name=>!old.has(name)?"Added":!next.has(name)?"Removed":old.get(name)===next.get(name)?"Unchanged":"Changed";
+  const sorted=[...names.filter(name=>state(name)!=="Unchanged"),...names.filter(name=>state(name)==="Unchanged")];
+  return `<h3>Before and after</h3><dl class="request-fields">${sorted.map(name=>`<div><dt>${escapeHtml(name)} <span class="badge">${escapeHtml(state(name))}</span></dt><dd>${state(name)==="Unchanged"?requestText(old.get(name)):`<div class="request-compare">${requestSide("Before",old,name)}${requestSide("After",next,name)}</div>`}</dd></div>`).join("")}</dl>`;
+}
+function ghabsSummary({request,problem}){
+  const time=value=>escapeHtml(new Date(value).toLocaleString());
+  return `${problem?`<p class="form-error" role="alert">${escapeHtml(problem)}</p>`:""}<p>Project ${escapeHtml(request.project)} · asked ${time(request.created_at)} · expires ${time(request.expires_at)}</p>${request.before&&request.after?requestChanges(request.before,request.after):request.after?requestSection("What will be created",request.after):request.before?requestSection("What will be deleted",request.before):requestSection("What Ghabs asks for",request.args)}${requestSection("What it runs with",request.context)}`;
 }
 async function refreshInbox(){if(!state.ready)return;try{inbox.items=(await api("/api/workbench/inbox")).items;renderInbox();$("inbox-error").textContent="";}catch(error){$("inbox-error").textContent=error.message;}}
 function inboxSummary(item){
   const detail=item.detail,run=detail.run||{},saved=detail.workflow||{},graph=saved.graph||{},campaign=detail.campaign;
+  if(item.kind==="ghabs")return ghabsSummary(detail);
   if(detail.schedule)return scheduleProblem(detail.schedule);
   if(campaign){const channels=campaign.state?.content_bundle?.platforms||[];return `<p>Revision ${escapeHtml(campaign.revision)} · ${escapeHtml(campaign.status)}</p>${channels.map(channel=>`<h3>${escapeHtml(channel.platform)}</h3><pre class="review-copy">${escapeHtml(channel.copy)}</pre>`).join("")}<p>${campaign.validation?.passed?"Content and account checks passed for this revision.":"Check the recorded outcomes before continuing."}</p>`;}
   const steps=graph.nodes||saved.workflow?.steps||saved.steps||[];
@@ -17,7 +42,7 @@ function inboxSummary(item){
 async function reviewInbox(id){
   const item=await api(`/api/workbench/inbox/${encodeURIComponent(id)}`);inbox.selected=item;
   const effect=item.kind==="effect";
-  showDetail(reviewNames[item.kind],`<h3>${escapeHtml(item.title)}</h3><p>${effect?"Inspect the remote account before recording an outcome. Allowing another attempt does not run it; resume its checkpoint separately.":item.kind==="campaign"?"Approval records your decision for this revision. Open campaigns to review and confirm publishing.":item.kind==="schedule"?"This leaves the inbox once the run can start, or when you pause the schedule.":"Review the saved task, workflow and pending steps before continuing."}</p>${inboxSummary(item)}<details><summary>Technical details</summary><pre class="workbench-output">${escapeHtml(JSON.stringify(item.detail,null,2))}</pre></details><a class="button-link secondary" href="${escapeHtml(item.link)}" data-review-location>Open full controls</a>${item.actions.length?`<form id="inbox-review-form"><label>Decision<select name="decision">${item.actions.map(action=>`<option value="${escapeHtml(action)}">${escapeHtml(({approve:"Approve",reject:"Reject",completed:"Remote action already completed",retry:"Allow one reviewed retry"})[action])}</option>`).join("")}</select></label><label>Review notes<textarea name="notes" maxlength="2000"></textarea></label><label class="check-label"><input name="confirm" type="checkbox" required> I reviewed these details and confirm this decision</label><p id="inbox-review-error" class="form-error" role="alert"></p><button type="submit">Record decision</button></form>`:item.kind==="schedule"?"":'<p>Use the full controls to continue. Decisions are available only to the responsible account.</p>'}`);
+  showDetail(reviewNames[item.kind],`<h3>${escapeHtml(item.title)}</h3><p>${effect?"Inspect the remote account before recording an outcome. Allowing another attempt does not run it; resume its checkpoint separately.":item.kind==="campaign"?"Approval records your decision for this revision. Open campaigns to review and confirm publishing.":item.kind==="ghabs"?item.status==="uncertain"?"Check in Studio what happened, then close this here. Studio does not try again.":item.detail.problem?"Ghabs asks for this, but it can only be rejected.":"Ghabs asks for this. If you approve, Studio does it once, right away, exactly as shown here. All of the content is shown.":item.kind==="schedule"?"This leaves the inbox once the run can start, or when you pause the schedule.":"Review the saved task, workflow and pending steps before continuing."}</p>${inboxSummary(item)}<details><summary>Technical details</summary><pre class="workbench-output">${escapeHtml(JSON.stringify(item.detail,null,2))}</pre></details>${item.link?`<a class="button-link secondary" href="${escapeHtml(item.link)}" data-review-location>Open full controls</a>`:""}${item.actions.length?`<form id="inbox-review-form"><label>Decision<select name="decision">${item.actions.map(action=>`<option value="${escapeHtml(action)}">${escapeHtml(({approve:"Approve",reject:"Reject",completed:"Remote action already completed",retry:"Allow one reviewed retry",checked:"I checked the result"})[action])}</option>`).join("")}</select></label><label>Review notes<textarea name="notes" maxlength="2000"></textarea></label><label class="check-label"><input name="confirm" type="checkbox" required> I reviewed these details and confirm this decision</label><p id="inbox-review-error" class="form-error" role="alert"></p><button type="submit">Record decision</button></form>`:item.kind==="schedule"?"":'<p>Use the full controls to continue. Decisions are available only to the responsible account.</p>'}`);
   const inboxOutput=$("inbox-run-output");
   if(inboxOutput){
     const run=item.detail.run||{},saved=item.detail.workflow||{};
@@ -30,7 +55,7 @@ async function reviewInbox(id){
 }
 $("inbox-refresh").addEventListener("click",refreshInbox);$("inbox-filter").addEventListener("change",renderInbox);
 document.addEventListener("click",event=>{const button=event.target.closest("[data-inbox-review]");if(button)reviewInbox(button.dataset.inboxReview).catch(error=>notify(error.message));if(event.target.closest("[data-review-location]"))$("detail").close();});
-document.addEventListener("submit",async event=>{if(event.target.id!=="inbox-review-form")return;event.preventDefault();const button=event.target.querySelector("button"),item=inbox.selected;button.disabled=true;try{const values=new FormData(event.target),result=await api(`/api/workbench/inbox/${encodeURIComponent(item.id)}/review`,{digest:item.digest,decision:values.get("decision"),notes:values.get("notes"),confirm:values.has("confirm")});$("detail").close();notify("Decision recorded.");await refreshInbox();if(result.id&&["queued","running"].includes(result.status))pollRun(result.id).then(refreshInbox).catch(()=>refreshInbox());}catch(error){$("inbox-review-error").textContent=error.message;}finally{button.disabled=false;}});
+document.addEventListener("submit",async event=>{if(event.target.id!=="inbox-review-form")return;event.preventDefault();const button=event.target.querySelector("button"),item=inbox.selected;button.disabled=true;try{const values=new FormData(event.target),result=await api(`/api/workbench/inbox/${encodeURIComponent(item.id)}/review`,{digest:item.digest,decision:values.get("decision"),notes:values.get("notes"),confirm:values.has("confirm")});$("detail").close();const asked=item.kind==="ghabs"&&values.get("decision")==="approve";notify(asked?result.message:"Decision recorded.");await refreshInbox();if(asked&&result.status!=="done")$("inbox-error").textContent=result.message;$("inbox-refresh").focus();if(item.kind==="ghabs"&&result.run_id)pollRun(result.run_id).then(refreshInbox).catch(()=>refreshInbox());if(result.id&&["queued","running"].includes(result.status))pollRun(result.id).then(refreshInbox).catch(()=>refreshInbox());}catch(error){$("inbox-review-error").textContent=error.message;}finally{button.disabled=false;}});
 window.addEventListener("hashchange",()=>{if(view()==="inbox")refreshInbox();});
 window.addEventListener("studio-ready",refreshInbox);window.addEventListener("studio-review-changed",refreshInbox);
 window.addEventListener("focus",()=>{if(view()==="inbox")refreshInbox();});

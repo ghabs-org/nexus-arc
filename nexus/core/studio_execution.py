@@ -11,6 +11,8 @@ import math
 import re
 from datetime import UTC, datetime
 
+from nexus.core.studio_redaction import redact
+
 _TEXT_FIELDS = {
     "status",
     "previous_status",
@@ -28,16 +30,11 @@ _TEXT_FIELDS = {
     "phase",
     "node_status",
 }
-_SECRET = re.compile(
-    r"(?i)(bearer\s+)[^\s,;]+|((?:api[_-]?key|token|password|secret|authorization)\s*[=:]\s*)[^\s,;&]+"
-)
-_URL_AUTH = re.compile(r"(https?://)[^\s/@]+:[^\s/@]+@", re.I)
 
 
 def _label(value, limit=240):
-    text = re.sub(r"[\x00-\x1f\x7f]", " ", str(value))[:limit]
-    text = _URL_AUTH.sub(r"\1[redacted]@", text)
-    return _SECRET.sub(lambda m: (m.group(1) or m.group(2) or "") + "[redacted]", text)
+    # Shorten last: a cut value may no longer look like a credential.
+    return re.sub(r"[\x00-\x1f\x7f]", " ", redact(value))[:limit]
 
 
 def _fields(values):

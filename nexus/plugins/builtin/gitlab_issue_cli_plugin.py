@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 from nexus.adapters.git.utils import build_issue_url
+from nexus.core.git_accounts import account_key
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +305,7 @@ class GitLabIssueCLIPlugin:
                             "body": row.get("body") or "",
                             "createdAt": row.get("created_at") or "",
                             "updatedAt": row.get("updated_at") or "",
+                            "authorAccount": account_key("gitlab", row.get("author")),
                         }
                     )
             # Filter fields if requested

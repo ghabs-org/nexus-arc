@@ -10,6 +10,8 @@ import os
 import re
 from typing import Any
 
+from nexus.core.git_accounts import account_key
+
 # The value in .env.example is public, so it protects nothing.
 _PLACEHOLDER_SECRET = "your_webhook_secret_here"
 
@@ -23,6 +25,14 @@ def unsigned_webhooks_allowed() -> bool:
     """Whether the operator accepts events from anyone who can reach the webhook."""
     value = os.getenv("NEXUS_WEBHOOK_ALLOW_UNSIGNED", "")
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _event_accounts(
+    platform: str, payload: dict[str, Any], *authors: Any
+) -> list[str]:
+    """Return who wrote the content of an event, followed by who triggered it."""
+    actor = payload.get("user" if platform == "gitlab" else "sender")
+    return [account_key(platform, user) for user in (*authors, actor)]
 
 
 class GitWebhookPolicyPlugin:
@@ -48,6 +58,7 @@ class GitWebhookPolicyPlugin:
                 "closed_by": (payload.get("user", {}) or {}).get("username", "unknown"),
                 "labels": label_names,
                 "repo": project.get("path_with_namespace", "unknown"),
+                "accounts": _event_accounts("gitlab", payload, issue.get("author_id")),
             }
 
         issue = payload.get("issue", {}) or {}
@@ -72,6 +83,7 @@ class GitWebhookPolicyPlugin:
             ),
             "labels": label_names,
             "repo": repository.get("full_name", "unknown"),
+            "accounts": _event_accounts("github", payload, issue.get("user")),
         }
 
     def parse_pull_request_event(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -108,6 +120,7 @@ class GitWebhookPolicyPlugin:
                 ),
                 "closed_by": actor if action == "closed" and not merged else "unknown",
                 "repo": project.get("path_with_namespace", "unknown"),
+                "accounts": _event_accounts("gitlab", payload, mr.get("author_id")),
             }
 
         pr = payload.get("pull_request", {}) or {}
@@ -128,6 +141,7 @@ class GitWebhookPolicyPlugin:
             ),
             "closed_by": sender.get("login", "unknown") if isinstance(sender, dict) else "unknown",
             "repo": repository.get("full_name", "unknown"),
+            "accounts": _event_accounts("github", payload, pr.get("user")),
         }
 
     def parse_issue_comment_event(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -137,7 +151,7 @@ class GitWebhookPolicyPlugin:
             issue = payload.get("issue", {})
             project = payload.get("project", {})
             return {
-                "action": "created",
+                "action": "edited" if note.get("action") == "update" else "created",
                 "comment_id": note.get("id"),
                 "comment_body": note.get("note", ""),
                 "comment_author": (
@@ -148,6 +162,11 @@ class GitWebhookPolicyPlugin:
                 "issue_number": str(issue.get("iid", note.get("noteable_iid", ""))),
                 "issue": issue,
                 "repo": project.get("path_with_namespace", "unknown"),
+                "comment_account": account_key("gitlab", note.get("author_id")),
+                "issue_account": account_key("gitlab", issue.get("author_id")),
+                "accounts": _event_accounts(
+                    "gitlab", payload, note.get("author_id"), issue.get("author_id")
+                ),
             }
 
         comment = payload.get("comment", {}) or {}
@@ -164,6 +183,11 @@ class GitWebhookPolicyPlugin:
             "issue_number": str(issue.get("number", "")),
             "issue": issue,
             "repo": repository.get("full_name", "unknown"),
+            "comment_account": account_key("github", comment.get("user")),
+            "issue_account": account_key("github", issue.get("user")),
+            "accounts": _event_accounts(
+                "github", payload, comment.get("user"), issue.get("user")
+            ),
         }
 
     def parse_pull_request_review_event(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -178,6 +202,7 @@ class GitWebhookPolicyPlugin:
             "reviewer": (
                 review["user"].get("login", "") if isinstance(review.get("user"), dict) else ""
             ),
+            "accounts": _event_accounts("github", payload, review.get("user"), pr.get("user")),
         }
 
     def dispatch_event(self, event_type: str, payload: dict[str, Any]) -> dict[str, Any]:

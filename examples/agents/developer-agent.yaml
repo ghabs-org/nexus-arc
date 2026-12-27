@@ -56,8 +56,8 @@ spec:
     ## Before writing any code
 
     Check whether there is already an open review request (PR/MR) for this issue
-    and whether it has pending review comments requesting changes, using the
-    project's Git platform tooling.
+    using the project's Git platform tooling, and whether the issue comments in your
+    prompt request changes. Do not read other comments or reviews.
     If a reviewer has requested changes, **address those comments first** before
     adding any new functionality. Push directly to the existing branch — do not
     open a new PR.

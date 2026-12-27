@@ -137,10 +137,11 @@ def reconcile_completion_signals_on_startup(
     read_latest_local_completion: Callable[[str], dict[str, Any] | None],
     read_latest_structured_comment: Callable[[str, str, str], dict[str, Any] | None],
     is_terminal_agent_reference: Callable[[str], bool],
-    complete_step_for_issue: Callable[..., Any],
-    local_completions_enabled: Callable[[], bool] | None = None,
 ) -> None:
-    """Audit workflow/comment/local completion alignment and alert on drift."""
+    """Audit workflow/comment/local completion alignment and alert on drift.
+
+    This only reports. It never completes a step, starts an agent or rewrites a completion.
+    """
     mappings = get_workflow_state_mappings()
     if not mappings:
         return
@@ -211,133 +212,9 @@ def reconcile_completion_signals_on_startup(
         local_next = (local_signal or {}).get("next_agent", "")
         if _looks_like_instruction_template(local_next):
             local_next = ""
-        local_step_id = normalize_agent_reference((local_signal or {}).get("step_id", "")).lower()
-        try:
-            local_step_num = int((local_signal or {}).get("step_num", 0) or 0)
-        except (TypeError, ValueError):
-            local_step_num = 0
         comment_next = (comment_signal or {}).get("next_agent", "")
         if _looks_like_instruction_template(comment_next):
             comment_next = ""
-        comment_completed = (comment_signal or {}).get("completed_agent", "")
-        comment_step_id = normalize_agent_reference((comment_signal or {}).get("step_id", "")).lower()
-        try:
-            comment_step_num = int((comment_signal or {}).get("step_num", 0) or 0)
-        except (TypeError, ValueError):
-            comment_step_num = 0
-
-        if (
-            comment_signal
-            and comment_completed
-            and comment_completed == expected_running_agent
-            and comment_step_id == expected_running_step_id
-            and comment_step_num == expected_running_step_num
-            and comment_next
-        ):
-            try:
-                outputs = {
-                    "status": "complete",
-                    "agent_type": comment_completed,
-                    "step_id": comment_step_id,
-                    "step_num": comment_step_num,
-                    "next_agent": comment_next,
-                    "summary": (
-                        f"Auto-reconciled on startup from comment "
-                        f"{comment_signal.get('comment_id', 'n/a')}"
-                    ),
-                    "source": "startup-auto-reconcile",
-                }
-                asyncio.run(
-                    complete_step_for_issue(
-                        str(issue_num),
-                        comment_completed,
-                        outputs,
-                        event_id=f"startup:{comment_signal.get('comment_id', 'n/a')}",
-                    )
-                )
-                allow_local_completion_write = True
-                if local_completions_enabled is not None:
-                    try:
-                        allow_local_completion_write = bool(local_completions_enabled())
-                    except Exception:
-                        allow_local_completion_write = False
-                if allow_local_completion_write and local_signal and local_signal.get("file"):
-                    try:
-                        with open(local_signal["file"], "w", encoding="utf-8") as handle:
-                            json.dump(
-                                {
-                                    "status": "complete",
-                                    "agent_type": comment_completed,
-                                    "step_id": comment_step_id,
-                                    "step_num": comment_step_num,
-                                    "summary": outputs["summary"],
-                                    "key_findings": [
-                                        "Startup auto-reconciled from structured comment"
-                                    ],
-                                    "next_agent": comment_next,
-                                },
-                                handle,
-                                indent=2,
-                            )
-                    except Exception as file_exc:
-                        logger.debug(
-                            "Startup auto-reconcile could not rewrite local completion for issue #%s: %s",
-                            issue_num,
-                            file_exc,
-                        )
-                logger.info(
-                    "Startup auto-reconciled issue #%s: %s -> %s",
-                    issue_num,
-                    comment_completed,
-                    comment_next,
-                )
-                continue
-            except Exception as exc:
-                logger.debug(
-                    "Startup auto-reconcile skipped for issue #%s due to error: %s",
-                    issue_num,
-                    exc,
-                )
-
-        if (
-            not comment_signal
-            and local_agent
-            and local_agent == expected_running_agent
-            and local_step_id == expected_running_step_id
-            and local_step_num == expected_running_step_num
-            and local_next
-        ):
-            try:
-                outputs = {
-                    "status": "complete",
-                    "agent_type": local_agent,
-                    "step_id": local_step_id,
-                    "step_num": local_step_num,
-                    "next_agent": local_next,
-                    "summary": "Auto-reconciled on startup from local completion signal",
-                    "source": "startup-local-auto-reconcile",
-                }
-                asyncio.run(
-                    complete_step_for_issue(
-                        str(issue_num),
-                        local_agent,
-                        outputs,
-                        event_id=f"startup:local:{issue_num}",
-                    )
-                )
-                logger.info(
-                    "Startup auto-reconciled issue #%s from local completion: %s -> %s",
-                    issue_num,
-                    local_agent,
-                    local_next,
-                )
-                continue
-            except Exception as exc:
-                logger.debug(
-                    "Startup local auto-reconcile skipped for issue #%s due to error: %s",
-                    issue_num,
-                    exc,
-                )
 
         if local_next and local_next != expected_running_agent:
             drifts.append(f"local next={local_next}")

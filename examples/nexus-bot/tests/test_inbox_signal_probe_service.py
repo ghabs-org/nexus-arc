@@ -1,7 +1,14 @@
 import re
 from types import SimpleNamespace
 
+import pytest
+
 from nexus.core.inbox.inbox_signal_probe_service import read_latest_structured_comment
+
+
+@pytest.fixture(autouse=True)
+def _allowed_accounts(monkeypatch):
+    monkeypatch.setenv("NEXUS_ALLOWED_GITHUB_IDS", "1001")
 
 
 def test_read_latest_structured_comment_parses_nexus_automated_comment():
@@ -10,6 +17,7 @@ def test_read_latest_structured_comment_parses_nexus_automated_comment():
             return [
                 SimpleNamespace(
                     id=4019296323,
+                    author_account="github:1001",
                     created_at="2026-03-09T00:12:00Z",
                     body=(
                         "## Verify Change Complete — reviewer\n\n"
@@ -53,6 +61,7 @@ def test_read_latest_structured_comment_accepts_hyphen_and_backticks():
             return [
                 SimpleNamespace(
                     id=4019296324,
+                    author_account="github:1001",
                     created_at="2026-03-09T00:20:00Z",
                     body=(
                         "## Verify Change Complete - `reviewer`\n\n"
@@ -95,6 +104,7 @@ def test_read_latest_structured_comment_accepts_terminal_without_ready():
             return [
                 SimpleNamespace(
                     id=4019296325,
+                    author_account="github:1001",
                     created_at="2026-03-09T00:21:00Z",
                     body=(
                         "## Emergency Deploy Completed — writer\n\n"

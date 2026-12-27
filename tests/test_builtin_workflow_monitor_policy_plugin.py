@@ -7,7 +7,9 @@ from nexus.adapters.git.base import Issue
 from nexus.plugins.builtin.workflow_monitor_policy_plugin import WorkflowMonitorPolicyPlugin
 
 
-def test_workflow_monitor_policy_list_and_comments_and_pr():
+def test_workflow_monitor_policy_list_and_comments_and_pr(monkeypatch):
+    monkeypatch.setenv("NEXUS_ALLOWED_GITHUB_IDS", "1001")
+
     def _list_issues(**_kwargs):
         return [
             {"number": 10, "labels": [{"name": "workflow:full"}]},
@@ -16,14 +18,19 @@ def test_workflow_monitor_policy_list_and_comments_and_pr():
 
     def _get_comments(**_kwargs):
         return [
-            SimpleNamespace(id=1, author="Ghabs95", body="one"),
+            SimpleNamespace(id=1, author="Ghabs95", author_account="github:1001", body="one"),
+            SimpleNamespace(id=3, author="Ghabs95", author_account="github:9999", body="three"),
             SimpleNamespace(id=2, author="other", body="two"),
         ]
 
     def _search_linked_prs(**_kwargs):
         return [
-            SimpleNamespace(number=8, state="closed", url="https://example/8"),
-            SimpleNamespace(number=9, state="open", url="https://example/9"),
+            SimpleNamespace(
+                number=7, state="open", url="https://example/7", author_account="github:9999"
+            ),
+            SimpleNamespace(
+                number=9, state="open", url="https://example/9", author_account="github:1001"
+            ),
         ]
 
     plugin = WorkflowMonitorPolicyPlugin(

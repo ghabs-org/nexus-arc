@@ -1,5 +1,14 @@
 from types import SimpleNamespace
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _issue_from_allowed_account(monkeypatch):
+    from nexus.core.runtime import agent_launcher
+
+    monkeypatch.setattr(agent_launcher, "_load_issue_for_launch", lambda *_a, **_k: (None, ""))
+
 
 def test_run_coro_sync_closes_coroutine_on_asyncio_run_failure(monkeypatch):
     from nexus.core.runtime import agent_launcher
@@ -902,6 +911,7 @@ def test_recover_completion_from_agent_log_normalizes_double_escaped_comment_mar
 
 
 def test_recover_completion_from_agent_log_skips_duplicate_comment(monkeypatch, tmp_path):
+    monkeypatch.setenv("NEXUS_ALLOWED_GITLAB_IDS", "1001")
     import asyncio
     import inspect
 
@@ -945,7 +955,8 @@ def test_recover_completion_from_agent_log_skips_duplicate_comment(monkeypatch, 
                         "**Step ID:** `dispatch`\n"
                         "**Step Num:** 2\n\n"
                         "Ready for **@Ceo**"
-                    )
+                    ),
+                    "authorAccount": "gitlab:1001",
                 }
             ]
 

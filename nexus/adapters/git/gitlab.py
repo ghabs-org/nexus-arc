@@ -26,6 +26,7 @@ from typing import Any
 
 from nexus.adapters.git.base import Comment, GitPlatform, Issue, PullRequest
 from nexus.adapters.git.local_checkout_guard import ensure_safe_local_checkout
+from nexus.core.git_accounts import account_key
 
 logger = logging.getLogger(__name__)
 
@@ -388,6 +389,7 @@ class GitLabPlatform(GitPlatform):
             created_at=self._parse_dt(data.get("created_at")),
             updated_at=self._parse_dt(data.get("updated_at")),
             url=data.get("web_url", ""),
+            author_account=account_key("gitlab", data.get("author")),
         )
 
     @staticmethod
@@ -399,6 +401,7 @@ class GitLabPlatform(GitPlatform):
             body=data.get("body", ""),
             created_at=GitLabPlatform._parse_dt(data.get("created_at")),
             url=data.get("noteable_url", ""),
+            author_account=account_key("gitlab", data.get("author")),
         )
 
     @staticmethod
@@ -411,4 +414,5 @@ class GitLabPlatform(GitPlatform):
             head_branch=data.get("source_branch", ""),
             base_branch=data.get("target_branch", "main"),
             url=data.get("web_url", ""),
+            author_account=account_key("gitlab", data.get("author")),
         )

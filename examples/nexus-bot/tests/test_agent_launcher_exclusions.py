@@ -3,6 +3,15 @@
 import time
 from types import SimpleNamespace
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _issue_from_allowed_account(monkeypatch):
+    from nexus.core.runtime import agent_launcher
+
+    monkeypatch.setattr(agent_launcher, "_load_issue_for_launch", lambda *_a, **_k: (None, ""))
+
 
 def test_invoke_persists_claude_exclusion_when_rate_limited(monkeypatch):
     from nexus.core.runtime import agent_launcher

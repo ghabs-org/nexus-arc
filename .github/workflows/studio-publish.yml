@@ -1,0 +1,27 @@
+name: Studio Publish
+
+# develop is included because servers run its commits: each gets a sha- tag. Only main moves latest.
+on:
+  push:
+    branches:
+      - main
+      - develop
+    paths:
+      - 'nexus/**'
+      - 'pyproject.toml'
+      - 'Dockerfile.studio'
+      - '.github/workflows/studio-publish.yml'
+      - '.github/workflows/publish-image.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  studio:
+    uses: ./.github/workflows/publish-image.yml
+    with:
+      image: nexus-studio
+      dockerfile: Dockerfile.studio
+      smoke: --help

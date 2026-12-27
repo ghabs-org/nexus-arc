@@ -66,7 +66,8 @@ def test_process_webhook_request_ping_route():
     assert body == {"status": "pong"}
 
 
-def test_process_webhook_request_reports_handler_exception():
+def test_process_webhook_request_reports_handler_exception(monkeypatch):
+    monkeypatch.setenv("NEXUS_ALLOWED_GITHUB_IDS", "1001")
     alerts = []
     handlers = _handlers()
     handlers["handle_pull_request"] = lambda payload, event: (_ for _ in ()).throw(
@@ -78,7 +79,7 @@ def test_process_webhook_request_reports_handler_exception():
         payload_json={},
         logger=MagicMock(),
         verify_signature=lambda body, sig, token: True,
-        get_webhook_policy=lambda: _Policy("pull_request"),
+        get_webhook_policy=lambda: _Policy("pull_request", {"accounts": ["github:1001"]}),
         emit_alert=lambda *args, **kwargs: alerts.append((args, kwargs)) or True,
         **handlers,
     )

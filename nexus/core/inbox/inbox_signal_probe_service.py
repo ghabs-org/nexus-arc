@@ -5,6 +5,7 @@ import os
 import re
 
 from nexus.core.completion import budget_completion_payload
+from nexus.core.git_accounts import allowed_only
 
 _STEP_ID_COMMENT_RE = re.compile(r"^\s*\*\*Step ID:\*\*\s*`?([a-zA-Z0-9_-]+)`?\s*$", re.MULTILINE)
 _STEP_NUM_COMMENT_RE = re.compile(
@@ -154,7 +155,8 @@ def read_latest_structured_comment(
     step_id_re = step_id_comment_re or _STEP_ID_COMMENT_RE
     step_num_re = step_num_comment_re or _STEP_NUM_COMMENT_RE
 
-    for comment in reversed(comments or []):
+    comments = allowed_only(comments, logger=logger, context=f"a comment on {repo}#{issue_num}")
+    for comment in reversed(comments):
         body = str(getattr(comment, "body", "") or "")
 
         complete_match = step_complete_comment_re.search(body)

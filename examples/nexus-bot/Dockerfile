@@ -27,15 +27,6 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends glab \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Node.js 24 + AI CLIs used by Nexus runtime checks.
-ARG COPILOT_NPM_PACKAGE="@github/copilot"
-ARG CODEX_NPM_PACKAGE="@openai/codex"
-ARG CLAUDE_NPM_PACKAGE="@anthropic-ai/claude-code"
-RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && npm install -g "$COPILOT_NPM_PACKAGE" "$CODEX_NPM_PACKAGE" "$CLAUDE_NPM_PACKAGE" \
-    && npm cache clean --force
-
 WORKDIR /app
 
 ARG NEXUS_ARC_EXTRAS="nexus-bot-runtime"

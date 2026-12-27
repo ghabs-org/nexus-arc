@@ -186,6 +186,7 @@ def test_builtin_plugin_get_issue_includes_comments_via_api(monkeypatch):
                 "body": "## Implement Change Complete - developer\\n\\nReady for **@Reviewer**",
                 "createdAt": "2026-03-08T15:40:54Z",
                 "updatedAt": "2026-03-08T15:40:54Z",
+                "authorAccount": "",
             }
         ],
         "updatedAt": "2026-03-08T15:01:00Z",

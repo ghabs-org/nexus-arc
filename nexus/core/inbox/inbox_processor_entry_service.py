@@ -11,6 +11,7 @@ def run_inbox_processor_main(
     get_inbox_storage_backend,
     reconcile_completion_signals_on_startup,
     check_stuck_agents,
+    check_stuck_agents_on_startup=None,
     check_agent_comments,
     check_completed_agents,
     merge_queue_auto_merge_once,
@@ -31,7 +32,9 @@ def run_inbox_processor_main(
         reconcile_completion_signals_on_startup()
     except Exception as e:
         logger.error(f"Startup completion-signal drift check failed: {e}")
-    check_stuck_agents()
+    # Periodic recovery can discard workflow state. Only run a startup-safe check here.
+    if check_stuck_agents_on_startup is not None:
+        check_stuck_agents_on_startup()
     run_processor_loop(
         logger=logger,
         base_dir=base_dir,

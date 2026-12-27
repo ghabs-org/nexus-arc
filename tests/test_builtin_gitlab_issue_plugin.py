@@ -82,6 +82,7 @@ def test_builtin_gitlab_api_plugin_get_issue_maps_fields(monkeypatch):
                 "body": "Ready for review",
                 "createdAt": "2026-03-08T15:40:54Z",
                 "updatedAt": "2026-03-08T15:41:00Z",
+                "authorAccount": "",
             }
         ],
         "labels": ["workflow:shortened"],

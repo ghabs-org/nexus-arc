@@ -120,6 +120,9 @@ if master_key:
 if placeholder(get("WEBHOOK_SECRET")):
     warnings.append("WEBHOOK_SECRET is not set or still placeholder")
 
+if not (get("NEXUS_ALLOWED_GITHUB_IDS") or get("NEXUS_ALLOWED_GITLAB_IDS")):
+    warnings.append("NEXUS_ALLOWED_GITHUB_IDS is empty, so Nexus ignores all issues and comments")
+
 project_config_path = get("PROJECT_CONFIG_PATH")
 if project_config_path:
     candidate = project_config_path
