@@ -16,6 +16,8 @@ on:
         description: Arguments for a test start that must succeed before the tags move
         required: true
         type: string
+      build-args:
+        type: string
 
 env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/${{ inputs.image }}
@@ -51,6 +53,7 @@ jobs:
         with:
           context: .
           file: ${{ inputs.dockerfile }}
+          build-args: ${{ inputs.build-args }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
       - name: Test start

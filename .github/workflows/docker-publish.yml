@@ -23,3 +23,5 @@ jobs:
       image: nexus-bot
       dockerfile: examples/nexus-bot/Dockerfile
       smoke: python -c "import nexus, telegram"
+      # Without this the image lacks the Telegram library that its own start command needs.
+      build-args: NEXUS_ARC_EXTRAS=nexus-bot
