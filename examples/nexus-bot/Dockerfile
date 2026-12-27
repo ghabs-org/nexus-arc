@@ -27,14 +27,19 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends glab \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Node.js 24 + AI CLIs used by Nexus runtime checks.
+# Install Node.js 24 + AI CLIs used by Nexus runtime checks. An empty name leaves that CLI out,
+# and Node.js too when all are empty. The published image leaves them out: the bot does not need
+# them where agents run on the host, and Claude Code comes with no permission to redistribute it.
 ARG COPILOT_NPM_PACKAGE="@github/copilot"
 ARG CODEX_NPM_PACKAGE="@openai/codex"
 ARG CLAUDE_NPM_PACKAGE="@anthropic-ai/claude-code"
-RUN curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
-    && apt-get install -y --no-install-recommends nodejs \
-    && npm install -g "$COPILOT_NPM_PACKAGE" "$CODEX_NPM_PACKAGE" "$CLAUDE_NPM_PACKAGE" \
-    && npm cache clean --force
+RUN set -- ${COPILOT_NPM_PACKAGE} ${CODEX_NPM_PACKAGE} ${CLAUDE_NPM_PACKAGE}; \
+    if [ "$#" -gt 0 ]; then \
+      curl -fsSL https://deb.nodesource.com/setup_24.x | bash - \
+      && apt-get install -y --no-install-recommends nodejs \
+      && npm install -g "$@" \
+      && npm cache clean --force; \
+    fi
 
 WORKDIR /app
 
